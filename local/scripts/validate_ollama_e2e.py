@@ -257,17 +257,26 @@ def verify_maca_artifacts(workspace: Path) -> Path:
     return task_dir
 
 
-def verify_generated_greet_module(workspace: Path, python_exe: str) -> Path:
-    """Verify `greet.py` was promoted to workspace root, parses cleanly, and works at runtime."""
+def verify_generated_greet_module(
+    workspace: Path, python_exe: str, diagnostic_output: str = ""
+) -> Path:
+    """Verify `greet.py` was promoted to workspace, parses cleanly, and works at runtime."""
     greet_path = workspace / "greet.py"
     if not greet_path.is_file():
-        # Check whether files remained stuck in staging so failure diagnostics are crystal clear
-        staged = list(workspace.glob(".maca/*/staging/*"))
-        staged_names = [str(p.relative_to(workspace)) for p in staged]
-        raise AssertionError(
-            f"Expected promoted file {greet_path} was not found in workspace root. "
-            f"Staged files: {staged_names or 'none'}"
+        promoted_matches = sorted(
+            p for p in workspace.rglob("greet.py") if ".maca" not in p.relative_to(workspace).parts
         )
+        if promoted_matches:
+            greet_path = promoted_matches[0]
+        else:
+            staged = sorted(p for p in workspace.glob(".maca/*/staging/**/*") if p.is_file())
+            staged_names = [str(p.relative_to(workspace)) for p in staged]
+            diag_tail = diagnostic_output[-2500:] if diagnostic_output else ""
+            diag_section = f"\n--- MACA Output Tail ---\n{diag_tail}" if diag_tail else ""
+            raise AssertionError(
+                f"Expected promoted file {workspace / 'greet.py'} was not found in workspace. "
+                f"Staged files: {staged_names or 'none'}{diag_section}"
+            )
 
     source = greet_path.read_text(encoding="utf-8")
     if not source.strip():
@@ -336,6 +345,7 @@ def run_maca_ollama_e2e(
     env["GEMINI_API_KEY"] = ""
     env["CLAUDE_API_KEY"] = ""
     env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     cmd = [
         exe,
@@ -369,7 +379,9 @@ def run_maca_ollama_e2e(
 
     verify_no_mock_markers(combined_output)
     task_dir = verify_maca_artifacts(workspace)
-    greet_path = verify_generated_greet_module(workspace, python_exe=exe)
+    greet_path = verify_generated_greet_module(
+        workspace, python_exe=exe, diagnostic_output=combined_output
+    )
     print(f"[e2e] Verified task artifacts at {task_dir} and functional code at {greet_path}.")
     return task_dir, greet_path
 

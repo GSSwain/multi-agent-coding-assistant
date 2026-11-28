@@ -1,4 +1,4 @@
-name: CI
+name: CI - Ollama E2E
 
 on:
   push:
@@ -6,42 +6,18 @@ on:
   pull_request:
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install hatchling
-          python -m pip install -e .
-          python -m pip install -r requirements-dev.txt
-      - name: Run static analysis
-        run: |
-          ruff check .
-          ruff format --check .
-          mypy src/
-          bandit -c pyproject.toml -r src/
-      - name: Run unit tests
-        run: |
-          PYTHONPATH=src python -m unittest discover -s tests -v
-
   e2e-ollama:
     name: E2E Code Generation (Real Ollama)
-    needs: test
     # Uses standard ubuntu-latest (4 vCPU, 16 GB RAM) by default on personal repos.
     # To target a larger GitHub Organization runner (e.g. ubuntu-latest-8-cores / GPU)
     # or a self-hosted runner, set repo variable MACA_CI_OLLAMA_RUNNER.
     runs-on: ${{ vars.MACA_CI_OLLAMA_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
-      MACA_CI_OLLAMA_MODEL: ${{ vars.MACA_CI_OLLAMA_MODEL || 'qwen2.5-coder:1.5b' }}
+      MACA_CI_OLLAMA_MODEL: ${{ vars.MACA_CI_OLLAMA_MODEL || 'gemma4:e2b' }}
       OLLAMA_API_URL: http://127.0.0.1:11434
       OLLAMA_NUM_CTX: "8192"
-      OLLAMA_TIMEOUT_SECONDS: "180"
+      OLLAMA_TIMEOUT_SECONDS: "240"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

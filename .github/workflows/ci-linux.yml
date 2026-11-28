@@ -1,0 +1,12 @@
+name: CI - Linux
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  linux:
+    uses: ./.github/workflows/reusable-test.yml
+    with:
+      os: ubuntu-latest

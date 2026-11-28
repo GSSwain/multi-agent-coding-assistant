@@ -294,7 +294,7 @@ To prevent local runtimes (such as Ollama/Gemma) from silently truncating prompt
 
 ## Verification & Quality Gates
 
-Before committing or submitting changes, validate all functionality, style, typing, and security constraints:
+Before committing or submitting changes, run the cross-platform CI-parity local build script (`./local/scripts/build.sh` on Linux/Unix/macOS or `.\local\scripts\build.ps1` on Windows PowerShell) or validate each gate manually:
 
 ### Linux / Unix
 ```sh

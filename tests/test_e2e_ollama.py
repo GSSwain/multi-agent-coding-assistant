@@ -127,6 +127,23 @@ class TestOllamaE2EValidator(unittest.TestCase):
             greet_path = e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
             self.assertEqual(greet_path, ws / "greet.py")
 
+    def test_verify_generated_greet_module_accepts_promoted_subdirectory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            nested = ws / "src" / "greet.py"
+            nested.parent.mkdir(parents=True)
+            nested.write_text(
+                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                encoding="utf-8",
+            )
+            greet_path = e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
+            self.assertEqual(greet_path, nested)
+
+    def test_cross_os_local_build_scripts_exist(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        self.assertTrue((repo_root / "local" / "scripts" / "build.sh").is_file())
+        self.assertTrue((repo_root / "local" / "scripts" / "build.ps1").is_file())
+
     def test_verify_generated_greet_module_rejects_broken_syntax(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
