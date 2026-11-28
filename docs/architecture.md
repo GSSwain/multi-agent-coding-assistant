@@ -31,7 +31,7 @@ flowchart LR
 
 ## Stage-by-Stage Agents & Workflows
 
-### Stage 0: Intake, Resume & Model Routing
+### Stage 0: Intake, Resume, and Model Routing
 
 Determines whether the prompt starts a new task or resumes an existing one, classifies task complexity, and selects the model backend with automatic health-checked fallbacks.
 
@@ -64,7 +64,7 @@ flowchart TD
 
 ---
 
-### Stage 1: Planning & Specification (`PlanningStage`)
+### Stage 1: Planning and Specification (`PlanningStage`)
 
 Resolves architectural defaults for greenfield frameworks, builds a compact repository structure map, drafts an implementation plan, and (for `MEDIUM`+ tasks) produces a human-reviewed technical specification.
 
@@ -104,7 +104,7 @@ flowchart TD
 
 ---
 
-### Stage 2: Coding & Completion Verification (`CodingStage`)
+### Stage 2: Coding and Completion Verification (`CodingStage`)
 
 Gathers relevant repository context, implements code changes with incremental staging checkpoints, and iterates with the completion verifier until all planned requirements are satisfied.
 
@@ -137,7 +137,7 @@ flowchart TD
 
 ---
 
-### Stage 3: Pre-Review Staging, Audit & Workspace Promotion (`ReviewStage`)
+### Stage 3: Pre-Review Staging, Audit, and Workspace Promotion (`ReviewStage`)
 
 Checkpoints all generated files in staging while keeping the active workspace clean, runs the line-block review/correction loop, and atomically promotes approved files to the workspace repository.
 
