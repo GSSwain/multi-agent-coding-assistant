@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -167,16 +168,69 @@ def warmup_ollama_model(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        if resp.status != 200:
-            raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Ollama warmup for '{model}' failed with HTTP {exc.code}: {err_body or exc.reason}"
+        ) from exc
     response_text = str(data.get("response", "")).strip()
     thinking_text = str(data.get("thinking", "")).strip()
     reply = response_text or thinking_text
     if not reply:
         raise RuntimeError(f"Ollama warmup for '{model}' returned an empty response")
     return reply
+
+
+def start_ollama_server(
+    log_path: Path,
+    ollama_host: Optional[str] = None,
+) -> Tuple[subprocess.Popen, Any]:
+    """Start ``ollama serve`` as a managed background process writing to ``log_path``."""
+    ollama_exe = shutil.which("ollama")
+    if not ollama_exe:
+        raise RuntimeError("Cannot start Ollama server: 'ollama' executable not found on PATH.")
+    env = os.environ.copy()
+    if ollama_host:
+        env["OLLAMA_HOST"] = ollama_host
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+    cwd = str(Path(ollama_exe).resolve().parent)
+    proc = subprocess.Popen(
+        [ollama_exe, "serve"],
+        cwd=cwd,
+        env=env,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
+    return proc, log_file
+
+
+def stop_ollama_server(proc: Optional[subprocess.Popen], log_file: Any) -> None:
+    """Cleanly terminate a managed ``ollama serve`` subprocess."""
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    if log_file is not None:
+        try:
+            log_file.close()
+        except Exception:
+            pass
 
 
 def ensure_ollama_model_ready(
@@ -440,6 +494,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Run only the Ollama daemon readiness and model warmup gates, then exit.",
     )
     parser.add_argument(
+        "--start-server",
+        action="store_true",
+        help="Start `ollama serve` automatically if Ollama is not already reachable, and stop it on exit.",
+    )
+    parser.add_argument(
+        "--server-log",
+        default=None,
+        help="Optional log file path when using --start-server.",
+    )
+    parser.add_argument(
         "--keep-workspace",
         action="store_true",
         help="Keep the temporary workspace directory after completion for inspection.",
@@ -451,18 +515,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     repo_root = Path(__file__).resolve().parents[2]
 
-    model = ensure_ollama_model_ready(
-        ollama_url=args.ollama_url,
-        cli_model=args.model,
-        pull_if_missing=args.pull,
-        wait_timeout=args.wait_timeout,
-        warmup_timeout=args.ollama_timeout,
-        num_ctx=args.num_ctx,
-    )
-    if args.gate_only:
-        print(f"[gate] PASS: Ollama is up and model '{model}' is ready.")
-        return 0
-
     created_temp = args.workspace is None
     workspace = (
         Path(args.workspace).resolve()
@@ -471,7 +523,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     workspace.mkdir(parents=True, exist_ok=True)
 
+    server_proc: Optional[subprocess.Popen] = None
+    server_log_file: Any = None
+    server_log_path: Optional[Path] = Path(args.server_log).resolve() if args.server_log else None
+
+    if args.start_server:
+        try:
+            fetch_ollama_models(args.ollama_url, timeout=2.0)
+        except Exception:
+            if server_log_path is None:
+                server_log_path = workspace / "ollama-server.log"
+            host = args.ollama_url.replace("http://", "").replace("https://", "").rstrip("/")
+            print(f"[gate] Starting local Ollama server ({host}) -> {server_log_path}...")
+            server_proc, server_log_file = start_ollama_server(server_log_path, ollama_host=host)
+
     try:
+        model = ensure_ollama_model_ready(
+            ollama_url=args.ollama_url,
+            cli_model=args.model,
+            pull_if_missing=args.pull,
+            wait_timeout=args.wait_timeout,
+            warmup_timeout=args.ollama_timeout,
+            num_ctx=args.num_ctx,
+        )
+        if args.gate_only:
+            print(f"[gate] PASS: Ollama is up and model '{model}' is ready.")
+            return 0
+
         run_maca_ollama_e2e(
             repo_root=repo_root,
             ollama_url=args.ollama_url,
@@ -483,7 +561,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         print("[e2e] PASS: Real Ollama E2E code generation validation succeeded.")
         return 0
+    except Exception:
+        if server_log_path is not None and server_log_path.is_file():
+            try:
+                if server_log_file is not None:
+                    server_log_file.flush()
+                tail = server_log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+                if tail.strip():
+                    print(f"\n--- Ollama Server Log Tail ({server_log_path}) ---\n{tail}")
+            except Exception:
+                pass
+        raise
     finally:
+        stop_ollama_server(server_proc, server_log_file)
         if created_temp and not args.keep_workspace and workspace.exists():
             shutil.rmtree(workspace, ignore_errors=True)
 
