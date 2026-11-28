@@ -1,80 +1,172 @@
 # Agent Architecture Overview
 
-The **MACA** system is built around a single **Orchestrator** acting as the central coordinator for all agent-to-agent (A2A) interactions. Every agent has a single responsibility, and sub-agents never communicate directly with each other.
+The **MACA** system is built around a single **Orchestrator** (`Orchestrator` + `WorkflowPipeline`) acting as the central coordinator for all agent-to-agent (A2A) interactions. Every agent has a single responsibility, and sub-agents never communicate directly with each other.
+
+## High-Level Workflow Stages
+
+At a high level, every coding request moves through four cohesive stages backed by shared cross-cutting runtime services:
+
+```mermaid
+flowchart LR
+    User(["User Prompt\n(CLI / REPL)"]) --> S0["Stage 0: Intake & Routing\nIntent, Resume, Complexity, Model"]
+    S0 --> S1["Stage 1: Planning & Spec\nPlanningStage"]
+    S1 --> S2["Stage 2: Coding & Verification\nCodingStage"]
+    S2 --> S3["Stage 3: Review & Promotion\nReviewStage"]
+    S3 --> Done(["Workspace Updated\n& Task Recorded"])
+
+    subgraph CrossCutting ["Cross-Cutting Runtime Workflows (Active Across All Stages)"]
+        IPC["JsonRpcService\n(Persistent stdio worker)"]
+        Budget["TokenBudgeter\n(Pre-flight context cap)"]
+        Compact["HistoryCompactor & TaskContext\n(Rolling summary & IPC dedup)"]
+        WS["WorkspaceManager & TaskStore\n(Sandbox I/O, staging, .maca/ state)"]
+    end
+
+    S0 -.-> CrossCutting
+    S1 -.-> CrossCutting
+    S2 -.-> CrossCutting
+    S3 -.-> CrossCutting
+```
+
+---
+
+## Stage-by-Stage Agents & Workflows
+
+### Stage 0: Intake, Resume & Model Routing
+
+Determines whether the prompt starts a new task or resumes an existing one, classifies task complexity, and selects the model backend with automatic health-checked fallbacks.
 
 ```mermaid
 flowchart TD
-    User(["User Prompt"]) --> Intent["0. IntentClassifier\n(CONTINUE vs NEW_TASK)"]
+    User(["User Prompt"]) --> Intent["IntentClassifier\n(CONTINUE vs NEW_TASK)"]
 
-    %% Continue Flow (bypasses complexity classification)
-    Intent -->|"CONTINUE"| TaskStore["TaskStore (.maca/tasks.json)\nLookup recent tasks by timestamp"]
-    TaskStore --> ConfirmContinue{"User Confirmation /\nRecent Task Disambiguation"}
-    ConfirmContinue -->|"Confirmed"| ResumeOrch["Orchestrator: resume_task()\n(Reuse saved complexity, plan & spec)"]
-    ConfirmContinue -->|"Cancelled / None"| ContinueAbort(["Continue Aborted"])
-    ResumeOrch --> Orch2
+    Intent -->|"CONTINUE"| Store["TaskStore (.maca/tasks.json)\nFind recent tasks within window"]
+    Store --> Confirm{"User Confirmation /\nTask Disambiguation"}
+    Confirm -->|"Cancelled / None"| Abort(["Continue Aborted"])
+    Confirm -->|"Confirmed"| Resume["Orchestrator.resume_task()\nLoad complexity, bootstrap_config,\nplan.md & spec.md"]
 
-    Intent -->|"NEW_TASK"| Orch1["1. Orchestrator: Init TaskContext & Allowed Directory"]
+    Intent -->|"NEW_TASK"| Init["Orchestrator.run_task()\nCreate TaskContext & task slug"]
+    Init --> Classifier["TaskClassifierAgent\n(Gemma 4 via Ollama -> Regex fallback)"]
+    Classifier -.->|"Create task record"| Store
+    Classifier --> Router["ModelRouter.select_model()"]
+    Resume --> Router
 
-    %% Step 1: Task Classification
-    subgraph Step1 ["Step 1: Task Classification & Clarification"]
-        Orch1 --> Classifier["TaskClassifierAgent"]
-        Classifier -->|"Complexity: SIMPLE / MEDIUM / COMPLEX / VERY_COMPLEX"| Orch2["Orchestrator: Model Selection"]
-        Classifier -.->|"Create & update task record\n(timestamp, stage, status)"| TaskStore
-        Orch2 --> ClarifierAgentNode["ClarifierAgent\n(LLM Stack Detection & Clarification)"]
-        ClarifierAgentNode -->|"Bootstrap Config Injected"| Planner["PlannerAgent"]
-    end
-
-    %% Step 2: Implementation Planning
-    subgraph Step2 ["Step 2: Implementation Planning"]
-        Planner -->|"Implementation Plan & .todo"| PlanDoc[".maca/<task>/plan.md"]
-        PlanDoc --> ComplexityCheck{"Task Complexity?"}
-    end
-
-    %% Step 3: Spec & Human Approval
-    subgraph Step3 ["Step 3: Specification & Human Approval"]
-        ComplexityCheck -->|"MEDIUM / COMPLEX / VERY_COMPLEX"| Spec["SpecAgent"]
-        Spec -->|"Technical Specification & .todo"| SpecDoc[".maca/<task>/spec.md"]
-        SpecDoc --> HumanApproval{"Human Spec Review\n(Approve or /cancel)"}
-        HumanApproval -->|"Approved"| Orch3["Orchestrator: Proceed to Implementation"]
-        HumanApproval -->|"'/cancel'"| Abort(["Task Aborted by User"])
-        ComplexityCheck -->|"SIMPLE"| Orch3
-    end
-
-    %% Step 4: In-Memory Code Implementation & Incremental Staging
-    subgraph Step4 ["Step 4: Code Implementation & Incremental Staging"]
-        Orch3 --> Coder["CoderAgent (SimpleCoder / SpecCoder)"]
-        Coder -->|"Generates files & flushes\nincrementally to staging"| StagedFiles["Staged Files Disk Checkpoint\n(.maca/<task>/staging/)"]
-    end
-
-    %% Step 5: Code Completion Loop
-    subgraph Step5 ["Step 5: Code Completion Verification Loop (max 10 iterations)"]
-        StagedFiles --> Verifier["CodeCompletionVerifierAgent"]
-        Verifier --> VerifierDecision{"All Plan Steps\nCompleted?"}
-        VerifierDecision -->|"NO: Missing steps"| NudgeVerifier["Orchestrator Nudge:\nResume from .todo with delta file context"]
-        NudgeVerifier -->|"Flush incremental updates to staging"| Coder
-    end
-
-    %% Step 6: Pre-Review Staging Persistence
-    subgraph Step6 ["Step 6: Pre-Review Staging Persistence (Workspace Clean)"]
-        VerifierDecision -->|"YES: Complete"| PreReview["WorkspaceManager: flush_to_staging\n& record metadata (.maca/<task>/progress.md)"]
-        PreReview --> DiskStaging[("Staged Files on Disk\n(.maca/<task>/staging/)")]
-    end
-
-    %% Step 7: Review Audit Loop
-    subgraph Step7 ["Step 7: Reviewer Audit & Correction Loop (max 10 iterations)"]
-        DiskStaging --> Reviewer["ReviewerAgent\n(Audits staged files & line diffs)"]
-        Reviewer --> ReviewerDecision{"Review Decision:\nClean Code & Correct?"}
-        ReviewerDecision -->|"REVISIONS REQUESTED"| NudgeReviewer["Orchestrator Nudge:\nPass Reviewer feedback & delta file context"]
-        NudgeReviewer -->|"Flush corrections to staging"| Coder
-    end
-
-    %% Step 8: Post-Review Promotion & Final Completion
-    subgraph Step8 ["Step 8: Post-Review Workspace Promotion & Final Completion"]
-        ReviewerDecision -->|"APPROVED"| Promote["WorkspaceManager: promote_staging_files\n(Applies staged files to workspace repository)"]
-        Promote --> FinalWrite["WorkspaceManager:\nRecord final task completion & updates"]
-        FinalWrite --> Done(["Task Completed Successfully!"])
-    end
+    Health["BackendHealthService\n(Gemini / Claude / Ollama status)"] -.-> Router
+    MemSel["LocalModelSelector\n(~/.maca/local_model.env)"] -.-> Router
+    Router --> Next(["Proceed to Stage 1: PlanningStage"])
 ```
+
+- **Agents in play:**
+  - `TaskClassifierAgent` (`maca.agents.task_classifier`): evaluates complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`) via local Gemma 4 or heuristic fallback.
+- **Workflows & services in play:**
+  - `IntentClassifier` (`maca.intent`): separates `CONTINUE` intent from `NEW_TASK` before classification.
+  - `TaskStore` (`maca.task_store`): persists per-workspace task metadata in `.maca/tasks.json` and resolves continuation candidates.
+  - `ModelRouter` (`maca.models.router`), `BackendHealthService` (`maca.health`), and `LocalModelSelector` (`maca.local_model_selector`): route `SIMPLE` → local Gemma 4, `MEDIUM` → Gemini (fallback Claude → Gemma), and `COMPLEX`/`VERY_COMPLEX` → Claude (fallback Gemini → Gemma).
+
+---
+
+### Stage 1: Planning & Specification (`PlanningStage`)
+
+Resolves architectural defaults for greenfield frameworks, builds a compact repository structure map, drafts an implementation plan, and (for `MEDIUM`+ tasks) produces a human-reviewed technical specification.
+
+```mermaid
+flowchart TD
+    Start1(["From Stage 0"]) --> ResumePlan{"Resuming with\nsaved plan.md?"}
+    ResumePlan -->|"YES"| ReusePlan["Load .maca/<task>/plan.md\ninto TaskContext"]
+    ResumePlan -->|"NO"| Clarify["ClarifierAgent\n(Fallback: FrameworkBootstrapClarifier)"]
+    Clarify -->|"bootstrap_config + clarifier.todo"| RepoMap["RepoSummarizer.build_repo_map()\n(AST/regex symbol map)"]
+    RepoMap --> Planner["PlannerAgent\n(via JsonRpcService)"]
+    Planner --> PlanArt[(".maca/<task>/plan.md\n& planner.todo")]
+    PlanArt --> ComplexityGate{"Task Complexity?"}
+    ReusePlan --> ComplexityGate
+
+    ComplexityGate -->|"SIMPLE"| SkipSpec["Skip SpecAgent\n(use plan as spec)"]
+    SkipSpec --> Next2(["Proceed to Stage 2: CodingStage"])
+
+    ComplexityGate -->|"MEDIUM / COMPLEX / VERY_COMPLEX"| ResumeSpec{"Resuming with\nsaved spec.md?"}
+    ResumeSpec -->|"YES"| ReuseSpec["Load .maca/<task>/spec.md"]
+    ReuseSpec --> Next2
+    ResumeSpec -->|"NO"| Spec["SpecAgent\n(via JsonRpcService)"]
+    Spec --> SpecArt[(".maca/<task>/spec.md\n& spec.todo")]
+    SpecArt --> Approval{"Human Spec Review\n(Enter to approve / /cancel)"}
+    Approval -->|"Approved (re-read edits)"| Next2
+    Approval -->|"Cancelled"| Paused(["Task Paused in TaskStore"])
+```
+
+- **Agents in play:**
+  - `ClarifierAgent` (`maca.agents.clarifier`): LLM-based stack detection & interactive architectural Q&A (falls back to `FrameworkBootstrapClarifier`).
+  - `PlannerAgent` (`maca.agents.planner`): produces a structured Markdown implementation plan with `[NEW]` / `[MODIFY]` file tags.
+  - `SpecAgent` (`maca.agents.spec`): turns the plan into a formal technical specification for `MEDIUM` / `COMPLEX` / `VERY_COMPLEX` tasks.
+- **Workflows & services in play:**
+  - `PlanningStage` (`src/maca/stages/planning.py`): orchestrates classification, clarification, planning, spec generation, and human approval checkpoints.
+  - `RepoSummarizer` (`maca.repo_summarizer`): generates a compact AST/regex structural repo map injected into `PlannerAgent`.
+  - `build_agent_payload` + `HistoryCompactor` + `TaskContext.to_compact_dict()`: compacts older history turns and avoids duplicating plan/spec bodies in JSON-RPC payloads.
+- **Artifacts produced:** `.maca/<task>/clarifier.todo`, `.maca/<task>/plan.md`, `.maca/<task>/planner.todo`, `.maca/<task>/spec.md`, `.maca/<task>/spec.todo`.
+
+---
+
+### Stage 2: Coding & Completion Verification (`CodingStage`)
+
+Gathers relevant repository context, implements code changes with incremental staging checkpoints, and iterates with the completion verifier until all planned requirements are satisfied.
+
+```mermaid
+flowchart TD
+    Start2(["From Stage 1"]) --> Gather["CodingStage.collect_repo_files_content()\n+ RepoSummarizer (target vs reference files)"]
+    Gather --> CoderDispatch{"Complexity == SIMPLE?"}
+    CoderDispatch -->|"YES"| SimpleCoder["SimpleCoderAgent\n(Plan-driven via JsonRpcService)"]
+    CoderDispatch -->|"NO"| SpecCoder["SpecCoderAgent\n(Spec-driven via JsonRpcService)"]
+
+    SimpleCoder --> ParseStage["Parse [FILE: path] & compute line blocks\nFlush to .maca/<task>/staging/"]
+    SpecCoder --> ParseStage
+    ParseStage --> Verifier["CodeCompletionVerifierAgent\n(Validates generated files vs spec)"]
+    Verifier --> CompleteCheck{"All Steps\nImplemented?"}
+
+    CompleteCheck -->|"NO (max 10 iterations)"| DeltaNudge["DeltaContext.build_delta_file_context()\n+ format_compact_todo(coder.todo)\n+ NudgeLoopRunner"]
+    DeltaNudge -->|"Nudge with pending items & delta files"| CoderDispatch
+    CompleteCheck -->|"YES (or max attempts)"| Next3(["Proceed to Stage 3: ReviewStage"])
+```
+
+- **Agents in play:**
+  - `SimpleCoderAgent` / `SpecCoderAgent` (`maca.agents.coder`): generates complete `[FILE: path]` implementations and tracks progress in `.maca/<task>/coder.todo`.
+  - `CodeCompletionVerifierAgent` (`maca.agents.code_completion_verifier`): audits generated files against the plan/spec and returns `YES` or `NO` with missing items.
+- **Workflows & services in play:**
+  - `CodingStage` (`src/maca/stages/coding.py`): manages file collection, coder execution, staging flushes, and the completion verification loop.
+  - `NudgeLoopRunner` (`src/maca/stages/nudge.py`): executes iterative continuation nudges and applies incremental staging updates.
+  - `DeltaContext` (`maca.delta_context`): compacts unchanged unreferenced files into 1-line summaries during nudge rounds while keeping referenced files full.
+  - `format_compact_todo` (`maca.todo`): collapses completed `- [x]` steps into a single summary header while preserving pending `- [ ]` items.
+- **Artifacts produced:** `.maca/<task>/coder.todo`, `.maca/<task>/code_completion_verifier.todo`, `.maca/<task>/staging/*`.
+
+---
+
+### Stage 3: Pre-Review Staging, Audit & Workspace Promotion (`ReviewStage`)
+
+Checkpoints all generated files in staging while keeping the active workspace clean, runs the line-block review/correction loop, and atomically promotes approved files to the workspace repository.
+
+```mermaid
+flowchart TD
+    Start3(["From Stage 2"]) --> PreReview["ReviewStage.persist_pre_review()\nWorkspaceManager.flush_to_staging()\nWrite progress.md & task.json"]
+    PreReview --> StagingDisk[("Staged Files on Disk\n.maca/<task>/staging/\n(Active Workspace Clean)")]
+    StagingDisk --> Reviewer["ReviewerAgent\n(Audits staged files & modified line blocks)"]
+    Reviewer --> ReviewDecision{"Reviewer Decision?"}
+
+    ReviewDecision -->|"REVISIONS REQUESTED\n(max 10 iterations)"| ReviewNudge["DeltaContext.build_delta_file_context()\n+ NudgeLoopRunner -> CoderAgent"]
+    ReviewNudge -->|"Flush revised files to staging"| Reviewer
+
+    ReviewDecision -->|"APPROVED"| Promote["WorkspaceManager.promote_staging_files()\n(Apply staged files or Dry-Run preview)"]
+    ReviewDecision -->|"Max attempts reached\n(Unapproved)"| KeepStaged["Keep in .maca/<task>/staging/\n(Do not modify workspace)"]
+    Promote --> Finalize["WorkflowPipeline._finalize_task()\nUpdate TaskStore & conversation_history"]
+    KeepStaged --> Finalize
+    Finalize --> Done(["Task Completed"])
+```
+
+- **Agents in play:**
+  - `ReviewerAgent` (`maca.agents.reviewer`): audits staged code and modified line blocks against clean code guidelines, logic correctness, and language/framework conformance.
+  - `SimpleCoderAgent` / `SpecCoderAgent` (`maca.agents.coder`): invoked via `NudgeLoopRunner` whenever the Reviewer requests revisions.
+- **Workflows & services in play:**
+  - `ReviewStage` (`src/maca/stages/review.py`): coordinates pre-review staging persistence, reviewer invocation, and the revision nudge loop.
+  - `DeltaContext` (`maca.delta_context`) & `NudgeLoopRunner` (`src/maca/stages/nudge.py`): pass focused reviewer feedback and delta file context to the coder during revision cycles.
+  - `WorkspaceManager` (`maca.workspace`): enforces sandbox boundaries, flushes changes to `.maca/<task>/staging/`, records `.maca/<task>/progress.md` / `task.json`, and atomically promotes approved files via `promote_staging_files`.
+  - `WorkflowPipeline` (`src/maca/pipeline.py`) & `TaskStore` (`maca.task_store`): record final task status (`completed` / `revision_failed`) and append outcome summaries to conversation history.
+- **Artifacts produced:** `.maca/<task>/progress.md`, `.maca/<task>/task.json`, `.maca/<task>/reviewer.todo`, and promoted repository files upon approval.
 
 ## Why the Orchestrator is the Central Coordinator
 - **Single Point of Control** – The Orchestrator manages the execution lifecycle, routing state, and conversation history. Sub-agents remain decoupled from the workflow graph.

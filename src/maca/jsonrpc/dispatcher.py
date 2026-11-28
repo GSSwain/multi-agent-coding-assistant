@@ -1,5 +1,5 @@
 import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from maca.agents.clarifier import ClarifierAgent
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
@@ -111,6 +111,21 @@ class JsonRpcDispatcher:
         self.register("reviewer.review", self._handle_reviewer)
         self.register("maca.agents.reviewer", self._handle_reviewer)
 
+    @staticmethod
+    def _extract_agent_context(
+        params: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], Any, str, str, str, str]:
+        """Extract standard context fields and model client shared across agent handlers."""
+        context: Dict[str, Any] = params.get("context", {})
+        client = get_model_client(params.get("model_name"))
+        repo_path = str(params.get("repo_path") or context.get("repo_path", "."))
+        task_name = str(params.get("task_name") or context.get("task_name", ""))
+        task_desc = str(params.get("task_description") or context.get("task", ""))
+        allowed_dir = str(
+            params.get("allowed_directory") or context.get("allowed_directory") or "."
+        )
+        return context, client, repo_path, task_name, task_desc, allowed_dir
+
     def _handle_task_classifier(self, params: Dict[str, Any]) -> Dict[str, Any]:
         context = params.get("context", {})
         task_desc = params.get("task_description") or context.get("task", "")
@@ -124,14 +139,10 @@ class JsonRpcDispatcher:
         }
 
     def _handle_clarifier(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        task_desc = params.get("task_description") or context.get("task", "")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
+        _, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
         interactive = params.get("interactive", False)
-        model_name = params.get("model_name")
-        client = get_model_client(model_name)
         agent = ClarifierAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
         res = agent.clarify(
             task_description=task_desc,
@@ -147,12 +158,9 @@ class JsonRpcDispatcher:
         }
 
     def _handle_planner(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        task_desc = params.get("task_description") or context.get("task", "")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
 
         agent = PlannerAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
         repo_files = (
@@ -176,13 +184,10 @@ class JsonRpcDispatcher:
         }
 
     def _handle_spec(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        task_desc = params.get("task_description") or context.get("task", "")
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
         plan = params.get("plan") or context.get("plan", "")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
 
         agent = SpecAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
         result = agent.run(
@@ -199,15 +204,12 @@ class JsonRpcDispatcher:
         }
 
     def _handle_coder(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
         coder_type = params.get("coder_type", "SIMPLE")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        task_desc = params.get("task_description") or context.get("task", "")
         plan = params.get("plan") or context.get("plan", "")
         spec = params.get("spec") or context.get("spec", "")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
         nudge = params.get("nudge", "")
 
         coder: BaseCoderAgent
@@ -264,13 +266,10 @@ class JsonRpcDispatcher:
         }
 
     def _handle_verifier(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        task_desc = params.get("task_description") or context.get("task", "")
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
         spec = params.get("spec") or context.get("spec") or context.get("plan", "")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
 
         agent = CodeCompletionVerifierAgent(
             client, repo_path=repo_path, allowed_directory=allowed_dir
@@ -295,13 +294,10 @@ class JsonRpcDispatcher:
         }
 
     def _handle_reviewer(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        context = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
-        repo_path = params.get("repo_path") or context.get("repo_path", ".")
-        task_name = params.get("task_name") or context.get("task_name", "")
-        task_desc = params.get("task_description") or context.get("task", "")
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
         plan_or_spec = params.get("plan_or_spec") or context.get("spec") or context.get("plan", "")
-        allowed_dir = params.get("allowed_directory") or context.get("allowed_directory") or "."
 
         agent = ReviewerAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
         result = agent.run(

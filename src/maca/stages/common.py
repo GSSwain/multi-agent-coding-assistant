@@ -62,6 +62,27 @@ def build_agent_payload(
     return payload
 
 
+def format_bootstrap_task_description(
+    task_description: str,
+    bootstrap_config: Optional[Dict[str, str]],
+    *,
+    include_root_layout: bool = False,
+) -> str:
+    """Append resolved framework bootstrap choices to a task description when present."""
+    if not bootstrap_config:
+        return task_description
+    config_lines = "\n".join(
+        f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items()
+    )
+    formatted = f"{task_description}\n\n[Framework Bootstrap Configuration]:\n{config_lines}"
+    if include_root_layout:
+        formatted += (
+            "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle, src/...) "
+            "directly at the root of the workspace (do NOT nest inside existing unrelated subdirectories)."
+        )
+    return formatted
+
+
 def record_step_progress(
     orch: Any,
     task_context: TaskContext,
