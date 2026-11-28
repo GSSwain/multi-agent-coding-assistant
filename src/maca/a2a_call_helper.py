@@ -1,3 +1,4 @@
+import atexit
 import threading
 from typing import Any, Dict, Optional
 
@@ -24,6 +25,9 @@ def close_rpc_client() -> None:
         if _rpc_client is not None:
             _rpc_client.close()
             _rpc_client = None
+
+
+atexit.register(close_rpc_client)
 
 
 def call_agent(agent_module: str, args: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,8 +1,10 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 
-from maca.a2a_call_helper import call_agent
+from maca import a2a_call_helper
+from maca.a2a_call_helper import call_agent, close_rpc_client
 
 
 class TestA2AIPC(unittest.TestCase):
@@ -109,6 +111,20 @@ class TestA2AIPC(unittest.TestCase):
         self.assertTrue(res.get("completed"))
         self.assertIsNotNone(res["result"])
         self.assertEqual(res["result"].get("framework"), "Spring Boot")
+
+    def test_close_rpc_client_closes_and_resets_singleton(self):
+        previous_client = a2a_call_helper._rpc_client
+        fake_client = MagicMock()
+        a2a_call_helper._rpc_client = fake_client
+        try:
+            close_rpc_client()
+            fake_client.close.assert_called_once()
+            self.assertIsNone(a2a_call_helper._rpc_client)
+            # Calling again when already closed is a safe no-op
+            close_rpc_client()
+            fake_client.close.assert_called_once()
+        finally:
+            a2a_call_helper._rpc_client = previous_client
 
 
 if __name__ == "__main__":

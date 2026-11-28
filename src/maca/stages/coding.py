@@ -13,6 +13,7 @@ from maca.stages.common import (
     _get_orch_attr,
     _is_mock,
     build_agent_payload,
+    format_bootstrap_task_description,
 )
 from maca.stages.nudge import NudgeLoopRunner
 
@@ -150,8 +151,7 @@ class CodingStage:
         summary_label: str,
         persist_changes: bool = False,
     ) -> Dict[str, Any]:
-        for fp, content in updated_files.items():
-            generated_files[fp] = content
+        generated_files.update(updated_files)
         file_blocks = self.orch.workspace.compute_file_blocks(generated_files, repo_files_content)
         if updated_files:
             self.orch.workspace.flush_to_staging(task_context.task_name, updated_files)
@@ -263,15 +263,9 @@ class CodingStage:
         model_name: str,
         task_context: TaskContext,
     ) -> Tuple[Dict[str, str], Dict[str, Any]]:
-        effective_task = task_description
-        if task_context.bootstrap_config:
-            config_lines = "\n".join(
-                f"- {k.replace('_', ' ').title()}: {v}"
-                for k, v in task_context.bootstrap_config.items()
-            )
-            effective_task = (
-                f"{task_description}\n\n[Framework Bootstrap Configuration]:\n{config_lines}"
-            )
+        effective_task = format_bootstrap_task_description(
+            task_description, task_context.bootstrap_config
+        )
 
         coder_type = "SIMPLE" if complexity == "SIMPLE" else "SPEC"
         self.orch.display.show_step_header("Step 2: Coder Agent starting...")

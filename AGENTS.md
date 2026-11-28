@@ -11,7 +11,7 @@
 ## Documentation Maintenance Rules
 Whenever you make changes to this repository:
 1. **Sync Documentation in Real-Time**: Update `README.md`, `docs/architecture.md`, and other relevant docs as part of the same change.
-2. **Architecture & Agents**: If an agent or stage is added, modified, or re-routed, update the Mermaid diagrams, agent responsibilities table, and stage descriptions in both `README.md` and `docs/architecture.md`.
+2. **Architecture & Agents**: Keep `docs/architecture.md` as the single source of truth for detailed per-stage Mermaid diagrams, agent responsibilities tables, and stage descriptions; keep `README.md` synced with the high-level stage overview and links to `docs/architecture.md`.
 3. **Directory Structures & Metadata**: Accurately document task metadata directories (e.g. `.maca/<task>/`) and file formats (`plan.md`, `spec.md`, `<agent>.todo`, `progress.md`, `task.json`).
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 

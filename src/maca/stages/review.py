@@ -110,6 +110,16 @@ class ReviewStage:
 
         return reviewer_response, is_approved, reviewed_files
 
+    def _merge_reviewed_files(
+        self,
+        generated_files: Dict[str, str],
+        reviewed_files: Dict[str, str],
+        task_name: str,
+    ) -> None:
+        if reviewed_files:
+            generated_files.update(reviewed_files)
+            self.orch.workspace.flush_to_staging(task_name, reviewed_files)
+
     def reviewer_loop(
         self,
         client: Any,
@@ -168,10 +178,7 @@ class ReviewStage:
             self.orch.display.show_review_report(reviewer_response, r_attempt + 1)
 
             if is_approved:
-                if reviewed_files:
-                    for fp, content in reviewed_files.items():
-                        generated_files[fp] = content
-                    self.orch.workspace.flush_to_staging(task_context.task_name, reviewed_files)
+                self._merge_reviewed_files(generated_files, reviewed_files, task_context.task_name)
                 console.print("[bold green]Reviewer APPROVED the implementation![/bold green]")
                 break
 
@@ -179,10 +186,7 @@ class ReviewStage:
                 console.print(
                     "[bold red]Reached maximum review attempts. Proceeding with current code.[/bold red]"
                 )
-                if reviewed_files:
-                    for fp, content in reviewed_files.items():
-                        generated_files[fp] = content
-                    self.orch.workspace.flush_to_staging(task_context.task_name, reviewed_files)
+                self._merge_reviewed_files(generated_files, reviewed_files, task_context.task_name)
                 break
 
             nudge_prompt = (

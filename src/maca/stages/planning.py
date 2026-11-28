@@ -11,6 +11,7 @@ from maca.stages.common import (
     _get_orch_attr,
     _is_mock,
     build_agent_payload,
+    format_bootstrap_task_description,
     record_step_progress,
 )
 
@@ -63,10 +64,8 @@ class PlanningStage:
         prompt_cls = _get_orch_attr("Prompt", Prompt)
         prompt_ask_fn = getattr(prompt_cls, "ask", None) if interactive else None
 
-        clarifier_client = (
-            client
-            or getattr(self.orch.evaluator, "gemma_client", None)
-            or getattr(getattr(self.orch, "evaluator", None), "gemma_client", None)
+        clarifier_client = client or getattr(
+            getattr(self.orch, "evaluator", None), "gemma_client", None
         )
         if not clarifier_client or not hasattr(clarifier_client, "generate"):
             from maca.models.local_gemma import LocalGemmaClient
@@ -107,16 +106,10 @@ class PlanningStage:
     def _get_effective_task_description(
         self, task_description: str, task_context: TaskContext
     ) -> str:
-        if not task_context.bootstrap_config:
-            return task_description
-        config_lines = "\n".join(
-            f"- {k.replace('_', ' ').title()}: {v}"
-            for k, v in task_context.bootstrap_config.items()
-        )
-        return (
-            f"{task_description}\n\n[Framework Bootstrap Configuration]:\n{config_lines}\n"
-            f"- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle, src/...) "
-            f"directly at the root of the workspace (do NOT nest inside existing unrelated subdirectories)."
+        return format_bootstrap_task_description(
+            task_description,
+            task_context.bootstrap_config,
+            include_root_layout=True,
         )
 
     def plan_task(

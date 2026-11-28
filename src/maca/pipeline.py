@@ -1,11 +1,11 @@
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from maca import maca_config as config
 from maca.context import TaskContext
 from maca.models.router import ModelRouter
 from maca.stages.coding import CodingStage
-from maca.stages.common import build_agent_payload, record_step_progress
+from maca.stages.common import build_agent_payload
 from maca.stages.planning import PlanningStage
 from maca.stages.review import ReviewStage
 
@@ -31,48 +31,6 @@ class WorkflowPipeline:
     ) -> Dict[str, Any]:
         return build_agent_payload(self.orch, task_context, model_name, **kwargs)
 
-    def _record_step_progress(
-        self,
-        task_context: TaskContext,
-        agent_name: str,
-        stage: str,
-        status: str,
-        summary: str,
-        details: Optional[Dict[str, Any]] = None,
-        file_path: Optional[str] = None,
-    ) -> None:
-        record_step_progress(
-            self.orch, task_context, agent_name, stage, status, summary, details, file_path
-        )
-
-    def _classify_task(self, task_description: str, task_context: TaskContext) -> str:
-        return self.planning_stage.classify_task(task_description, task_context)
-
-    def _clarify_task(
-        self,
-        task_description: str,
-        task_context: TaskContext,
-        client: Any = None,
-        model_name: Optional[str] = None,
-        interactive: bool = True,
-    ) -> Optional[Dict[str, str]]:
-        return self.planning_stage.clarify_task(
-            task_description,
-            task_context,
-            client=client,
-            model_name=model_name,
-            interactive=interactive,
-        )
-
-    def _plan_task(
-        self,
-        task_description: str,
-        task_context: TaskContext,
-        client: Any,
-        model_name: str,
-    ) -> Tuple[str, List[str]]:
-        return self.planning_stage.plan_task(task_description, task_context, client, model_name)
-
     def _spec_task(
         self,
         task_description: str,
@@ -95,152 +53,6 @@ class WorkflowPipeline:
     ) -> Dict[str, str]:
         return self.coding_stage.collect_repo_files_content(
             repo_files, plan, spec, summarize_references=summarize_references
-        )
-
-    def _run_coder_step(
-        self,
-        coder_type: str,
-        task_description: str,
-        plan: str,
-        spec: str,
-        repo_files_content: Dict[str, str],
-        client: Any,
-        model_name: str,
-        task_context: TaskContext,
-        nudge: Optional[str] = None,
-    ) -> Tuple[Dict[str, str], Dict[str, Any], str]:
-        return self.coding_stage.run_coder_step(
-            coder_type=coder_type,
-            task_description=task_description,
-            plan=plan,
-            spec=spec,
-            repo_files_content=repo_files_content,
-            client=client,
-            model_name=model_name,
-            task_context=task_context,
-            nudge=nudge,
-        )
-
-    def _apply_coder_update(
-        self,
-        updated_files: Dict[str, str],
-        generated_files: Dict[str, str],
-        repo_files_content: Dict[str, str],
-        task_context: TaskContext,
-        summary_label: str,
-        persist_changes: bool = False,
-    ) -> Dict[str, Any]:
-        return self.coding_stage.apply_coder_update(
-            updated_files=updated_files,
-            generated_files=generated_files,
-            repo_files_content=repo_files_content,
-            task_context=task_context,
-            summary_label=summary_label,
-            persist_changes=persist_changes,
-        )
-
-    def _completion_verification_loop(
-        self,
-        client: Any,
-        task_description: str,
-        plan: str,
-        spec: str,
-        generated_files: Dict[str, str],
-        file_blocks: Dict[str, Any],
-        repo_files_content: Dict[str, str],
-        coder_type: str,
-        model_name: str,
-        task_context: TaskContext,
-    ) -> Tuple[Dict[str, str], Dict[str, Any]]:
-        return self.coding_stage.completion_verification_loop(
-            client=client,
-            task_description=task_description,
-            plan=plan,
-            spec=spec,
-            generated_files=generated_files,
-            file_blocks=file_blocks,
-            repo_files_content=repo_files_content,
-            coder_type=coder_type,
-            model_name=model_name,
-            task_context=task_context,
-        )
-
-    def _code_and_verify(
-        self,
-        task_description: str,
-        plan: str,
-        spec: str,
-        complexity: str,
-        repo_files_content: Dict[str, str],
-        client: Any,
-        model_name: str,
-        task_context: TaskContext,
-    ) -> Tuple[Dict[str, str], Dict[str, Any]]:
-        return self.coding_stage.code_and_verify(
-            task_description=task_description,
-            plan=plan,
-            spec=spec,
-            complexity=complexity,
-            repo_files_content=repo_files_content,
-            client=client,
-            model_name=model_name,
-            task_context=task_context,
-        )
-
-    def _persist_pre_review(
-        self,
-        generated_files: Dict[str, str],
-        file_blocks: Dict[str, Any],
-        task_context: TaskContext,
-    ) -> None:
-        self.review_stage.persist_pre_review(generated_files, file_blocks, task_context)
-
-    def _run_reviewer_step(
-        self,
-        client: Any,
-        task_description: str,
-        spec: str,
-        generated_files: Dict[str, str],
-        file_blocks: Dict[str, Any],
-        model_name: str,
-        task_context: TaskContext,
-    ) -> Tuple[str, bool, Dict[str, str]]:
-        return self.review_stage.run_reviewer_step(
-            client=client,
-            task_description=task_description,
-            spec=spec,
-            generated_files=generated_files,
-            file_blocks=file_blocks,
-            model_name=model_name,
-            task_context=task_context,
-        )
-
-    def _reviewer_loop(
-        self,
-        client: Any,
-        task_description: str,
-        plan: str,
-        spec: str,
-        generated_files: Dict[str, str],
-        file_blocks: Dict[str, Any],
-        repo_files_content: Dict[str, str],
-        coder_type: str,
-        model_name: str,
-        task_context: TaskContext,
-    ) -> Tuple[bool, Dict[str, str]]:
-        return self.review_stage.reviewer_loop(
-            client=client,
-            task_description=task_description,
-            plan=plan,
-            spec=spec,
-            generated_files=generated_files,
-            file_blocks=file_blocks,
-            repo_files_content=repo_files_content,
-            coder_type=coder_type,
-            model_name=model_name,
-            task_context=task_context,
-            run_coder_fn=self.coding_stage.run_coder_step,
-            apply_coder_update_fn=self.coding_stage.apply_coder_update,
         )
 
     def _finalize_task(
@@ -474,7 +286,7 @@ class WorkflowPipeline:
 
             # 7. Reviewer Audit Loop
             coder_type = "SIMPLE" if complexity == "SIMPLE" else "SPEC"
-            is_approved, reviewed_files = self.review_stage.reviewer_loop(
+            is_approved, _ = self.review_stage.reviewer_loop(
                 client=client,
                 task_description=task_description,
                 plan=plan,
