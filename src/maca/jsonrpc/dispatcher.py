@@ -57,6 +57,10 @@ class JsonRpcDispatcher:
                 config.MOCK_GEMMA_FALLBACK = (
                     os.environ.get("MOCK_GEMMA_FALLBACK", "").lower() == "true"
                 )
+                if env_overrides.get("GEMINI_MODEL"):
+                    config.GEMINI_MODEL = str(env_overrides["GEMINI_MODEL"])
+                if env_overrides.get("GEMINI_COMPLEX_MODEL"):
+                    config.GEMINI_COMPLEX_MODEL = str(env_overrides["GEMINI_COMPLEX_MODEL"])
 
         handler = self._handlers.get(method)
         if not handler:
@@ -117,7 +121,8 @@ class JsonRpcDispatcher:
     ) -> Tuple[Dict[str, Any], Any, str, str, str, str]:
         """Extract standard context fields and model client shared across agent handlers."""
         context: Dict[str, Any] = params.get("context", {})
-        client = get_model_client(params.get("model_name"))
+        complexity = params.get("complexity") or context.get("complexity")
+        client = get_model_client(params.get("model_name"), complexity=complexity)
         repo_path = str(params.get("repo_path") or context.get("repo_path", "."))
         task_name = str(params.get("task_name") or context.get("task_name", ""))
         task_desc = str(params.get("task_description") or context.get("task", ""))

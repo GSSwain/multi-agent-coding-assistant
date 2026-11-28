@@ -74,7 +74,9 @@ if __name__ == "__main__":
     payload = json.loads(sys.stdin.read())
     args = payload.get("args", {})
     context = args.get("context", {})
-    client = get_model_client(args.get("model_name"))
+    client = get_model_client(
+        args.get("model_name"), complexity=args.get("complexity") or context.get("complexity")
+    )
     repo_path = args.get("repo_path") or context.get("repo_path", ".")
     task_name = args.get("task_name") or context.get("task_name", "")
     task_desc = args.get("task_description") or context.get("task", "")

@@ -18,8 +18,8 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 
 - **Smart task routing:** analyzes each request and sends it to the best backend for the job.
   - **Simple tasks:** local **Gemma 4** via Ollama, automatically selected from available system RAM (reserving 10 GB free for the OS and other apps).
-  - **Medium complexity tasks:** Google Gemini (`gemini-3.5-flash`) via REST API. If Gemini is offline/unconfigured, falls back to Anthropic Claude, then local Gemma.
-  - **Complex / Very Complex tasks:** Anthropic Claude (default `claude-opus-4-8` or custom model) via Messages API. If Claude is offline/unconfigured, falls back to Google Gemini, then local Gemma.
+  - **Medium complexity tasks:** Google Gemini 4 Hydrogen (`gemini-4-hydrogen`) via REST API. If Gemini is offline/unconfigured, falls back to Anthropic Claude, then local Gemma.
+  - **Complex / Very Complex tasks:** Anthropic Claude (default `claude-opus-4-8` or custom model) via Messages API. When Claude is offline/unconfigured or in Gemini-configured mode (`--model gemini`), routes to Google Gemini 4 Neon (`gemini-4-neon`), then local Gemma.
 - **7-Agent autonomous orchestration:** specialized agents collaborate through a staged pipeline coordinated by the Orchestrator.
   - **Task Classifier Agent:** evaluates task complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`).
   - **Clarifier Agent:** dynamically analyzes greenfield framework requests (Spring Boot, Next.js, React, FastAPI, etc.) and elicits architectural choices (build tool, runtime version, language).
@@ -145,7 +145,8 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
 
   You can optionally customize the models, request timeouts (in seconds), and pre-flight context token budget:
   ```bash
-  export GEMINI_MODEL="gemini-3.5-flash"
+  export GEMINI_MODEL="gemini-4-hydrogen"
+  export GEMINI_COMPLEX_MODEL="gemini-4-neon"
   export GEMINI_TIMEOUT_SECONDS="120"
 
   export CLAUDE_MODEL="claude-opus-4-8"
@@ -176,7 +177,8 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
 
   Optional model and timeout overrides in PowerShell:
   ```powershell
-  $env:GEMINI_MODEL="gemini-3.5-flash"
+  $env:GEMINI_MODEL="gemini-4-hydrogen"
+  $env:GEMINI_COMPLEX_MODEL="gemini-4-neon"
   $env:GEMINI_TIMEOUT_SECONDS="120"
 
   $env:CLAUDE_MODEL="claude-opus-4-8"

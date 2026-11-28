@@ -1,15 +1,15 @@
 import json
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Optional
 
 from maca import maca_config as config
 
 
 class GeminiClient:
-    def __init__(self):
+    def __init__(self, model: Optional[str] = None):
         self.api_key = config.get_gemini_api_key()
-        self.model = config.GEMINI_MODEL
+        self.model = model or config.GEMINI_MODEL
         self.timeout = config.GEMINI_TIMEOUT_SECONDS
 
     def get_context_window(self) -> int:
