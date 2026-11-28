@@ -116,7 +116,9 @@ class LocalGemmaClient:
         # Combine system instruction and prompt
         full_prompt = prompt
         if system_instruction:
-            full_prompt = f"{system_instruction}\\n\\nTask: {prompt}"
+            full_prompt = f"{system_instruction}\n\nTask: {prompt}"
+
+        timeout_seconds = float(getattr(config, "OLLAMA_TIMEOUT_SECONDS", 120.0))
 
         # 1. Try HTTP API
         try:
@@ -133,7 +135,7 @@ class LocalGemmaClient:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=10) as response:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
                 res = json.loads(response.read().decode("utf-8"))
                 return res.get("response", "")
         except Exception as e:
@@ -149,7 +151,7 @@ class LocalGemmaClient:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=30,
+                    timeout=timeout_seconds,
                 )
                 if res.returncode == 0:
                     return res.stdout.strip()

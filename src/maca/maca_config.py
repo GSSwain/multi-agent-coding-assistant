@@ -95,7 +95,12 @@ OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KV_CACHE_TYPE, OLLAMA_FLASH_ATTENTION = (
     _resolve_ollama_settings()
 )
 
-# Configurable timeouts (seconds) for cloud model API calls
+# Configurable timeouts (seconds) for local and cloud model API calls
+try:
+    OLLAMA_TIMEOUT_SECONDS = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "120"))
+except ValueError:
+    OLLAMA_TIMEOUT_SECONDS = 120.0
+
 try:
     GEMINI_TIMEOUT_SECONDS = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "90"))
 except ValueError:
@@ -106,6 +111,7 @@ try:
 except ValueError:
     CLAUDE_TIMEOUT_SECONDS = 90.0
 
+OLLAMA_TIMEOUT = OLLAMA_TIMEOUT_SECONDS
 GEMINI_TIMEOUT = GEMINI_TIMEOUT_SECONDS
 CLAUDE_TIMEOUT = CLAUDE_TIMEOUT_SECONDS
 

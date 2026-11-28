@@ -194,16 +194,26 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
   ```
   This keeps secrets out of plain-text shell config files while making `GEMINI_API_KEY` and `CLAUDE_API_KEY` available to MACA in new sessions.
 
-### 4. Run tests
+### 4. Run tests & real Ollama E2E validation
 **Linux / Unix:**
 ```sh
+# Unit tests
 PYTHONPATH=src python -m unittest discover -s tests -v
+
+# Real end-to-end code generation validation against live Ollama (gates on Ollama readiness, no --mock)
+PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 **Windows (PowerShell):**
 ```powershell
+# Unit tests
 $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
+
+# Real end-to-end code generation validation against live Ollama (gates on Ollama readiness, no --mock)
+$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
+
+> `local/scripts/validate_ollama_e2e.py` automatically checks that Ollama is healthy, warms up your installed local model (or pulls `--model <name>` when `--pull` is passed, as in CI), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`). In GitHub Actions CI, you can override the `e2e-ollama` runner or model via repository variables `MACA_CI_OLLAMA_RUNNER` (e.g., a larger organization or self-hosted runner; defaults to `ubuntu-latest`) and `MACA_CI_OLLAMA_MODEL`.
 
 ### 5. Development & Static Analysis
 We enforce code quality and security checks on both local builds and CI pipelines:

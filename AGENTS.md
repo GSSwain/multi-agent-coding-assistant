@@ -16,7 +16,7 @@ Whenever you make changes to this repository:
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 
 ## Validation
-Before submitting changes, run the full validation suite:
+Before submitting changes, run the full validation suite — including the real **Ollama end-to-end validation** (`local/scripts/validate_ollama_e2e.py`), which gates on live Ollama readiness and model warmup before running MACA's full code generation pipeline (without `--mock`) and verifying the generated code parses and executes cleanly:
 
 ### Linux / Unix
 ```sh
@@ -33,13 +33,13 @@ mypy src
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
 
-# 5. End-to-end CLI execution verification (targets ./output or outside directory)
-printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"
+# 5. End-to-end real Ollama code generation validation (gates on live Ollama readiness, no --mock)
+PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner:
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && (printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py")
+PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 ### Windows (PowerShell)
@@ -57,11 +57,13 @@ mypy src
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
 
-# 5. End-to-end CLI execution verification (targets ./output or outside directory)
-$env:PYTHONPATH="src"; "y" | python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"
+# 5. End-to-end real Ollama code generation validation (gates on live Ollama readiness, no --mock)
+$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner (PowerShell 7+):
 ```powershell
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && ("y" | python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py")
+$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && python local/scripts/validate_ollama_e2e.py
 ```
+
+> **Offline fallback:** Only if you are in a strictly offline environment where Ollama cannot run, you can smoke-test CLI wiring with `printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. Real Ollama validation is required whenever Ollama is available and always runs in CI.

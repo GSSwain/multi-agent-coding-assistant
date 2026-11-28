@@ -310,11 +310,14 @@ mypy src
 
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
+
+# 5. Real Ollama end-to-end code generation validation (gates on live Ollama readiness)
+PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner:
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 ### Windows (PowerShell)
@@ -331,10 +334,13 @@ mypy src
 
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
+
+# 5. Real Ollama end-to-end code generation validation (gates on live Ollama readiness)
+$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner (PowerShell 7+):
 ```powershell
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && python local/scripts/validate_ollama_e2e.py
 ```
 
