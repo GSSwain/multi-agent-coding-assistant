@@ -12,5 +12,6 @@ jobs:
       os: macos-latest
       e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-latest' }}
       # GitHub-hosted macos-latest VMs only have 7 GiB RAM (4.2 GiB available to Ollama),
-      # which cannot load gemma4:e2b (6.9 GiB). Use qwen2.5-coder:3b (~2.4 GiB) by default.
-      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'qwen2.5-coder:3b' }}
+      # which cannot load standard gemma4:e2b (6.9 GiB). Use the smaller Gemma 4 E2B
+      # Q3_K_M quantization (~2.54 GB) so all 3 OSes test Gemma 4.
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'hf.co/unsloth/gemma-4-E2B-it-GGUF:Q3_K_M' }}
