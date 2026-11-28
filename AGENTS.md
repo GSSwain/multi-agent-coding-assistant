@@ -16,7 +16,7 @@ Whenever you make changes to this repository:
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 
 ## Validation
-Before submitting changes, run the full local CI-parity build script — which mirrors `.github/workflows/ci.yml` (`ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and real Ollama E2E code generation validation without `--mock`):
+Before submitting changes, run the full local CI-parity build script — which mirrors the cross-OS GitHub Actions CI workflows (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`): `ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and real Ollama E2E code generation validation without `--mock`:
 
 ### Linux / Unix (and macOS)
 ```sh

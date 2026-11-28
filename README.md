@@ -3,7 +3,6 @@
 [![CI - Linux](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml)
 [![CI - Windows](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml)
 [![CI - macOS](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml)
-[![CI - Ollama E2E](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci.yml)
 
 > [!WARNING]
 > **MACA is currently in active development and is in the ALPHA stage.**
@@ -226,7 +225,7 @@ PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 $env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
 
-> `local/scripts/validate_ollama_e2e.py` is cross-platform (Linux, macOS, and Windows). It gates on Ollama daemon health and model warmup (pulling `--model <name>` when `--pull` is passed), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`). In GitHub Actions CI, static analysis and unit tests run across Linux, Windows, and macOS, while `e2e-ollama` runs on Linux by default (`MACA_CI_OLLAMA_MODEL`, default `gemma4:e2b`) and supports overriding the runner via `MACA_CI_OLLAMA_RUNNER`.
+> `local/scripts/validate_ollama_e2e.py` is cross-platform (Linux, macOS, and Windows). It gates on Ollama daemon health and model warmup (pulling `--model <name>` when `--pull` is passed), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`). In GitHub Actions CI, static analysis, unit tests, and the gated real Ollama E2E validation (`MACA_CI_OLLAMA_MODEL`, default `gemma4:e2b`) run across **Linux, Windows, and macOS** (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`), with optional per-OS runner overrides via `MACA_CI_OLLAMA_RUNNER`, `MACA_CI_OLLAMA_RUNNER_WINDOWS`, and `MACA_CI_OLLAMA_RUNNER_MACOS`.
 
 ### 5. Development & Static Analysis
 We enforce code quality and security checks on both local builds and CI pipelines:

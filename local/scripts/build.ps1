@@ -2,7 +2,7 @@
 .SYNOPSIS
     Local CI-parity build & validation script for Windows (PowerShell).
 .DESCRIPTION
-    Mirrors .github/workflows/ci.yml:
+    Mirrors .github/workflows/reusable-test.yml (ci-windows.yml):
       1. Ruff lint & format checks
       2. Mypy static type analysis
       3. Bandit security audit

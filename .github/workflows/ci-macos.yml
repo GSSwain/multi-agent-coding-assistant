@@ -10,3 +10,5 @@ jobs:
     uses: ./.github/workflows/reusable-test.yml
     with:
       os: macos-latest
+      e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-latest' }}
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL || 'gemma4:e2b' }}

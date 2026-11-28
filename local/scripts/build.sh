@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Local CI-parity build & validation script for Linux / Unix / macOS.
-# Mirrors .github/workflows/ci.yml:
+# Mirrors .github/workflows/reusable-test.yml (ci-linux.yml / ci-macos.yml):
 #   1. Ruff lint & format checks
 #   2. Mypy static type analysis
 #   3. Bandit security audit
