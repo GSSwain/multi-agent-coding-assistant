@@ -95,9 +95,7 @@ jobs:
           PYTHONPATH: src
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
-          # Disable GPU offload on headless macOS CI VMs that lack Metal passthrough
-          OLLAMA_NUM_GPU: ${{ runner.os == 'macOS' && '0' || '' }}
-          OLLAMA_FLASH_ATTENTION: ${{ runner.os == 'macOS' && '0' || '1' }}
+          OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
         run: python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
       - name: Upload E2E diagnostics on failure
