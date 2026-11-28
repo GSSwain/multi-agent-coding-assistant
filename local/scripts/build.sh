@@ -8,7 +8,7 @@ set -euo pipefail
 #   3. Bandit security audit
 #   4. Unit tests
 #   5. Ollama readiness gate (--gate-only)
-#   6. Real Ollama E2E code generation validation
+#   6. E2E tests
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
@@ -40,10 +40,10 @@ while [ $# -gt 0 ]; do
 Usage: ./local/scripts/build.sh [options]
 
 Runs the full local CI-parity build pipeline (lint, format, mypy, bandit, unit tests,
-Ollama readiness gate, and real Ollama E2E validation).
+Ollama readiness gate, and E2E tests).
 
 Options:
-  --skip-e2e        Skip the Ollama readiness gate and real Ollama E2E validation
+  --skip-e2e        Skip the Ollama readiness gate and E2E tests
   --model <name>    Override the Ollama model used for E2E validation
   --pull            Pull the Ollama model if not installed yet
   -h, --help        Show this help message
@@ -110,7 +110,7 @@ fi
 echo "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
 "$PYTHON_BIN" "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"} --gate-only
 
-echo "=== [6b/6] Real Ollama E2E code generation validation ==="
+echo "=== [6b/6] E2E tests ==="
 "$PYTHON_BIN" "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"}
 
-echo "Local build passed (all static checks, unit tests, and real Ollama E2E validation)."
+echo "Local build passed (all static checks, unit tests, and E2E tests)."

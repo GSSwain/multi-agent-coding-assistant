@@ -8,9 +8,9 @@
       3. Bandit security audit
       4. Unit tests
       5. Ollama readiness gate (--gate-only)
-      6. Real Ollama E2E code generation validation
+      6. E2E tests
 .PARAMETER SkipE2E
-    Skip the Ollama readiness gate and real Ollama E2E validation.
+    Skip the Ollama readiness gate and E2E tests.
 .PARAMETER Model
     Override the Ollama model used for E2E validation.
 .PARAMETER Pull
@@ -107,10 +107,10 @@ try {
     Write-Host "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
     Invoke-Checked -FilePath $PythonExe -Arguments ($E2EBaseArgs + @("--gate-only")) -ErrorMessage "Build failed: Ollama readiness gate failed."
 
-    Write-Host "=== [6b/6] Real Ollama E2E code generation validation ==="
-    Invoke-Checked -FilePath $PythonExe -Arguments $E2EBaseArgs -ErrorMessage "Build failed: Real Ollama E2E validation failed."
+    Write-Host "=== [6b/6] E2E tests ==="
+    Invoke-Checked -FilePath $PythonExe -Arguments $E2EBaseArgs -ErrorMessage "Build failed: E2E tests failed."
 
-    Write-Host "Local build passed (all static checks, unit tests, and real Ollama E2E validation)."
+    Write-Host "Local build passed (all static checks, unit tests, and E2E tests)."
 } finally {
     Pop-Location
 }

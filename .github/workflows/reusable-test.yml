@@ -1,4 +1,4 @@
-name: Reusable CI (Tests + Real Ollama E2E)
+name: Reusable CI (Tests + E2E Tests)
 
 on:
   workflow_call:
@@ -8,12 +8,12 @@ on:
         required: true
         type: string
       e2e_os:
-        description: Runner label for the real Ollama E2E job (defaults to inputs.os)
+        description: Runner label for the E2E tests job (defaults to inputs.os)
         required: false
         type: string
         default: ""
       ollama_model:
-        description: Ollama model tag for E2E validation
+        description: Ollama model tag for E2E tests
         required: false
         type: string
         default: "gemma4:e2b"
@@ -47,7 +47,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   e2e-ollama:
-    name: E2E Code Generation - Real Ollama (${{ inputs.os }})
+    name: E2E Tests (${{ inputs.os }})
     needs: test
     runs-on: ${{ inputs.e2e_os || inputs.os }}
     timeout-minutes: 30
@@ -90,7 +90,7 @@ jobs:
           Expand-Archive -Path $zipPath -DestinationPath $ollamaDir -Force
           Add-Content -Path $env:GITHUB_PATH -Value $ollamaDir
           Get-ChildItem $ollamaDir
-      - name: Gate on Ollama readiness & run real Ollama E2E validation
+      - name: Gate on Ollama readiness & run E2E tests
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"

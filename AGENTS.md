@@ -16,7 +16,7 @@ Whenever you make changes to this repository:
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 
 ## Validation
-Before submitting changes, run the full local CI-parity build script — which mirrors the cross-OS GitHub Actions CI workflows (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`): `ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and real Ollama E2E code generation validation without `--mock`:
+Before submitting changes, run the full local CI-parity build script — which mirrors the cross-OS GitHub Actions CI workflows (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`): `ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and E2E tests without `--mock`:
 
 ### Linux / Unix (and macOS)
 ```sh
@@ -38,7 +38,7 @@ mypy src
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
 
-# 5. End-to-end real Ollama code generation validation (gates on live Ollama readiness, no --mock)
+# 5. E2E tests (gates on Ollama readiness, no --mock)
 PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
@@ -62,8 +62,8 @@ mypy src
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
 
-# 5. End-to-end real Ollama code generation validation (gates on live Ollama readiness, no --mock)
+# 5. E2E tests (gates on Ollama readiness, no --mock)
 $env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
 
-> **Flags & offline fallback:** Pass `--skip-e2e` (`-SkipE2E` on Windows) for a fast static + unit-test loop during iteration, or `--model <name> --pull` (`-Model <name> -Pull`) to target a specific Ollama model. Only in strictly offline environments where Ollama cannot run, you can smoke-test CLI wiring with `printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. Real Ollama validation is required whenever Ollama is available and always runs in CI.
+> **Flags & offline fallback:** Pass `--skip-e2e` (`-SkipE2E` on Windows) for a fast static + unit-test loop during iteration, or `--model <name> --pull` (`-Model <name> -Pull`) to target a specific Ollama model. Only in strictly offline environments where Ollama cannot run, you can smoke-test CLI wiring with `printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. E2E tests are required whenever Ollama is available and always run in CI.
