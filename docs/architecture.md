@@ -60,7 +60,7 @@ flowchart TD
 - **Workflows & services in play:**
   - `IntentClassifier` (`maca.intent`): separates `CONTINUE` intent from `NEW_TASK` before classification.
   - `TaskStore` (`maca.task_store`): persists per-workspace task metadata in `.maca/tasks.json` and resolves continuation candidates.
-  - `ModelRouter` (`maca.models.router`), `BackendHealthService` (`maca.health`), and `LocalModelSelector` (`maca.local_model_selector`): route `SIMPLE` → local Gemma 4, `MEDIUM` → Gemini (fallback Claude → Gemma), and `COMPLEX`/`VERY_COMPLEX` → Claude (fallback Gemini → Gemma).
+  - `ModelRouter` (`maca.models.router`), `BackendHealthService` (`maca.health`), and `LocalModelSelector` (`maca.local_model_selector`): route `SIMPLE` → local Gemma 4, `MEDIUM` → Google Gemini 4 Hydrogen (`gemini-4-hydrogen`, fallback Claude → Gemma), and `COMPLEX`/`VERY_COMPLEX` → Claude (or Google Gemini 4 Neon `gemini-4-neon` in Gemini-configured mode / when Claude is offline, then Gemma).
 
 ---
 

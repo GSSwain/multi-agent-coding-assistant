@@ -239,6 +239,7 @@ class BehaviorTests(unittest.TestCase):
             mock_planner.assert_called_once()
             called_client = mock_planner.call_args[0][0]
             self.assertIsInstance(called_client, GeminiClient)
+            self.assertEqual(called_client.model, config.GEMINI_MODEL)
 
     def test_routing_matrix_medium_only_claude_online(self):
         orch = Orchestrator(self.temp_dir.name)
@@ -302,6 +303,7 @@ class BehaviorTests(unittest.TestCase):
             mock_planner.assert_called_once()
             called_client = mock_planner.call_args[0][0]
             self.assertIsInstance(called_client, GeminiClient)
+            self.assertEqual(called_client.model, config.GEMINI_COMPLEX_MODEL)
 
     def test_coder_completion_verification_loop(self):
         orch = Orchestrator(self.temp_dir.name)

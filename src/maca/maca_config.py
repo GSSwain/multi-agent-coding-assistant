@@ -112,8 +112,23 @@ CLAUDE_TIMEOUT = CLAUDE_TIMEOUT_SECONDS
 # Claude model to use for API calls
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-4-8")
 
-# Gemini model to use for API calls
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+# Gemini models to use for API calls:
+# - GEMINI_MODEL: default for MEDIUM complexity (and standard Gemini calls)
+# - GEMINI_COMPLEX_MODEL: used for COMPLEX / VERY_COMPLEX tasks in Gemini-configured mode
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
+GEMINI_COMPLEX_MODEL = os.environ.get("GEMINI_COMPLEX_MODEL", "gemini-4-neon")
+
+
+def resolve_gemini_model(complexity: Optional[str] = None) -> str:
+    """Resolve the Gemini model ID appropriate for the given task complexity.
+
+    - COMPLEX / VERY_COMPLEX -> GEMINI_COMPLEX_MODEL (default: gemini-4-neon)
+    - MEDIUM / SIMPLE / unspecified -> GEMINI_MODEL (default: gemini-4-hydrogen)
+    """
+    if complexity and complexity.strip().upper() in ("COMPLEX", "VERY_COMPLEX"):
+        return GEMINI_COMPLEX_MODEL
+    return GEMINI_MODEL
+
 
 # If set to True, will mock Gemma/Gemini/Claude calls if unavailable/unconfigured
 MOCK_GEMMA_FALLBACK = os.environ.get("MOCK_GEMMA_FALLBACK", "False").lower() == "true"

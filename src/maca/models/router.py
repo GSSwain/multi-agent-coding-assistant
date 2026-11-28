@@ -25,7 +25,7 @@ class ModelRouter:
             model_name = model_override.upper()
             if model_name.startswith("GEMINI"):
                 config.validate_config(complexity, selected_agent="GEMINI")
-                return model_name, GeminiClient()
+                return model_name, GeminiClient(model=config.resolve_gemini_model(complexity))
             elif model_name.startswith("CLAUDE"):
                 config.validate_config(complexity, selected_agent="CLAUDE")
                 return model_name, ClaudeClient()
@@ -48,7 +48,9 @@ class ModelRouter:
         if complexity == "MEDIUM":
             if gemini_online:
                 config.validate_config(complexity, selected_agent="GEMINI")
-                return "GEMINI (REMOTE)", GeminiClient()
+                return "GEMINI (REMOTE)", GeminiClient(
+                    model=config.resolve_gemini_model(complexity)
+                )
             elif claude_online:
                 config.validate_config(complexity, selected_agent="CLAUDE")
                 return "CLAUDE (REMOTE)", ClaudeClient()
@@ -61,7 +63,9 @@ class ModelRouter:
                 return "CLAUDE (REMOTE)", ClaudeClient()
             elif gemini_online:
                 config.validate_config(complexity, selected_agent="GEMINI")
-                return "GEMINI (REMOTE)", GeminiClient()
+                return "GEMINI (REMOTE)", GeminiClient(
+                    model=config.resolve_gemini_model(complexity)
+                )
             else:
                 config.validate_config(complexity, selected_agent="GEMMA")
                 return "GEMMA (LOCAL)", LocalGemmaClient()
