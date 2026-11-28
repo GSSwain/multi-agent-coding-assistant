@@ -162,6 +162,9 @@ def warmup_ollama_model(
         "stream": False,
         "options": {"num_predict": 128, "num_ctx": num_ctx},
     }
+    raw_think = os.environ.get("OLLAMA_THINK", "").strip().lower()
+    if raw_think in ("0", "false", "no", "off"):
+        payload["think"] = False
     req = urllib.request.Request(
         gen_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -174,14 +177,38 @@ def warmup_ollama_model(
                 raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace").strip()
-        except Exception:
-            pass
-        raise RuntimeError(
-            f"Ollama warmup for '{model}' failed with HTTP {exc.code}: {err_body or exc.reason}"
-        ) from exc
+        if exc.code == 400 and "think" in payload:
+            payload.pop("think", None)
+            retry_req = urllib.request.Request(
+                gen_url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(retry_req, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
+                    data = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as retry_exc:
+                err_body = ""
+                try:
+                    err_body = retry_exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"Ollama warmup for '{model}' failed with HTTP {retry_exc.code}: "
+                    f"{err_body or retry_exc.reason}"
+                ) from retry_exc
+        else:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"Ollama warmup for '{model}' failed with HTTP {exc.code}: {err_body or exc.reason}"
+            ) from exc
     response_text = str(data.get("response", "")).strip()
     thinking_text = str(data.get("thinking", "")).strip()
     reply = response_text or thinking_text
@@ -283,30 +310,33 @@ def verify_no_mock_markers(output: str) -> None:
             )
 
 
-def verify_maca_artifacts(workspace: Path) -> Path:
+def verify_maca_artifacts(workspace: Path, diagnostic_output: str = "") -> Path:
     """Verify `.maca/` metadata files were created and return the task directory."""
+    diag_tail = diagnostic_output[-2500:] if diagnostic_output else ""
+    diag_section = f"\n--- MACA Output Tail ---\n{diag_tail}" if diag_tail else ""
+
     maca_dir = workspace / ".maca"
     tasks_json = maca_dir / "tasks.json"
     if not tasks_json.is_file():
-        raise AssertionError(f"Missing task registry file: {tasks_json}")
+        raise AssertionError(f"Missing task registry file: {tasks_json}{diag_section}")
 
     tasks_data = json.loads(tasks_json.read_text(encoding="utf-8"))
     if not isinstance(tasks_data, list) or not tasks_data:
-        raise AssertionError(f"Expected non-empty task registry list in {tasks_json}")
+        raise AssertionError(f"Expected non-empty task registry list in {tasks_json}{diag_section}")
 
     task_dirs = [p for p in maca_dir.iterdir() if p.is_dir()]
     if not task_dirs:
-        raise AssertionError(f"No task artifact directory found under {maca_dir}")
+        raise AssertionError(f"No task artifact directory found under {maca_dir}{diag_section}")
 
     task_dir = task_dirs[0]
     for required_file in ("plan.md", "progress.md", "task.json"):
         target = task_dir / required_file
         if not target.is_file() or not target.read_text(encoding="utf-8").strip():
-            raise AssertionError(f"Missing or empty MACA artifact: {target}")
+            raise AssertionError(f"Missing or empty MACA artifact: {target}{diag_section}")
 
     todo_files = list(task_dir.glob("*.todo"))
     if not todo_files:
-        raise AssertionError(f"No agent .todo tracking files found under {task_dir}")
+        raise AssertionError(f"No agent .todo tracking files found under {task_dir}{diag_section}")
 
     return task_dir
 
@@ -432,7 +462,7 @@ def run_maca_ollama_e2e(
         )
 
     verify_no_mock_markers(combined_output)
-    task_dir = verify_maca_artifacts(workspace)
+    task_dir = verify_maca_artifacts(workspace, diagnostic_output=combined_output)
     greet_path = verify_generated_greet_module(
         workspace, python_exe=exe, diagnostic_output=combined_output
     )

@@ -80,6 +80,14 @@ class JsonRpcDispatcher:
                             config.OLLAMA_TIMEOUT = parsed_timeout
                     except ValueError:
                         pass
+                if "OLLAMA_THINK" in env_overrides:
+                    raw_think = str(env_overrides["OLLAMA_THINK"]).strip().lower()
+                    if raw_think in ("1", "true", "yes", "on"):
+                        config.OLLAMA_THINK = True
+                    elif raw_think in ("0", "false", "no", "off"):
+                        config.OLLAMA_THINK = False
+                    else:
+                        config.OLLAMA_THINK = None
 
         handler = self._handlers.get(method)
         if not handler:

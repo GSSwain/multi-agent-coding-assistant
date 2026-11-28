@@ -95,6 +95,15 @@ OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KV_CACHE_TYPE, OLLAMA_FLASH_ATTENTION = (
     _resolve_ollama_settings()
 )
 
+_raw_ollama_think = os.environ.get("OLLAMA_THINK", "").strip().lower()
+OLLAMA_THINK: Optional[bool] = (
+    True
+    if _raw_ollama_think in ("1", "true", "yes", "on")
+    else False
+    if _raw_ollama_think in ("0", "false", "no", "off")
+    else None
+)
+
 # Configurable timeouts (seconds) for local and cloud model API calls
 try:
     OLLAMA_TIMEOUT_SECONDS = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "120"))

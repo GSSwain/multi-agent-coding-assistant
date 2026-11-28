@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -127,6 +128,9 @@ class LocalGemmaClient:
                 "prompt": full_prompt,
                 "stream": False,
             }
+            ollama_think = getattr(config, "OLLAMA_THINK", None)
+            if ollama_think is not None:
+                payload["think"] = ollama_think
             if config.OLLAMA_NUM_CTX > 0:
                 payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
             req = urllib.request.Request(
@@ -135,9 +139,23 @@ class LocalGemmaClient:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
-                res = json.loads(response.read().decode("utf-8"))
-                return res.get("response", "")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
+                    res = json.loads(response.read().decode("utf-8"))
+                    return res.get("response", "")
+            except urllib.error.HTTPError as http_err:
+                if http_err.code == 400 and "think" in payload:
+                    payload.pop("think", None)
+                    retry_req = urllib.request.Request(
+                        f"{self.url}/api/generate",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(retry_req, timeout=timeout_seconds) as response:
+                        res = json.loads(response.read().decode("utf-8"))
+                        return res.get("response", "")
+                raise
         except Exception as e:
             # 2. Try Subprocess CLI
             try:

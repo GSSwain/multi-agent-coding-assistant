@@ -152,6 +152,97 @@ class TestOllamaE2EValidator(unittest.TestCase):
                 e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
             self.assertIn("invalid Python syntax", str(ctx.exception))
 
+    def test_local_gemma_think_flag_and_400_fallback(self):
+        import io
+        import urllib.error
+
+        from maca import maca_config as config
+        from maca.models.local_gemma import LocalGemmaClient
+
+        captured_payloads = []
+
+        class _FakeResp:
+            def __init__(self, body: dict):
+                self._body = json.dumps(body).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return self._body
+
+        def fake_urlopen(req, timeout=None):
+            payload = json.loads(req.data.decode("utf-8"))
+            captured_payloads.append(payload)
+            if "think" in payload:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    hdrs=None,
+                    fp=io.BytesIO(b'{"error":"does not support thinking"}'),
+                )
+            return _FakeResp({"response": "ok-without-think"})
+
+        with (
+            mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False),
+            mock.patch.object(config, "OLLAMA_THINK", False),
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            client = LocalGemmaClient()
+            out = client.generate("hello")
+
+        self.assertEqual(out, "ok-without-think")
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertIs(captured_payloads[0].get("think"), False)
+        self.assertNotIn("think", captured_payloads[1])
+
+    def test_warmup_retries_without_think_on_http_400(self):
+        import io
+        import os
+        import urllib.error
+
+        captured_payloads = []
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps({"response": "OK"}).encode("utf-8")
+
+        def fake_urlopen(req, timeout=None):
+            payload = json.loads(req.data.decode("utf-8"))
+            captured_payloads.append(payload)
+            if "think" in payload:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    hdrs=None,
+                    fp=io.BytesIO(b'{"error":"does not support thinking"}'),
+                )
+            return _FakeResp()
+
+        with (
+            mock.patch.dict(os.environ, {"OLLAMA_THINK": "false"}),
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            reply = e2e.warmup_ollama_model("http://localhost:11434", "gemma3:1b-it-qat")
+
+        self.assertEqual(reply, "OK")
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertIs(captured_payloads[0].get("think"), False)
+        self.assertNotIn("think", captured_payloads[1])
+
 
 if __name__ == "__main__":
     unittest.main()
