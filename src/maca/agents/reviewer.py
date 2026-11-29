@@ -105,6 +105,13 @@ class ReviewerAgent(BaseAgent):
         if research_trace is not None:
             prompt = f"{prompt}\n\n{format_research_context(research_trace)}"
         response = self._generate(prompt, system_instruction)
+        decision = "APPROVED" if self.is_approved(response) else "REVISIONS_REQUESTED"
+        self.record_research_outcome(
+            research_trace,
+            response,
+            task_name=task_name,
+            output_artifacts=[f"review:{decision}"],
+        )
 
         if task_name:
             approved = self.is_approved(response)

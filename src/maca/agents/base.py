@@ -5,7 +5,11 @@ import re
 from typing import Any, Dict, List, Optional
 
 from maca import maca_config as config
-from maca.research_trace import A2AResearchTrace
+from maca.research_trace import (
+    A2AResearchTrace,
+    evaluate_research_fruitfulness,
+    update_research_trace_outcome,
+)
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 
 logger = logging.getLogger(__name__)
@@ -91,6 +95,29 @@ class BaseAgent(abc.ABC):
         )
         self.research_traces.append(trace)
         return trace
+
+    def record_research_outcome(
+        self,
+        trace: Optional[A2AResearchTrace],
+        caller_output: str,
+        *,
+        task_name: Optional[str] = None,
+        output_artifacts: Optional[List[str]] = None,
+    ) -> Optional[A2AResearchTrace]:
+        """Record whether a ResearcherAgent consultation was fruitful for the caller's output."""
+        if trace is None:
+            return None
+        evaluated = evaluate_research_fruitfulness(
+            trace,
+            caller_output,
+            output_artifacts=output_artifacts,
+        )
+        for idx, existing in enumerate(self.research_traces):
+            if existing.trace_id == evaluated.trace_id:
+                self.research_traces[idx] = evaluated
+                break
+        update_research_trace_outcome(self.repo_path, task_name, evaluated)
+        return evaluated
 
     @property
     def abs_allowed_directory(self) -> str:

@@ -72,6 +72,12 @@ class SpecAgent(BaseAgent):
             research_context=research_context,
         )
         spec = self._generate(prompt, system_instruction)
+        self.record_research_outcome(
+            research_trace,
+            spec,
+            task_name=task_name,
+            output_artifacts=["spec.md"],
+        )
 
         if task_name:
             todo_text = (

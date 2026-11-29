@@ -150,11 +150,16 @@ class BaseCoderAgent(BaseAgent):
         system_instruction = self._build_system_instruction()
 
         response = self._generate(prompt, system_instruction)
+        parsed = self.parse_files(response)
+        self.record_research_outcome(
+            research_trace,
+            response,
+            task_name=task_name,
+            output_artifacts=sorted(parsed.keys()),
+        )
 
-        if task_name:
-            parsed = self.parse_files(response)
-            if parsed:
-                update_todo_progress(self.repo_path, task_name, "coder", generated_files=parsed)
+        if task_name and parsed:
+            update_todo_progress(self.repo_path, task_name, "coder", generated_files=parsed)
 
         return response
 

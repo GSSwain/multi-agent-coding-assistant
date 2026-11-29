@@ -8,12 +8,69 @@ blocks for injection into the caller's prompt.
 
 import json
 import os
+import re
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_STOP_WORDS = frozenset(
+    {
+        "about",
+        "after",
+        "against",
+        "always",
+        "based",
+        "before",
+        "clean",
+        "code",
+        "current",
+        "detected",
+        "docs",
+        "documentation",
+        "ensure",
+        "error",
+        "errors",
+        "follow",
+        "from",
+        "handling",
+        "have",
+        "idiomatic",
+        "into",
+        "latest",
+        "layout",
+        "local",
+        "make",
+        "official",
+        "only",
+        "other",
+        "project",
+        "recommend",
+        "recommended",
+        "repo",
+        "repository",
+        "should",
+        "stable",
+        "stack",
+        "standard",
+        "strict",
+        "sure",
+        "tech",
+        "that",
+        "their",
+        "these",
+        "this",
+        "using",
+        "verified",
+        "version",
+        "versions",
+        "when",
+        "with",
+        "your",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +88,11 @@ class A2AResearchTrace:
     sources: List[Dict[str, str]] = field(default_factory=list)
     feedback: str = ""
     duration_ms: int = 0
+    fruitful: Optional[bool] = None
+    impact_score: float = 0.0
+    applied_recommendations: List[str] = field(default_factory=list)
+    caller_output_artifacts: List[str] = field(default_factory=list)
+    outcome_summary: str = ""
 
     @classmethod
     def create(
@@ -95,23 +157,9 @@ def load_research_traces(repo_path: str, task_name: str) -> List[Dict[str, Any]]
     return [entry for entry in raw if isinstance(entry, dict)]
 
 
-def record_research_trace(
-    repo_path: str,
-    task_name: Optional[str],
-    trace: A2AResearchTrace,
-) -> Optional[Path]:
-    """Append an A2A research trace entry atomically under ``.maca/<task>/research_trace.json``."""
-    if not task_name:
-        return None
-    target = _trace_file_path(repo_path, task_name)
-    if target is None:
-        return None
-
-    existing = load_research_traces(repo_path, task_name)
-    existing.append(trace.to_dict())
-
+def _write_traces(target: Path, entries: List[Dict[str, Any]]) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(existing, indent=2) + "\n"
+    payload = json.dumps(entries, indent=2) + "\n"
     fd, tmp_name = tempfile.mkstemp(
         prefix=".research-trace-",
         suffix=".tmp",
@@ -128,6 +176,123 @@ def record_research_trace(
             pass
         raise
     return target
+
+
+def record_research_trace(
+    repo_path: str,
+    task_name: Optional[str],
+    trace: A2AResearchTrace,
+) -> Optional[Path]:
+    """Append an A2A research trace entry atomically under ``.maca/<task>/research_trace.json``."""
+    if not task_name:
+        return None
+    target = _trace_file_path(repo_path, task_name)
+    if target is None:
+        return None
+
+    existing = load_research_traces(repo_path, task_name)
+    existing.append(trace.to_dict())
+    return _write_traces(target, existing)
+
+
+def _extract_research_signals(trace: A2AResearchTrace) -> List[str]:
+    """Extract concrete version numbers, backticked APIs, and technical terms from a trace."""
+    candidates: List[str] = []
+    seen: set = set()
+
+    def _add(token: str) -> None:
+        cleaned = token.strip().strip(".,:;()[]\"'")
+        if len(cleaned) < 2:
+            return
+        key = cleaned.lower()
+        if key in _STOP_WORDS or key in seen:
+            return
+        seen.add(key)
+        candidates.append(cleaned)
+
+    # 1. Explicit latest versions returned from official registries
+    for src in trace.sources:
+        ver = str(src.get("version", "")).strip()
+        if ver:
+            _add(ver)
+
+    # 2. Backticked identifiers / APIs / packages in researcher feedback
+    for match in re.findall(r"`([^`\r\n]{2,60})`", trace.feedback or ""):
+        _add(match)
+
+    # 3. Concrete technical tokens (e.g. FastAPI, pathlib, pytest, Java 21, 3.4.2)
+    for token in re.findall(
+        r"\b[A-Za-z][A-Za-z0-9_.\-]{2,}\b|\b\d+\.\d+(?:\.\d+)?\b", trace.feedback or ""
+    ):
+        if len(token) >= 4 or any(ch.isdigit() for ch in token) or "_" in token or "." in token:
+            _add(token)
+
+    return candidates[:20]
+
+
+def evaluate_research_fruitfulness(
+    trace: A2AResearchTrace,
+    caller_output: str,
+    *,
+    output_artifacts: Optional[List[str]] = None,
+) -> A2AResearchTrace:
+    """Evaluate whether ResearcherAgent's feedback meaningfully influenced the caller's output."""
+    output_text = (caller_output or "").lower()
+    artifacts = list(output_artifacts or [])
+    signals = _extract_research_signals(trace)
+
+    matched: List[str] = []
+    for sig in signals:
+        sig_l = sig.lower()
+        if sig_l in output_text:
+            matched.append(sig)
+
+    total = len(signals)
+    score = round(len(matched) / total, 2) if total > 0 else 0.0
+    fruitful = len(matched) > 0
+    artifact_label = ", ".join(artifacts) if artifacts else trace.stage
+
+    if fruitful:
+        preview = ", ".join(matched[:5])
+        summary = (
+            f"Fruitful: reflected {len(matched)}/{total} researcher signals "
+            f"({preview}) in {artifact_label}."
+        )
+    else:
+        summary = f"Not fruitful: 0/{total} researcher signals reflected in {artifact_label}."
+
+    return replace(
+        trace,
+        fruitful=fruitful,
+        impact_score=score,
+        applied_recommendations=matched[:10],
+        caller_output_artifacts=artifacts,
+        outcome_summary=summary,
+    )
+
+
+def update_research_trace_outcome(
+    repo_path: str,
+    task_name: Optional[str],
+    updated_trace: A2AResearchTrace,
+) -> Optional[Path]:
+    """Update the persisted trace matching ``updated_trace.trace_id`` with outcome metrics."""
+    if not task_name:
+        return None
+    target = _trace_file_path(repo_path, task_name)
+    if target is None:
+        return None
+
+    existing = load_research_traces(repo_path, task_name)
+    replaced = False
+    for idx, entry in enumerate(existing):
+        if entry.get("trace_id") == updated_trace.trace_id:
+            existing[idx] = updated_trace.to_dict()
+            replaced = True
+            break
+    if not replaced:
+        existing.append(updated_trace.to_dict())
+    return _write_traces(target, existing)
 
 
 def format_research_context(trace: A2AResearchTrace) -> str:

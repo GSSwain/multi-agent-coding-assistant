@@ -356,6 +356,79 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             self.assertTrue(res["trace"]["trace_id"].startswith("a2a-"))
             self.assertEqual(len(load_research_traces(tmp, "rpc-research")), 1)
 
+    def test_fruitfulness_outcome_tracking_distinguishes_fruitful_vs_unfruitful(self):
+        from maca.research_trace import A2AResearchTrace, evaluate_research_fruitfulness
+
+        trace = A2AResearchTrace.create(
+            caller_agent="SpecWriter",
+            stage="spec",
+            model_backend="local",
+            query="Build a FastAPI service",
+            sources=[
+                {
+                    "title": "FastAPI Official Docs (pypi registry)",
+                    "url": "https://pypi.org/pypi/fastapi/json",
+                    "domain": "pypi.org",
+                    "version": "0.115.0",
+                }
+            ],
+            feedback="Use `fastapi` 0.115.0 with `pydantic` v2 models and `uvicorn`.",
+        )
+
+        fruitful_res = evaluate_research_fruitfulness(
+            trace,
+            "Spec: install fastapi==0.115.0, define Pydantic response models, run via uvicorn.",
+            output_artifacts=["spec.md"],
+        )
+        self.assertTrue(fruitful_res.fruitful)
+        self.assertGreater(fruitful_res.impact_score, 0.0)
+        self.assertIn("0.115.0", fruitful_res.applied_recommendations)
+        self.assertEqual(fruitful_res.caller_output_artifacts, ["spec.md"])
+        self.assertIn("Fruitful:", fruitful_res.outcome_summary)
+
+        unfruitful_res = evaluate_research_fruitfulness(
+            trace,
+            "Write a plain bash hello script.",
+            output_artifacts=["hello.sh"],
+        )
+        self.assertFalse(unfruitful_res.fruitful)
+        self.assertEqual(unfruitful_res.impact_score, 0.0)
+        self.assertEqual(unfruitful_res.applied_recommendations, [])
+        self.assertIn("Not fruitful:", unfruitful_res.outcome_summary)
+
+    def test_spec_agent_persists_fruitfulness_outcome_to_same_trace_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+
+            class _SequencedClient:
+                def __init__(self):
+                    self.n = 0
+
+                def generate(self, prompt: str, system_instruction: str = "") -> str:
+                    self.n += 1
+                    if "researcher" in system_instruction.lower():
+                        return "Recommend `fastapi` 0.115.0 and `pydantic` schemas."
+                    return "# Spec\nUse `fastapi` 0.115.0 with `pydantic` request validation."
+
+            client = _SequencedClient()
+            with (
+                mock.patch.object(config, "RESEARCHER_MODE", "always"),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                spec_agent = SpecAgent(client, repo_path=tmp)
+                spec_agent.run(
+                    task_description="Build a FastAPI service",
+                    plan="1. Create app.py",
+                    task_name="fruitful-spec",
+                )
+
+            traces = load_research_traces(tmp, "fruitful-spec")
+            self.assertEqual(len(traces), 1)
+            self.assertIs(traces[0]["fruitful"], True)
+            self.assertGreater(traces[0]["impact_score"], 0.0)
+            self.assertIn("fastapi", [s.lower() for s in traces[0]["applied_recommendations"]])
+            self.assertEqual(traces[0]["caller_output_artifacts"], ["spec.md"])
+            self.assertIn("Fruitful:", traces[0]["outcome_summary"])
+
 
 if __name__ == "__main__":
     unittest.main()
