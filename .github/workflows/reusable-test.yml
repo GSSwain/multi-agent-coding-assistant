@@ -98,7 +98,7 @@ jobs:
           OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_THINK: "false"
-        run: python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+        run: python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 900 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
       - name: Upload E2E diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4

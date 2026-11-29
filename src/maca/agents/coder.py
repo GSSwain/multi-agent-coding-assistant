@@ -122,11 +122,15 @@ class BaseCoderAgent(BaseAgent):
             todo_content = init_todo_file(self.repo_path, task_name, "coder", plan_or_spec)
 
         eff_dir = allowed_directory or fallback_allowed_files or self.allowed_directory
-        research_trace = self.consult_researcher(
-            query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
-            stage="coding",
-            context_summary=plan_or_spec[:1500] if plan_or_spec else "",
-            task_name=task_name,
+        research_trace = (
+            None
+            if nudge
+            else self.consult_researcher(
+                query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
+                stage="coding",
+                context_summary=plan_or_spec[:1500] if plan_or_spec else "",
+                task_name=task_name,
+            )
         )
         prompt = self._build_prompt(
             task_description,
