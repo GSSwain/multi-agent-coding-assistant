@@ -11,6 +11,10 @@ if package_root not in sys.path:
 from maca import maca_config as config  # noqa: E402
 from maca.intent import INTENT_CONTINUE, IntentClassifier  # noqa: E402
 from maca.orchestrator import Orchestrator  # noqa: E402
+from maca.permissions import (  # noqa: E402
+    grant_workspace_permission,
+    has_workspace_permission,
+)
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
 
 console = Console()
@@ -289,6 +293,34 @@ def _configure_utf8_console() -> None:
                 pass
 
 
+def _ensure_workspace_permission(repo_path: str) -> bool:
+    """Verify or prompt for workspace access permission, persisting approval on consent."""
+    if has_workspace_permission(repo_path):
+        console.print("[bold green]✓ Permission already granted for this path.[/bold green]")
+        return True
+
+    try:
+        confirm = Prompt.ask(
+            "[bold yellow]Do you grant MACA permission to access and modify files in this path? (y/n)[/bold yellow]",
+            choices=["y", "n"],
+            default="y",
+        )
+        if confirm.lower() != "y":
+            console.print("[bold red]Access denied by user. Safe exit.[/bold red]")
+            return False
+    except (KeyboardInterrupt, EOFError):
+        console.print("\n[bold red]Safe exit.[/bold red]")
+        return False
+
+    try:
+        grant_workspace_permission(repo_path)
+    except OSError as exc:
+        console.print(
+            f"[bold yellow]Warning: could not persist workspace permission ({exc}).[/bold yellow]"
+        )
+    return True
+
+
 def main():
     _configure_utf8_console()
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
@@ -318,18 +350,8 @@ def main():
     console.print(f"[bold cyan]Current Working Directory:[/bold cyan] {os.getcwd()}")
     console.print(f"[bold cyan]Target Repository Path:[/bold cyan] {repo_path}")
 
-    # 2. Confirm Access
-    try:
-        confirm = Prompt.ask(
-            "[bold yellow]Do you grant MACA permission to access and modify files in this path? (y/n)[/bold yellow]",
-            choices=["y", "n"],
-            default="y",
-        )
-        if confirm.lower() != "y":
-            console.print("[bold red]Access denied by user. Safe exit.[/bold red]")
-            sys.exit(0)
-    except (KeyboardInterrupt, EOFError):
-        console.print("\n[bold red]Safe exit.[/bold red]")
+    # 2. Confirm Access (skip prompt if permission was already granted for this path)
+    if not _ensure_workspace_permission(repo_path):
         sys.exit(0)
 
     # 3. Verify Read/Write Access (Sandbox verification check)

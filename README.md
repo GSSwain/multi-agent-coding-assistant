@@ -306,6 +306,9 @@ Test the orchestrator workflow without local models or API keys:
 maca --mock "create an event logging class in python"
 ```
 
+### Workspace Permissions
+The first time you run MACA in a directory, it asks for confirmation to access and modify files in that path. Once approved (`y`), MACA remembers the canonical directory path in `~/.maca/permissions.json` (override with `MACA_PERMISSIONS_FILE`) and skips the confirmation prompt on future runs in that directory.
+
 ### Continue a Previous Task
 MACA maintains a timestamped list of tasks per working directory in `.maca/tasks.json`. To resume a previous task without re-classifying the prompt for complexity, enter `continue` in the interactive REPL or from the CLI:
 ```sh
