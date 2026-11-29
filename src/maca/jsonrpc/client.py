@@ -26,7 +26,11 @@ class JsonRpcClient:
         on_notification: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ):
         self.python_executable = python_executable or sys.executable
-        self.default_timeout = default_timeout
+        if default_timeout is None:
+            self.default_timeout = None
+        else:
+            ollama_timeout = float(getattr(config, "OLLAMA_TIMEOUT_SECONDS", 120.0))
+            self.default_timeout = max(default_timeout, ollama_timeout + 30.0)
         self.on_notification = on_notification
         self._worker: Optional[subprocess.Popen] = None
         self._response_queue: "queue.Queue[Optional[str]]" = queue.Queue()
@@ -130,7 +134,7 @@ class JsonRpcClient:
             env_payload: Dict[str, Any] = {
                 k: v
                 for k, v in os.environ.items()
-                if k.startswith(("MOCK_", "MACA_", "GEMINI_", "ANTHROPIC_"))
+                if k.startswith(("MOCK_", "MACA_", "GEMINI_", "ANTHROPIC_", "OLLAMA_"))
             }
             if config.MOCK_GEMMA_FALLBACK and "MOCK_GEMMA_FALLBACK" not in env_payload:
                 env_payload["MOCK_GEMMA_FALLBACK"] = "true"

@@ -294,7 +294,7 @@ To prevent local runtimes (such as Ollama/Gemma) from silently truncating prompt
 
 ## Verification & Quality Gates
 
-Before committing or submitting changes, validate all functionality, style, typing, and security constraints:
+Before committing or submitting changes, run the cross-platform CI-parity local build script (`./local/scripts/build.sh` on Linux/Unix/macOS or `.\local\scripts\build.ps1` on Windows PowerShell) or validate each gate manually. GitHub Actions runs the same static analysis, unit tests, and E2E tests across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma3:1b-it-qat`) via `reusable-test.yml`:
 
 ### Linux / Unix
 ```sh
@@ -310,11 +310,14 @@ mypy src
 
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
+
+# 5. E2E tests (gates on Ollama readiness)
+PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner:
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 ### Windows (PowerShell)
@@ -331,10 +334,13 @@ mypy src
 
 # 4. Security vulnerability audit
 bandit -c pyproject.toml -r src/
+
+# 5. E2E tests (gates on Ollama readiness)
+$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner (PowerShell 7+):
 ```powershell
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/ && python local/scripts/validate_ollama_e2e.py
 ```
 

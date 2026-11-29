@@ -1,0 +1,14 @@
+name: CI - Windows
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  windows:
+    uses: ./.github/workflows/reusable-test.yml
+    with:
+      os: windows-latest
+      e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_WINDOWS || 'windows-latest' }}
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL || 'gemma4:e2b' }}

@@ -1,5 +1,9 @@
 # Multi-Agent Coding Assistant (MACA)
 
+[![CI - Linux](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml)
+[![CI - Windows](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml)
+[![CI - macOS](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml)
+
 > [!WARNING]
 > **MACA is currently in active development and is in the ALPHA stage.**
 You may encounter bugs, breaking changes, or unfinished features.
@@ -194,16 +198,34 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
   ```
   This keeps secrets out of plain-text shell config files while making `GEMINI_API_KEY` and `CLAUDE_API_KEY` available to MACA in new sessions.
 
-### 4. Run tests
-**Linux / Unix:**
+### 4. Local Build, Unit Tests & E2E Tests
+Run the full CI-parity build pipeline locally (lint, format check, `mypy`, `bandit`, unit tests, Ollama readiness gate, and E2E tests):
+
+**Linux / Unix (and macOS):**
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v
+# Full CI-parity local build (static checks + unit tests + E2E tests)
+./local/scripts/build.sh
+
+# Fast iteration without E2E tests
+./local/scripts/build.sh --skip-e2e
+
+# Or run E2E tests standalone
+PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 ```
 
 **Windows (PowerShell):**
 ```powershell
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v
+# Full CI-parity local build (static checks + unit tests + E2E tests)
+.\local\scripts\build.ps1
+
+# Fast iteration without E2E tests
+.\local\scripts\build.ps1 -SkipE2E
+
+# Or run E2E tests standalone
+$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
 ```
+
+> `local/scripts/validate_ollama_e2e.py` is cross-platform (Linux, macOS, and Windows). It gates on Ollama daemon health and model warmup (optionally starting `ollama serve` via `--start-server` and pulling `--model <name>` via `--pull`), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`) and optionally disable thinking traces on thinking-capable models with `OLLAMA_THINK=false`. In GitHub Actions CI, static analysis, unit tests, and E2E tests run across **Linux, Windows, and macOS** (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`), using official Google Gemma models from the Ollama library: `gemma4:e2b` on 16 GB Linux/Windows runners (`MACA_CI_OLLAMA_MODEL`) and `gemma3:1b-it-qat` on 7 GiB macOS runners (`MACA_CI_OLLAMA_MODEL_MACOS`), with optional per-OS runner overrides via `MACA_CI_OLLAMA_RUNNER`, `MACA_CI_OLLAMA_RUNNER_WINDOWS`, and `MACA_CI_OLLAMA_RUNNER_MACOS`.
 
 ### 5. Development & Static Analysis
 We enforce code quality and security checks on both local builds and CI pipelines:

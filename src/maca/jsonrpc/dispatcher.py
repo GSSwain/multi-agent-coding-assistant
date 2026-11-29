@@ -61,6 +61,33 @@ class JsonRpcDispatcher:
                     config.GEMINI_MODEL = str(env_overrides["GEMINI_MODEL"])
                 if env_overrides.get("GEMINI_COMPLEX_MODEL"):
                     config.GEMINI_COMPLEX_MODEL = str(env_overrides["GEMINI_COMPLEX_MODEL"])
+                if env_overrides.get("OLLAMA_API_URL"):
+                    config.OLLAMA_API_URL = str(env_overrides["OLLAMA_API_URL"])
+                if env_overrides.get("OLLAMA_MODEL"):
+                    config.OLLAMA_MODEL = str(env_overrides["OLLAMA_MODEL"])
+                if env_overrides.get("OLLAMA_NUM_CTX"):
+                    try:
+                        parsed_ctx = int(str(env_overrides["OLLAMA_NUM_CTX"]))
+                        if parsed_ctx > 0:
+                            config.OLLAMA_NUM_CTX = parsed_ctx
+                    except ValueError:
+                        pass
+                if env_overrides.get("OLLAMA_TIMEOUT_SECONDS"):
+                    try:
+                        parsed_timeout = float(str(env_overrides["OLLAMA_TIMEOUT_SECONDS"]))
+                        if parsed_timeout > 0:
+                            config.OLLAMA_TIMEOUT_SECONDS = parsed_timeout
+                            config.OLLAMA_TIMEOUT = parsed_timeout
+                    except ValueError:
+                        pass
+                if "OLLAMA_THINK" in env_overrides:
+                    raw_think = str(env_overrides["OLLAMA_THINK"]).strip().lower()
+                    if raw_think in ("1", "true", "yes", "on"):
+                        config.OLLAMA_THINK = True
+                    elif raw_think in ("0", "false", "no", "off"):
+                        config.OLLAMA_THINK = False
+                    else:
+                        config.OLLAMA_THINK = None
 
         handler = self._handlers.get(method)
         if not handler:

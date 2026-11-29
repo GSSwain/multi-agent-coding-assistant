@@ -1,0 +1,110 @@
+name: Reusable CI (Tests + E2E Tests)
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: GitHub-hosted runner OS for static analysis and unit tests
+        required: true
+        type: string
+      e2e_os:
+        description: Runner label for the E2E tests job (defaults to inputs.os)
+        required: false
+        type: string
+        default: ""
+      ollama_model:
+        description: Ollama model tag for E2E tests
+        required: false
+        type: string
+        default: "gemma4:e2b"
+
+jobs:
+  test:
+    name: Static Analysis & Unit Tests (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install hatchling
+          python -m pip install -e .
+          python -m pip install -r requirements-dev.txt
+      - name: Run static analysis
+        run: |
+          ruff check .
+          ruff format --check .
+          mypy src/
+          bandit -c pyproject.toml -r src/
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s tests -v
+
+  e2e-ollama:
+    name: E2E Tests (${{ inputs.os }})
+    needs: test
+    runs-on: ${{ inputs.e2e_os || inputs.os }}
+    timeout-minutes: 30
+    env:
+      MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
+      OLLAMA_API_URL: http://127.0.0.1:11434
+      OLLAMA_NUM_CTX: "4096"
+      OLLAMA_TIMEOUT_SECONDS: "240"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install hatchling
+          python -m pip install -e .
+      - name: Cache Ollama models
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_MODEL }}
+      - name: Install Ollama (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Install Ollama (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: brew install ollama
+      - name: Install Ollama (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ollamaDir = Join-Path $env:RUNNER_TEMP "ollama"
+          $zipPath = Join-Path $env:RUNNER_TEMP "ollama-windows-amd64.zip"
+          New-Item -ItemType Directory -Force -Path $ollamaDir | Out-Null
+          curl.exe -fsSL -L -o $zipPath "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
+          Expand-Archive -Path $zipPath -DestinationPath $ollamaDir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $ollamaDir
+          Get-ChildItem $ollamaDir
+      - name: Gate on Ollama readiness & run E2E tests
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          OLLAMA_FLASH_ATTENTION: "1"
+          OLLAMA_KV_CACHE_TYPE: q8_0
+          OLLAMA_THINK: "false"
+        run: python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+      - name: Upload E2E diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ollama-e2e-diagnostics-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/ollama.log
+            ${{ runner.temp }}/maca-e2e-workspace
+          if-no-files-found: ignore
