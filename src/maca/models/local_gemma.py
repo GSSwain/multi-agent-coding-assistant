@@ -198,6 +198,13 @@ class LocalGemmaClient:
 
             return get_mock_clarifier_json(prompt)
 
+        if "researcher" in sys_lower:
+            return (
+                "- Verified against official documentation and detected repository tech stack.\n"
+                "- Use current stable LTS versions and idiomatic project layout.\n"
+                "- Follow strict type annotations, clean error handling, and standard conventions."
+            )
+
         if "coder" in sys_lower:
             if is_spring_boot:
                 if "gradle" in prompt_lower:

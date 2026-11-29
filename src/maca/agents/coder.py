@@ -2,6 +2,7 @@ import difflib
 from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
+from maca.research_trace import format_research_context
 from maca.todo import format_compact_todo, init_todo_file, read_todo_file, update_todo_progress
 
 
@@ -121,6 +122,12 @@ class BaseCoderAgent(BaseAgent):
             todo_content = init_todo_file(self.repo_path, task_name, "coder", plan_or_spec)
 
         eff_dir = allowed_directory or fallback_allowed_files or self.allowed_directory
+        research_trace = self.consult_researcher(
+            query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
+            stage="coding",
+            context_summary=plan_or_spec[:1500] if plan_or_spec else "",
+            task_name=task_name,
+        )
         prompt = self._build_prompt(
             task_description,
             plan_or_spec,
@@ -129,6 +136,8 @@ class BaseCoderAgent(BaseAgent):
             todo_content=todo_content,
             allowed_directory=eff_dir if isinstance(eff_dir, str) else None,
         )
+        if research_trace is not None:
+            prompt = f"{prompt}\n\n{format_research_context(research_trace)}"
         system_instruction = self._build_system_instruction()
 
         response = self._generate(prompt, system_instruction)

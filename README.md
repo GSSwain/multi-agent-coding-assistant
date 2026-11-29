@@ -24,9 +24,10 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Simple tasks:** local **Gemma 4** via Ollama, automatically selected from available system RAM (reserving 10 GB free for the OS and other apps).
   - **Medium complexity tasks:** Google Gemini 4 Hydrogen (`gemini-4-hydrogen`) via REST API. If Gemini is offline/unconfigured, falls back to Anthropic Claude, then local Gemma.
   - **Complex / Very Complex tasks:** Anthropic Claude (default `claude-opus-4-8` or custom model) via Messages API. When Claude is offline/unconfigured or in Gemini-configured mode (`--model gemini`), routes to Google Gemini 4 Neon (`gemini-4-neon`), then local Gemma.
-- **7-Agent autonomous orchestration:** specialized agents collaborate through a staged pipeline coordinated by the Orchestrator.
+- **8-Agent autonomous orchestration:** specialized agents collaborate through a staged pipeline coordinated by the Orchestrator, with direct point-to-point A2A research consultation.
   - **Task Classifier Agent:** evaluates task complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`).
   - **Clarifier Agent:** dynamically analyzes greenfield framework requests (Spring Boot, Next.js, React, FastAPI, etc.) and elicits architectural choices (build tool, runtime version, language).
+  - **Researcher Agent:** inspects the workspace's existing tech stack/versions and researches official, authoritative documentation and registries (with per-website user approval persisted to `~/.maca/permissions.json`). Any agent (`SpecAgent`, `CoderAgent`, `ReviewerAgent`, etc.) can consult `ResearcherAgent` directly point-to-point — mandatory on local LLMs and optional on cloud LLMs (`MACA_RESEARCHER_MODE=auto|always|off`) — with full A2A traceability recorded in `.maca/<task>/research_trace.json`.
   - **Planner Agent:** inspects the codebase using a compact AST/symbol structural repository map and creates a structured implementation plan.
   - **Spec Agent:** drafts formal technical specifications for complex tasks and manages human approval checkpoints.
   - **Coder Agent:** implements modular, typed code (`SimpleCoder` / `SpecCoder`) strictly adhering to language and framework standards.
@@ -306,8 +307,9 @@ Test the orchestrator workflow without local models or API keys:
 maca --mock "create an event logging class in python"
 ```
 
-### Workspace Permissions
-The first time you run MACA in a directory, it asks for confirmation to access and modify files in that path. Once approved (`y`), MACA remembers the canonical directory path in `~/.maca/permissions.json` (override with `MACA_PERMISSIONS_FILE`) and skips the confirmation prompt on future runs in that directory.
+### Workspace & Website Permissions
+- **Workspace paths:** The first time you run MACA in a directory, it asks for confirmation to access and modify files in that path. Once approved (`y`), MACA remembers the canonical directory path in `~/.maca/permissions.json` (override with `MACA_PERMISSIONS_FILE`) and skips the confirmation prompt on future runs in that directory.
+- **Website access:** When `ResearcherAgent` accesses an official/authoritative website on the web (e.g., `pypi.org`, `registry.npmjs.org`, `search.maven.org`), MACA asks for permission once and stores approved domains under `approved_websites` in `~/.maca/permissions.json` (you can also pre-approve domains via `MACA_APPROVED_WEBSITES=pypi.org,registry.npmjs.org`). Subsequent accesses to approved websites do not prompt again.
 
 ### Continue a Previous Task
 MACA maintains a timestamped list of tasks per working directory in `.maca/tasks.json`. To resume a previous task without re-classifying the prompt for complexity, enter `continue` in the interactive REPL or from the CLI:

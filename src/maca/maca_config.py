@@ -215,6 +215,24 @@ CONTEXT_OUTPUT_RESERVE_RATIO: float = _parse_float_env(_raw_reserve_ratio, 0.30)
 _raw_budget_enabled = os.environ.get("MACA_CONTEXT_BUDGET_ENABLED", "true").strip().lower()
 CONTEXT_BUDGET_ENABLED: bool = _raw_budget_enabled not in {"false", "0", "no", "off"}
 
+# Researcher Agent point-to-point A2A consultation settings:
+# - "auto" (default): mandatory on local LLM (Ollama/Gemma), optional on cloud LLMs
+# - "always": consult ResearcherAgent for both local and cloud LLMs
+# - "off": disable automatic consultation (explicit direct calls still work)
+_raw_researcher_mode = os.environ.get("MACA_RESEARCHER_MODE", "auto").strip().lower()
+RESEARCHER_MODE: str = (
+    _raw_researcher_mode if _raw_researcher_mode in {"auto", "always", "off"} else "auto"
+)
+
+_raw_researcher_web = os.environ.get("MACA_RESEARCHER_WEB_ENABLED", "true").strip().lower()
+RESEARCHER_WEB_ENABLED: bool = _raw_researcher_web not in {"false", "0", "no", "off"}
+
+RESEARCHER_HTTP_TIMEOUT_SECONDS: float = _parse_float_env(
+    os.environ.get("MACA_RESEARCHER_HTTP_TIMEOUT_SECONDS"), 5.0
+)
+if RESEARCHER_HTTP_TIMEOUT_SECONDS <= 0:
+    RESEARCHER_HTTP_TIMEOUT_SECONDS = 5.0
+
 
 def validate_config(complexity, selected_agent=None):
     """Validate that the selected agent has the required configuration.

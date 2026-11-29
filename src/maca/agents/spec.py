@@ -1,6 +1,7 @@
 from typing import Any, List, Optional
 
 from maca.agents.base import BaseAgent
+from maca.research_trace import format_research_context
 from maca.todo import write_todo_file
 
 
@@ -30,15 +31,20 @@ class SpecAgent(BaseAgent):
         )
 
     def _build_prompt(
-        self, task_description: str, plan: str, history: Optional[List[str]] = None
+        self,
+        task_description: str,
+        plan: str,
+        history: Optional[List[str]] = None,
+        research_context: str = "",
     ) -> str:
         history_str = ""
         if history:
             history_str = "\n\nPrevious Conversation History:\n" + "\n".join(history)
+        research_str = f"\n\n{research_context.strip()}" if research_context.strip() else ""
 
         return (
             f"User Task: {task_description}{history_str}\n\n"
-            f"Implementation Plan:\n{plan}\n\n"
+            f"Implementation Plan:\n{plan}{research_str}\n\n"
             "Please output a detailed technical specification in markdown format based on this plan. "
             "Ensure all technical specifications, file paths, and dependencies reflect the requested language and framework."
         )
@@ -50,8 +56,21 @@ class SpecAgent(BaseAgent):
         history: Optional[List[str]] = None,
         task_name: Optional[str] = None,
     ) -> str:
+        research_trace = self.consult_researcher(
+            query=f"Spec verification & latest official versions/best practices for: {task_description}",
+            stage="spec",
+            context_summary=plan[:1500] if plan else "",
+            task_name=task_name,
+        )
+        research_context = format_research_context(research_trace) if research_trace else ""
+
         system_instruction = self._build_system_instruction()
-        prompt = self._build_prompt(task_description, plan, history=history)
+        prompt = self._build_prompt(
+            task_description,
+            plan,
+            history=history,
+            research_context=research_context,
+        )
         spec = self._generate(prompt, system_instruction)
 
         if task_name:

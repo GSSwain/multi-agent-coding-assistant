@@ -5,6 +5,7 @@ from maca.agents.clarifier import ClarifierAgent
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import BaseCoderAgent, SimpleCoderAgent, SpecCoderAgent
 from maca.agents.planner import PlannerAgent
+from maca.agents.researcher import ResearcherAgent
 from maca.agents.reviewer import ReviewerAgent
 from maca.agents.spec import SpecAgent
 from maca.agents.task_classifier import TaskClassifierAgent
@@ -88,6 +89,13 @@ class JsonRpcDispatcher:
                         config.OLLAMA_THINK = False
                     else:
                         config.OLLAMA_THINK = None
+                if "MACA_RESEARCHER_MODE" in env_overrides:
+                    raw_mode = str(env_overrides["MACA_RESEARCHER_MODE"]).strip().lower()
+                    if raw_mode in {"auto", "always", "off"}:
+                        config.RESEARCHER_MODE = raw_mode
+                if "MACA_RESEARCHER_WEB_ENABLED" in env_overrides:
+                    raw_web = str(env_overrides["MACA_RESEARCHER_WEB_ENABLED"]).strip().lower()
+                    config.RESEARCHER_WEB_ENABLED = raw_web not in {"false", "0", "no", "off"}
 
         handler = self._handlers.get(method)
         if not handler:
@@ -141,6 +149,10 @@ class JsonRpcDispatcher:
         # Reviewer
         self.register("reviewer.review", self._handle_reviewer)
         self.register("maca.agents.reviewer", self._handle_reviewer)
+
+        # Researcher
+        self.register("researcher.research", self._handle_researcher)
+        self.register("maca.agents.researcher", self._handle_researcher)
 
     @staticmethod
     def _extract_agent_context(
@@ -352,6 +364,36 @@ class JsonRpcDispatcher:
                 "approved": is_approved,
                 "files_count": len(parsed_files),
                 "files": list(parsed_files.keys()),
+                "allowed_directory": allowed_dir,
+            },
+        }
+
+    def _handle_researcher(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
+            params
+        )
+        query = str(params.get("query") or task_desc)
+        caller_agent = str(params.get("caller_agent") or "Orchestrator")
+        stage = str(params.get("stage") or "ad_hoc")
+        context_summary = str(params.get("context_summary") or "")
+
+        agent = ResearcherAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
+        trace = agent.research(
+            query=query,
+            caller_agent=caller_agent,
+            stage=stage,
+            context_summary=context_summary,
+            task_name=task_name,
+            model_backend="local" if agent.is_local_model() else "cloud",
+        )
+        return {
+            "result": trace.feedback,
+            "trace": trace.to_dict(),
+            "agent": "researcher",
+            "completed": True,
+            "update": {
+                "research_feedback": trace.feedback,
+                "research_trace_id": trace.trace_id,
                 "allowed_directory": allowed_dir,
             },
         }
