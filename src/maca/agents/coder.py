@@ -2,6 +2,7 @@ import difflib
 from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
+from maca.research_trace import format_research_context
 from maca.todo import format_compact_todo, init_todo_file, read_todo_file, update_todo_progress
 
 
@@ -121,6 +122,16 @@ class BaseCoderAgent(BaseAgent):
             todo_content = init_todo_file(self.repo_path, task_name, "coder", plan_or_spec)
 
         eff_dir = allowed_directory or fallback_allowed_files or self.allowed_directory
+        research_trace = (
+            None
+            if nudge
+            else self.consult_researcher(
+                query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
+                stage="coding",
+                context_summary=plan_or_spec[:1500] if plan_or_spec else "",
+                task_name=task_name,
+            )
+        )
         prompt = self._build_prompt(
             task_description,
             plan_or_spec,
@@ -129,14 +140,29 @@ class BaseCoderAgent(BaseAgent):
             todo_content=todo_content,
             allowed_directory=eff_dir if isinstance(eff_dir, str) else None,
         )
+        research_block = f"\n\n{format_research_context(research_trace)}" if research_trace else ""
+        if research_block:
+            marker = "\nPlease implement the changes"
+            if marker in prompt:
+                prompt = prompt.replace(marker, f"{research_block}\n{marker}", 1)
+            else:
+                prompt = f"{prompt}{research_block}"
         system_instruction = self._build_system_instruction()
 
         response = self._generate(prompt, system_instruction)
+        parsed = self.parse_files(
+            response,
+            fallback_filename=self._infer_single_target_filename(task_description),
+        )
+        self.record_research_outcome(
+            research_trace,
+            response,
+            task_name=task_name,
+            output_artifacts=sorted(parsed.keys()),
+        )
 
-        if task_name:
-            parsed = self.parse_files(response)
-            if parsed:
-                update_todo_progress(self.repo_path, task_name, "coder", generated_files=parsed)
+        if task_name and parsed:
+            update_todo_progress(self.repo_path, task_name, "coder", generated_files=parsed)
 
         return response
 

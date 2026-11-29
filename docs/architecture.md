@@ -1,10 +1,10 @@
 # Agent Architecture Overview
 
-The **MACA** system is built around a single **Orchestrator** (`Orchestrator` + `WorkflowPipeline`) acting as the central coordinator for all agent-to-agent (A2A) interactions. Every agent has a single responsibility, and sub-agents never communicate directly with each other.
+The **MACA** system is built around a single **Orchestrator** (`Orchestrator` + `WorkflowPipeline`) acting as the central coordinator for stage transitions, complemented by a **direct point-to-point A2A consultation channel** to `ResearcherAgent` (`BaseAgent.consult_researcher`) for authoritative technology/version verification with full traceability (`.maca/<task>/research_trace.json`).
 
 ## High-Level Workflow Stages
 
-At a high level, every coding request moves through four cohesive stages backed by shared cross-cutting runtime services:
+At a high level, every coding request moves through four cohesive stages backed by shared cross-cutting runtime services and direct point-to-point research consultation:
 
 ```mermaid
 flowchart LR
@@ -13,6 +13,11 @@ flowchart LR
     S1 --> S2["Stage 2: Coding & Verification\nCodingStage"]
     S2 --> S3["Stage 3: Review & Promotion\nReviewStage"]
     S3 --> Done(["Workspace Updated\n& Task Recorded"])
+
+    Researcher["ResearcherAgent + WebAccessTool\n(httpx + Microsoft markitdown\nOfficial Sources Only + Approved Websites\n+ .maca/<task>/research_trace.json)"]
+    S1 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
+    S2 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
+    S3 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
 
     subgraph CrossCutting ["Cross-Cutting Runtime Workflows (Active Across All Stages)"]
         IPC["JsonRpcService\n(Persistent stdio worker)"]

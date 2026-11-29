@@ -1,0 +1,444 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from maca import maca_config as config
+from maca.agents.coder import SimpleCoderAgent
+from maca.agents.researcher import (
+    detect_repo_tech_stack,
+    is_authoritative_url,
+    search_authoritative_sources,
+)
+from maca.agents.reviewer import ReviewerAgent
+from maca.agents.spec import SpecAgent
+from maca.jsonrpc.dispatcher import JsonRpcDispatcher
+from maca.models.local_gemma import LocalGemmaClient
+from maca.permissions import (
+    APPROVED_WEBSITES_ENV,
+    PERMISSIONS_FILE_ENV,
+    approve_website,
+    ensure_website_permission,
+    grant_workspace_permission,
+    has_website_permission,
+    has_workspace_permission,
+    revoke_website_permission,
+)
+from maca.research_trace import load_research_traces
+
+
+class _FakeCloudClient:
+    """Simulated cloud LLM client (e.g. Gemini/Claude) for policy tests."""
+
+    def __init__(self, reply: str = "cloud-response"):
+        self.reply = reply
+        self.calls = []
+
+    def generate(self, prompt: str, system_instruction: str = "") -> str:
+        self.calls.append((prompt, system_instruction))
+        return self.reply
+
+
+class TestAuthoritativeUrlFiltering(unittest.TestCase):
+    def test_accepts_official_https_domains_and_subdomains(self):
+        self.assertTrue(is_authoritative_url("https://docs.python.org/3/library/json.html"))
+        self.assertTrue(is_authoritative_url("https://pypi.org/pypi/fastapi/json"))
+        self.assertTrue(is_authoritative_url("https://docs.spring.io/spring-boot/"))
+        self.assertTrue(is_authoritative_url("https://react.dev/reference/react"))
+        self.assertTrue(is_authoritative_url("https://www.typescriptlang.org/docs/"))
+        self.assertTrue(is_authoritative_url("https://registry.npmjs.org/react/latest"))
+
+    def test_rejects_non_authoritative_or_insecure_urls(self):
+        self.assertFalse(is_authoritative_url("http://docs.python.org/3/"))
+        self.assertFalse(is_authoritative_url("https://medium.com/some-blog-post"))
+        self.assertFalse(is_authoritative_url("https://stackoverflow.com/questions/123"))
+        self.assertFalse(is_authoritative_url("https://localhost:8080/api"))
+        self.assertFalse(is_authoritative_url("https://127.0.0.1/secret"))
+        self.assertFalse(is_authoritative_url(""))
+
+
+class TestWebsitePermissions(unittest.TestCase):
+    def test_prompt_approve_persist_and_skip_reprompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            perm_file = root / "permissions.json"
+            ws = root / "repo"
+            ws.mkdir()
+
+            # Existing workspace permission must be preserved when approving a website
+            grant_workspace_permission(str(ws), str(perm_file))
+
+            prompts = []
+
+            def fake_prompt(q: str) -> str:
+                prompts.append(q)
+                return "y"
+
+            url = "https://pypi.org/pypi/fastapi/json"
+            self.assertTrue(
+                ensure_website_permission(
+                    url, permissions_file=str(perm_file), prompt_fn=fake_prompt
+                )
+            )
+            self.assertEqual(len(prompts), 1)
+            self.assertTrue(has_website_permission("pypi.org", str(perm_file)))
+            self.assertTrue(has_workspace_permission(str(ws), str(perm_file)))
+
+            # Second access to same website must NOT prompt again
+            self.assertTrue(
+                ensure_website_permission(
+                    "https://pypi.org/pypi/pydantic/json",
+                    permissions_file=str(perm_file),
+                    prompt_fn=fake_prompt,
+                )
+            )
+            self.assertEqual(len(prompts), 1)
+
+            # Revoke removes website while keeping workspace grant intact
+            self.assertTrue(revoke_website_permission("pypi.org", str(perm_file)))
+            self.assertFalse(has_website_permission("pypi.org", str(perm_file)))
+            self.assertTrue(has_workspace_permission(str(ws), str(perm_file)))
+
+    def test_denial_blocks_and_does_not_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            perm_file = Path(tmp) / "permissions.json"
+            self.assertFalse(
+                ensure_website_permission(
+                    "https://registry.npmjs.org/react/latest",
+                    permissions_file=str(perm_file),
+                    prompt_fn=lambda _q: "n",
+                )
+            )
+            self.assertFalse(has_website_permission("registry.npmjs.org", str(perm_file)))
+
+    def test_non_interactive_denies_unapproved_and_allows_preapproved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            perm_file = Path(tmp) / "permissions.json"
+            self.assertFalse(
+                ensure_website_permission(
+                    "https://pypi.org/pypi/fastapi/json",
+                    permissions_file=str(perm_file),
+                    interactive=False,
+                )
+            )
+            approve_website("https://pypi.org/pypi/fastapi/json", str(perm_file))
+            self.assertTrue(
+                ensure_website_permission(
+                    "https://pypi.org/pypi/fastapi/json",
+                    permissions_file=str(perm_file),
+                    interactive=False,
+                )
+            )
+
+    def test_env_approved_websites_allows_without_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            perm_file = Path(tmp) / "permissions.json"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    PERMISSIONS_FILE_ENV: str(perm_file),
+                    APPROVED_WEBSITES_ENV: "pypi.org, registry.npmjs.org",
+                },
+            ):
+                self.assertTrue(
+                    ensure_website_permission(
+                        "https://pypi.org/pypi/fastapi/json",
+                        interactive=False,
+                    )
+                )
+
+
+class TestTechStackDetection(unittest.TestCase):
+    def test_detects_greenfield_when_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = detect_repo_tech_stack(tmp)
+            self.assertEqual(stack.get("project_type"), "greenfield")
+
+    def test_detects_python_node_java_and_go_manifests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text('requires-python = ">=3.11"\n', encoding="utf-8")
+            (root / "package.json").write_text(
+                json.dumps({"dependencies": {"react": "^19.0.0", "next": "15.1.0"}}),
+                encoding="utf-8",
+            )
+            (root / "pom.xml").write_text(
+                "<project><parent><artifactId>spring-boot-starter-parent</artifactId>"
+                "<version>3.4.2</version></parent>"
+                "<properties><java.version>21</java.version></properties></project>",
+                encoding="utf-8",
+            )
+            (root / "go.mod").write_text("module example.com/app\n\ngo 1.23\n", encoding="utf-8")
+
+            stack = detect_repo_tech_stack(tmp)
+            self.assertEqual(stack.get("python"), ">=3.11")
+            self.assertEqual(stack.get("react"), "^19.0.0")
+            self.assertEqual(stack.get("next"), "15.1.0")
+            self.assertEqual(stack.get("java"), "21")
+            self.assertEqual(stack.get("spring_boot"), "3.4.2")
+            self.assertEqual(stack.get("go"), "1.23")
+
+
+class TestPointToPointResearcherA2A(unittest.TestCase):
+    def test_local_llm_mandatory_consultation_and_trace_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text('requires-python = ">=3.11"\n', encoding="utf-8")
+
+            with (
+                mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True),
+                mock.patch.object(config, "RESEARCHER_MODE", "auto"),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                local_client = LocalGemmaClient()
+
+                # 1. SpecAgent directly consults ResearcherAgent (point-to-point)
+                spec_agent = SpecAgent(local_client, repo_path=str(root))
+                spec_agent.run(
+                    task_description="Build a FastAPI service in Python",
+                    plan="1. Create app.py",
+                    task_name="task-a2a-1",
+                )
+                self.assertEqual(len(spec_agent.research_traces), 1)
+                self.assertEqual(spec_agent.research_traces[0].caller_agent, "SpecWriter")
+                self.assertEqual(spec_agent.research_traces[0].stage, "spec")
+                self.assertEqual(spec_agent.research_traces[0].model_backend, "local")
+
+                # 2. SimpleCoderAgent directly consults ResearcherAgent
+                coder = SimpleCoderAgent("SimpleCoder", local_client, repo_path=str(root))
+                coder.run(
+                    task_description="Build a FastAPI service in Python",
+                    plan="1. Create app.py",
+                    task_name="task-a2a-1",
+                )
+                self.assertEqual(len(coder.research_traces), 1)
+                self.assertEqual(coder.research_traces[0].stage, "coding")
+
+                # 3. ReviewerAgent directly consults ResearcherAgent
+                reviewer = ReviewerAgent(local_client, repo_path=str(root))
+                reviewer.run(
+                    task_description="Build a FastAPI service in Python",
+                    generated_files={"app.py": "print('hi')"},
+                    task_name="task-a2a-1",
+                )
+                self.assertEqual(len(reviewer.research_traces), 1)
+                self.assertEqual(reviewer.research_traces[0].stage, "review")
+
+                # All 3 point-to-point A2A calls are persisted in research_trace.json
+                traces = load_research_traces(str(root), "task-a2a-1")
+                self.assertEqual(len(traces), 3)
+                self.assertEqual(
+                    [(t["caller_agent"], t["callee_agent"], t["stage"]) for t in traces],
+                    [
+                        ("SpecWriter", "Researcher", "spec"),
+                        ("SimpleCoder", "Researcher", "coding"),
+                        ("Reviewer", "Researcher", "review"),
+                    ],
+                )
+                for entry in traces:
+                    self.assertTrue(entry["trace_id"].startswith("a2a-"))
+                    self.assertEqual(entry["model_backend"], "local")
+                    for src in entry["sources"]:
+                        self.assertTrue(is_authoritative_url(src["url"]))
+
+    def test_cloud_llm_skips_auto_consultation_unless_forced_or_always(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_client = _FakeCloudClient("Detailed spec output")
+            with (
+                mock.patch.object(config, "RESEARCHER_MODE", "auto"),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                spec_agent = SpecAgent(cloud_client, repo_path=tmp)
+                spec_agent.run(
+                    task_description="Create a React dashboard",
+                    plan="1. Create App.tsx",
+                    task_name="cloud-task",
+                )
+                self.assertEqual(len(spec_agent.research_traces), 0)
+                self.assertEqual(len(cloud_client.calls), 1)
+
+                # Explicit force=True still allows direct point-to-point consultation on cloud LLM
+                trace = spec_agent.consult_researcher(
+                    "Confirm latest React 19 hooks",
+                    stage="spec",
+                    task_name="cloud-task",
+                    force=True,
+                )
+                self.assertIsNotNone(trace)
+                assert trace is not None
+                self.assertEqual(trace.model_backend, "cloud")
+
+            # MACA_RESEARCHER_MODE=always consults on cloud LLM automatically
+            with (
+                mock.patch.object(config, "RESEARCHER_MODE", "always"),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                spec_agent_always = SpecAgent(cloud_client, repo_path=tmp)
+                spec_agent_always.run(
+                    task_description="Create a React dashboard",
+                    plan="1. Create App.tsx",
+                    task_name="cloud-task-always",
+                )
+                self.assertEqual(len(spec_agent_always.research_traces), 1)
+                # Verify researcher feedback & trace ID were injected into SpecAgent's prompt
+                last_prompt = cloud_client.calls[-1][0]
+                self.assertIn("Researcher Agent Feedback", last_prompt)
+                self.assertIn(spec_agent_always.research_traces[0].trace_id, last_prompt)
+
+    def test_search_authoritative_sources_respects_website_permission(self):
+        import httpx
+
+        from maca.tools.web_access import WebAccessTool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            perm_file = Path(tmp) / "permissions.json"
+            requests_seen = []
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                requests_seen.append(str(request.url))
+                return httpx.Response(200, json={"info": {"version": "0.115.0"}})
+
+            mock_client = httpx.Client(transport=httpx.MockTransport(handler))
+            try:
+                # Denied website -> no HTTP call made
+                denied_tool = WebAccessTool(
+                    permissions_file=str(perm_file),
+                    prompt_fn=lambda _q: "n",
+                    http_client=mock_client,
+                )
+                sources_denied = search_authoritative_sources(
+                    "Build a FastAPI app",
+                    web_enabled=True,
+                    web_tool=denied_tool,
+                )
+                self.assertEqual(requests_seen, [])
+                self.assertTrue(any("fastapi.tiangolo.com" in s["url"] for s in sources_denied))
+
+                # Approved website -> HTTP call succeeds and caches approval
+                approved_tool = WebAccessTool(
+                    permissions_file=str(perm_file),
+                    prompt_fn=lambda _q: "y",
+                    http_client=mock_client,
+                )
+                sources_ok = search_authoritative_sources(
+                    "Build a FastAPI app",
+                    web_enabled=True,
+                    web_tool=approved_tool,
+                )
+                self.assertEqual(len(requests_seen), 1)
+                self.assertTrue(any(s.get("version") == "0.115.0" for s in sources_ok))
+                self.assertTrue(has_website_permission("pypi.org", str(perm_file)))
+            finally:
+                mock_client.close()
+
+    def test_jsonrpc_dispatcher_exposes_researcher_method(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = JsonRpcDispatcher()
+            self.assertIn("researcher.research", dispatcher.list_methods())
+            with (
+                mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                res = dispatcher.dispatch(
+                    "researcher.research",
+                    {
+                        "query": "Recommended Python version",
+                        "repo_path": tmp,
+                        "task_name": "rpc-research",
+                        "caller_agent": "SpecWriter",
+                        "stage": "spec",
+                    },
+                )
+            self.assertEqual(res["agent"], "researcher")
+            self.assertTrue(res["completed"])
+            self.assertTrue(res["trace"]["trace_id"].startswith("a2a-"))
+            self.assertEqual(len(load_research_traces(tmp, "rpc-research")), 1)
+
+    def test_fruitfulness_outcome_tracking_distinguishes_fruitful_vs_unfruitful(self):
+        from maca.research_trace import A2AResearchTrace, evaluate_research_fruitfulness
+
+        trace = A2AResearchTrace.create(
+            caller_agent="SpecWriter",
+            stage="spec",
+            model_backend="local",
+            query="Build a FastAPI service",
+            sources=[
+                {
+                    "title": "FastAPI Official Docs (pypi registry)",
+                    "url": "https://pypi.org/pypi/fastapi/json",
+                    "domain": "pypi.org",
+                    "version": "0.115.0",
+                }
+            ],
+            feedback="Use `fastapi` 0.115.0 with `pydantic` v2 models and `uvicorn`.",
+        )
+
+        fruitful_res = evaluate_research_fruitfulness(
+            trace,
+            "Spec: install fastapi==0.115.0, define Pydantic response models, run via uvicorn.",
+            output_artifacts=["spec.md"],
+        )
+        self.assertTrue(fruitful_res.fruitful)
+        self.assertGreater(fruitful_res.impact_score, 0.0)
+        self.assertIn("0.115.0", fruitful_res.applied_recommendations)
+        self.assertEqual(fruitful_res.caller_output_artifacts, ["spec.md"])
+        self.assertIn("Fruitful:", fruitful_res.outcome_summary)
+
+        unfruitful_res = evaluate_research_fruitfulness(
+            trace,
+            "Write a plain bash hello script.",
+            output_artifacts=["hello.sh"],
+        )
+        self.assertFalse(unfruitful_res.fruitful)
+        self.assertEqual(unfruitful_res.impact_score, 0.0)
+        self.assertEqual(unfruitful_res.applied_recommendations, [])
+        self.assertIn("Not fruitful:", unfruitful_res.outcome_summary)
+
+    def test_spec_agent_persists_fruitfulness_outcome_to_same_trace_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+
+            class _SequencedClient:
+                def __init__(self):
+                    self.n = 0
+
+                def generate(self, prompt: str, system_instruction: str = "") -> str:
+                    self.n += 1
+                    if "researcher" in system_instruction.lower():
+                        return "Recommend `fastapi` 0.115.0 and `pydantic` schemas."
+                    return "# Spec\nUse `fastapi` 0.115.0 with `pydantic` request validation."
+
+            client = _SequencedClient()
+            with (
+                mock.patch.object(config, "RESEARCHER_MODE", "always"),
+                mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
+            ):
+                spec_agent = SpecAgent(client, repo_path=tmp)
+                spec_agent.run(
+                    task_description="Build a FastAPI service",
+                    plan="1. Create app.py",
+                    task_name="fruitful-spec",
+                )
+
+            traces = load_research_traces(tmp, "fruitful-spec")
+            self.assertEqual(len(traces), 1)
+            self.assertIs(traces[0]["fruitful"], True)
+            self.assertGreater(traces[0]["impact_score"], 0.0)
+            self.assertIn("fastapi", [s.lower() for s in traces[0]["applied_recommendations"]])
+            self.assertEqual(traces[0]["caller_output_artifacts"], ["spec.md"])
+            self.assertIn("Fruitful:", traces[0]["outcome_summary"])
+
+    def test_parse_files_fallback_extracts_single_fenced_block_when_header_omitted(self):
+        client = _FakeCloudClient()
+        coder = SimpleCoderAgent("SimpleCoder", client)
+        raw = '```python\ndef greet(name):\n    return f"Hello, {name}!"\n```'
+        inferred = coder._infer_single_target_filename("Create greet(name) in greet.py")
+        self.assertEqual(inferred, "greet.py")
+        parsed = coder.parse_files(raw, fallback_filename=inferred)
+        self.assertIn("greet.py", parsed)
+        self.assertIn("def greet(name):", parsed["greet.py"])
+
+
+if __name__ == "__main__":
+    unittest.main()

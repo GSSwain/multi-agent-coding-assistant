@@ -5,6 +5,11 @@ import re
 from typing import Any, Dict, List, Optional
 
 from maca import maca_config as config
+from maca.research_trace import (
+    A2AResearchTrace,
+    evaluate_research_fruitfulness,
+    update_research_trace_outcome,
+)
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 
 logger = logging.getLogger(__name__)
@@ -17,12 +22,102 @@ class BaseAgent(abc.ABC):
         model_client: Any,
         repo_path: str = ".",
         allowed_directory: Optional[str] = None,
+        researcher_agent: Optional[Any] = None,
     ):
         self.name = name
         self.model_client = model_client
         self.repo_path = os.path.abspath(repo_path)
         self.allowed_directory = allowed_directory or "."
         self.last_budget_result: Optional[TokenBudgetResult] = None
+        self._researcher_agent: Optional[Any] = researcher_agent
+        self.research_traces: List[A2AResearchTrace] = []
+
+    def is_local_model(self) -> bool:
+        """Return True when this agent is backed by a local LLM client (e.g. Ollama/Gemma)."""
+        if self.model_client is None:
+            return False
+        cls_name = type(self.model_client).__name__.lower()
+        return "localgemma" in cls_name or "ollama" in cls_name
+
+    def should_consult_researcher(self, force: bool = False) -> bool:
+        """Determine whether this agent should consult ResearcherAgent point-to-point.
+
+        Policy (``MACA_RESEARCHER_MODE``):
+        - ``force=True``: always consult
+        - ``"off"``: disabled
+        - ``"always"``: consult on both local and cloud LLMs
+        - ``"auto"`` (default): mandatory on local LLM, optional/skipped on cloud LLMs
+        """
+        if force:
+            return True
+        mode = str(getattr(config, "RESEARCHER_MODE", "auto")).strip().lower()
+        if mode == "off":
+            return False
+        if mode == "always":
+            return True
+        return self.is_local_model()
+
+    def _get_researcher_peer(self) -> Any:
+        """Lazily construct a direct peer ResearcherAgent for point-to-point A2A calls."""
+        if self._researcher_agent is None:
+            from maca.agents.researcher import ResearcherAgent
+
+            self._researcher_agent = ResearcherAgent(
+                self.model_client,
+                repo_path=self.repo_path,
+                allowed_directory=self.allowed_directory,
+            )
+        return self._researcher_agent
+
+    def consult_researcher(
+        self,
+        query: str,
+        *,
+        stage: str = "ad_hoc",
+        context_summary: str = "",
+        task_name: Optional[str] = None,
+        force: bool = False,
+    ) -> Optional[A2AResearchTrace]:
+        """Directly consult ResearcherAgent point-to-point (bypassing the Orchestrator).
+
+        Returns an ``A2AResearchTrace`` when consulted, or ``None`` if skipped by policy.
+        """
+        if not self.should_consult_researcher(force=force):
+            return None
+        peer = self._get_researcher_peer()
+        trace: A2AResearchTrace = peer.research(
+            query=query,
+            caller_agent=self.name,
+            stage=stage,
+            context_summary=context_summary,
+            task_name=task_name,
+            model_backend="local" if self.is_local_model() else "cloud",
+        )
+        self.research_traces.append(trace)
+        return trace
+
+    def record_research_outcome(
+        self,
+        trace: Optional[A2AResearchTrace],
+        caller_output: str,
+        *,
+        task_name: Optional[str] = None,
+        output_artifacts: Optional[List[str]] = None,
+    ) -> Optional[A2AResearchTrace]:
+        """Record whether a ResearcherAgent consultation was fruitful for the caller's output."""
+        if trace is None:
+            return None
+        evaluated = evaluate_research_fruitfulness(
+            trace,
+            caller_output,
+            output_artifacts=output_artifacts,
+        )
+        for idx, existing in enumerate(self.research_traces):
+            if existing.trace_id == evaluated.trace_id:
+                self.research_traces[idx] = evaluated
+                break
+        update_research_trace_outcome(self.repo_path, task_name, evaluated)
+        return evaluated
 
     @property
     def abs_allowed_directory(self) -> str:
@@ -213,11 +308,38 @@ class BaseAgent(abc.ABC):
                 break
         return content
 
-    def parse_files(self, response_text: str) -> Dict[str, str]:
-        pattern = r"\[FILE:\s*([^\s\]]+)\]\s*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
+    @staticmethod
+    def _infer_single_target_filename(task_description: str) -> Optional[str]:
+        """Return the filename if ``task_description`` explicitly mentions one code file."""
+        if not task_description:
+            return None
+        matches = re.findall(
+            r"(?<![A-Za-z0-9_./\-])([A-Za-z0-9_./\-]+\.(?:py|js|ts|tsx|jsx|java|kt|go|rs|rb|c|cpp|h|cs|php|sh|html|css|json|ya?ml|toml|xml|md))\b",
+            task_description,
+        )
+        unique = list(dict.fromkeys(m.lstrip("./") for m in matches))
+        return unique[0] if len(unique) == 1 else None
+
+    def parse_files(
+        self,
+        response_text: str,
+        fallback_filename: Optional[str] = None,
+    ) -> Dict[str, str]:
+        pattern = r"\[FILE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
         matches = re.findall(pattern, response_text, re.DOTALL)
+        if not matches:
+            fallback_pattern = (
+                r"(?m)^(?:#+\s*|[-*]\s*|\*\*)?FILE:\s*`?([^\s`*:\r\n]+)`?[*_`:\s]*"
+                r"(?:\r?\n)+```\w*\s*\r?\n(.*?)\r?\n```"
+            )
+            matches = re.findall(fallback_pattern, response_text, re.DOTALL)
 
         files = {}
         for filepath, content in matches:
             files[filepath.strip()] = self.clean_code_content(content)
+
+        if not files and fallback_filename:
+            fenced = re.findall(r"```\w*\s*\r?\n(.*?)\r?\n```", response_text, re.DOTALL)
+            if len(fenced) == 1 and fenced[0].strip():
+                files[fallback_filename.strip()] = self.clean_code_content(fenced[0])
         return files

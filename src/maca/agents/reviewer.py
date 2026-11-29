@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
+from maca.research_trace import format_research_context
 from maca.todo import write_todo_file
 
 
@@ -87,6 +88,12 @@ class ReviewerAgent(BaseAgent):
         file_blocks: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         task_name: Optional[str] = None,
     ) -> str:
+        research_trace = self.consult_researcher(
+            query=f"Verify official standards, APIs, and best practices for reviewing: {task_description}",
+            stage="review",
+            context_summary=", ".join(sorted(generated_files.keys())) if generated_files else "",
+            task_name=task_name,
+        )
         system_instruction = self._build_system_instruction()
         prompt = self._build_prompt(
             task_description=task_description,
@@ -95,7 +102,16 @@ class ReviewerAgent(BaseAgent):
             plan_or_spec=plan_or_spec,
             file_blocks=file_blocks,
         )
+        if research_trace is not None:
+            prompt = f"{prompt}\n\n{format_research_context(research_trace)}"
         response = self._generate(prompt, system_instruction)
+        decision = "APPROVED" if self.is_approved(response) else "REVISIONS_REQUESTED"
+        self.record_research_outcome(
+            research_trace,
+            response,
+            task_name=task_name,
+            output_artifacts=[f"review:{decision}"],
+        )
 
         if task_name:
             approved = self.is_approved(response)
