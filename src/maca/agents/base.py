@@ -308,7 +308,23 @@ class BaseAgent(abc.ABC):
                 break
         return content
 
-    def parse_files(self, response_text: str) -> Dict[str, str]:
+    @staticmethod
+    def _infer_single_target_filename(task_description: str) -> Optional[str]:
+        """Return the filename if ``task_description`` explicitly mentions one code file."""
+        if not task_description:
+            return None
+        matches = re.findall(
+            r"(?<![A-Za-z0-9_./\-])([A-Za-z0-9_./\-]+\.(?:py|js|ts|tsx|jsx|java|kt|go|rs|rb|c|cpp|h|cs|php|sh|html|css|json|ya?ml|toml|xml|md))\b",
+            task_description,
+        )
+        unique = list(dict.fromkeys(m.lstrip("./") for m in matches))
+        return unique[0] if len(unique) == 1 else None
+
+    def parse_files(
+        self,
+        response_text: str,
+        fallback_filename: Optional[str] = None,
+    ) -> Dict[str, str]:
         pattern = r"\[FILE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
         matches = re.findall(pattern, response_text, re.DOTALL)
         if not matches:
@@ -321,4 +337,9 @@ class BaseAgent(abc.ABC):
         files = {}
         for filepath, content in matches:
             files[filepath.strip()] = self.clean_code_content(content)
+
+        if not files and fallback_filename:
+            fenced = re.findall(r"```\w*\s*\r?\n(.*?)\r?\n```", response_text, re.DOTALL)
+            if len(fenced) == 1 and fenced[0].strip():
+                files[fallback_filename.strip()] = self.clean_code_content(fenced[0])
         return files

@@ -150,7 +150,10 @@ class BaseCoderAgent(BaseAgent):
         system_instruction = self._build_system_instruction()
 
         response = self._generate(prompt, system_instruction)
-        parsed = self.parse_files(response)
+        parsed = self.parse_files(
+            response,
+            fallback_filename=self._infer_single_target_filename(task_description),
+        )
         self.record_research_outcome(
             research_trace,
             response,

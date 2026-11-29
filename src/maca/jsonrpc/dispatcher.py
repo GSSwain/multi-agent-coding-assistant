@@ -284,7 +284,8 @@ class JsonRpcDispatcher:
                 allowed_directory=allowed_dir,
             )
 
-        parsed_files = coder.parse_files(result)
+        fallback_file = coder._infer_single_target_filename(task_desc)
+        parsed_files = coder.parse_files(result, fallback_filename=fallback_file)
         file_blocks = coder.compute_file_blocks(parsed_files, params.get("repo_files_content"))
         for fp, content in parsed_files.items():
             self.emit_notification(

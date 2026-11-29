@@ -429,6 +429,16 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             self.assertEqual(traces[0]["caller_output_artifacts"], ["spec.md"])
             self.assertIn("Fruitful:", traces[0]["outcome_summary"])
 
+    def test_parse_files_fallback_extracts_single_fenced_block_when_header_omitted(self):
+        client = _FakeCloudClient()
+        coder = SimpleCoderAgent("SimpleCoder", client)
+        raw = '```python\ndef greet(name):\n    return f"Hello, {name}!"\n```'
+        inferred = coder._infer_single_target_filename("Create greet(name) in greet.py")
+        self.assertEqual(inferred, "greet.py")
+        parsed = coder.parse_files(raw, fallback_filename=inferred)
+        self.assertIn("greet.py", parsed)
+        self.assertIn("def greet(name):", parsed["greet.py"])
+
 
 if __name__ == "__main__":
     unittest.main()
