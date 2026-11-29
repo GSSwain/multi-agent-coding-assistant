@@ -147,6 +147,9 @@ def format_research_context(trace: A2AResearchTrace) -> str:
             ver_suffix = f" (latest: {version})" if version else ""
             lines.append(f"- {title}{ver_suffix}: {url}")
     if trace.feedback.strip():
+        compact_feedback = trace.feedback.strip()
+        if len(compact_feedback) > 600:
+            compact_feedback = compact_feedback[:600].rstrip() + "..."
         lines.append("")
-        lines.append(trace.feedback.strip())
+        lines.append(compact_feedback)
     return "\n".join(lines)
