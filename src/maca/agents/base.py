@@ -282,8 +282,14 @@ class BaseAgent(abc.ABC):
         return content
 
     def parse_files(self, response_text: str) -> Dict[str, str]:
-        pattern = r"\[FILE:\s*([^\s\]]+)\]\s*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
+        pattern = r"\[FILE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
         matches = re.findall(pattern, response_text, re.DOTALL)
+        if not matches:
+            fallback_pattern = (
+                r"(?m)^(?:#+\s*|[-*]\s*|\*\*)?FILE:\s*`?([^\s`*:\r\n]+)`?[*_`:\s]*"
+                r"(?:\r?\n)+```\w*\s*\r?\n(.*?)\r?\n```"
+            )
+            matches = re.findall(fallback_pattern, response_text, re.DOTALL)
 
         files = {}
         for filepath, content in matches:
