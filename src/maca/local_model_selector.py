@@ -19,7 +19,6 @@ DEFAULT_OVERRIDE_NUM_CTX: int = 16384
 
 MODEL_Q8_26B: str = "gemma4:26b-a4b-it-q8_0"
 MODEL_Q4_26B: str = "gemma4:26b"
-MODEL_REAP_Q3_26B: str = "hf.co/crucible-labs/Gemma4-26B-A4B-REAP-25-GGUF:Q3_K-mixed"
 MODEL_E4B: str = "gemma4:e4b"
 MODEL_E2B: str = "gemma4:e2b"
 
@@ -206,22 +205,6 @@ def _select_tier(total_memory_gb: Optional[float], headroom_gb: float) -> LocalM
             reason="28-39 GB tier: selects gemma4:26b (Q4_K_M, ~16 GB) with 16K context.",
             overridden=False,
         )
-    if effective_total >= 16.0:
-        return LocalModelSelection(
-            total_memory_gb=total_rounded,
-            os_headroom_gb=headroom_gb,
-            model_budget_gb=budget_gb,
-            model=MODEL_REAP_Q3_26B,
-            num_ctx=16384,
-            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
-            flash_attention=DEFAULT_FLASH_ATTENTION,
-            tier="16-27GB",
-            reason=(
-                "16-27 GB tier: selects Gemma4-26B-A4B-REAP-25 Q3_K-mixed (~10.3 GB) "
-                "with 16K context."
-            ),
-            overridden=False,
-        )
     if effective_total >= 12.0:
         return LocalModelSelection(
             total_memory_gb=total_rounded,
@@ -231,8 +214,8 @@ def _select_tier(total_memory_gb: Optional[float], headroom_gb: float) -> LocalM
             num_ctx=16384,
             kv_cache_type=DEFAULT_KV_CACHE_TYPE,
             flash_attention=DEFAULT_FLASH_ATTENTION,
-            tier="12-15GB",
-            reason="12-15 GB tier: selects gemma4:e4b (~5 GB) with 16K context.",
+            tier="12-27GB",
+            reason="12-27 GB tier: selects gemma4:e4b (~5 GB) with 16K context.",
             overridden=False,
         )
 

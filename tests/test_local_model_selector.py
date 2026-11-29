@@ -14,7 +14,6 @@ from maca.local_model_selector import (
     MODEL_E4B,
     MODEL_Q4_26B,
     MODEL_Q8_26B,
-    MODEL_REAP_Q3_26B,
     OS_HEADROOM_GB,
     _detect_proc_meminfo_bytes,
     default_local_model_config_path,
@@ -34,9 +33,9 @@ class TestLocalModelSelectionTiers(unittest.TestCase):
             (40.0, MODEL_Q8_26B, 32768, 30.0, ">=40GB"),
             (32.0, MODEL_Q4_26B, 16384, 22.0, "28-39GB"),
             (28.0, MODEL_Q4_26B, 16384, 18.0, "28-39GB"),
-            (18.0, MODEL_REAP_Q3_26B, 16384, 8.0, "16-27GB"),
-            (16.0, MODEL_REAP_Q3_26B, 16384, 6.0, "16-27GB"),
-            (12.0, MODEL_E4B, 16384, 2.0, "12-15GB"),
+            (18.0, MODEL_E4B, 16384, 8.0, "12-27GB"),
+            (16.0, MODEL_E4B, 16384, 6.0, "12-27GB"),
+            (12.0, MODEL_E4B, 16384, 2.0, "12-27GB"),
             (8.0, MODEL_E2B, 8192, 0.0, "<12GB"),
         ]
         for total_gb, expected_model, expected_ctx, expected_budget, expected_tier in cases:
@@ -208,7 +207,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertEqual(rc_shell, 0)
             shell_out = buf_shell.getvalue()
             self.assertIn("SELECTED_OLLAMA_MODEL=", shell_out)
-            self.assertIn(MODEL_REAP_Q3_26B, shell_out)
+            self.assertIn(MODEL_E4B, shell_out)
             self.assertIn("SELECTED_OLLAMA_NUM_CTX=16384", shell_out)
             self.assertIn("SELECTED_OLLAMA_KV_CACHE_TYPE=q8_0", shell_out)
             self.assertIn("SELECTED_OLLAMA_FLASH_ATTENTION=1", shell_out)

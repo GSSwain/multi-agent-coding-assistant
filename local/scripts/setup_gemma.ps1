@@ -170,9 +170,6 @@ if (-not $SelectionUsed) {
         } elseif ($effectiveTotal -ge 28.0) {
             $tierModel = "gemma4:26b"
             $tierNumCtx = 16384
-        } elseif ($effectiveTotal -ge 16.0) {
-            $tierModel = "hf.co/crucible-labs/Gemma4-26B-A4B-REAP-25-GGUF:Q3_K-mixed"
-            $tierNumCtx = 16384
         } elseif ($effectiveTotal -ge 12.0) {
             $tierModel = "gemma4:e4b"
             $tierNumCtx = 16384
