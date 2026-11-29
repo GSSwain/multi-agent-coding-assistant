@@ -428,6 +428,8 @@ def run_maca_ollama_e2e(
     # Isolate validation strictly to local Ollama (no accidental cloud API calls)
     env["GEMINI_API_KEY"] = ""
     env["CLAUDE_API_KEY"] = ""
+    # Isolate persisted workspace permissions so E2E temp dirs don't pollute ~/.maca/permissions.json
+    env.setdefault("MACA_PERMISSIONS_FILE", str(workspace / ".maca" / "e2e_permissions.json"))
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
