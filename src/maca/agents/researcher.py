@@ -9,69 +9,26 @@ import json
 import os
 import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.agents.base import BaseAgent
-from maca.permissions import ensure_website_permission
 from maca.research_trace import A2AResearchTrace, record_research_trace
-
-# Strict allowlist of official vendor documentation and primary package registries.
-AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
-    {
-        # Python ecosystem
-        "docs.python.org",
-        "peps.python.org",
-        "pypi.org",
-        "packaging.python.org",
-        "fastapi.tiangolo.com",
-        "docs.djangoproject.com",
-        "flask.palletsprojects.com",
-        "docs.pydantic.dev",
-        "docs.pytest.org",
-        # Java / JVM ecosystem
-        "spring.io",
-        "docs.spring.io",
-        "start.spring.io",
-        "docs.oracle.com",
-        "openjdk.org",
-        "gradle.org",
-        "docs.gradle.org",
-        "maven.apache.org",
-        "search.maven.org",
-        "kotlinlang.org",
-        # JavaScript / TypeScript / Web
-        "nodejs.org",
-        "react.dev",
-        "nextjs.org",
-        "typescriptlang.org",
-        "developer.mozilla.org",
-        "registry.npmjs.org",
-        "vitejs.dev",
-        "angular.dev",
-        "vuejs.org",
-        # Go / Rust
-        "go.dev",
-        "pkg.go.dev",
-        "doc.rust-lang.org",
-        "crates.io",
-        # Cloud / Databases / Containers / Official GitHub repos
-        "kubernetes.io",
-        "docs.docker.com",
-        "postgresql.org",
-        "www.postgresql.org",
-        "redis.io",
-        "developer.hashicorp.com",
-        "cloud.google.com",
-        "docs.aws.amazon.com",
-        "learn.microsoft.com",
-        "github.com",
-    }
+from maca.tools.web_access import (
+    AUTHORITATIVE_DOMAINS,
+    WebAccessTool,
+    is_authoritative_url,
 )
+
+__all__ = [
+    "AUTHORITATIVE_DOMAINS",
+    "ResearcherAgent",
+    "detect_repo_tech_stack",
+    "is_authoritative_url",
+    "search_authoritative_sources",
+]
 
 # Technology keywords -> (registry lookup spec or None, official docs title & URL)
 _TECH_CATALOG: Dict[str, Tuple[Optional[Tuple[str, str]], str, str]] = {
@@ -111,24 +68,6 @@ _TECH_CATALOG: Dict[str, Tuple[Optional[Tuple[str, str]], str, str]] = {
     "postgres": (None, "PostgreSQL Official Docs", "https://www.postgresql.org/docs/"),
     "redis": (None, "Redis Official Docs", "https://redis.io/docs/"),
 }
-
-
-def is_authoritative_url(url: str) -> bool:
-    """Return True strictly when ``url`` is HTTPS and belongs to an allowlisted official domain."""
-    if not isinstance(url, str) or not url.strip():
-        return False
-    try:
-        parsed = urllib.parse.urlparse(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() != "https":
-        return False
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not host or host in {"localhost", "127.0.0.1", "::1"}:
-        return False
-    if host in AUTHORITATIVE_DOMAINS:
-        return True
-    return any(host.endswith(f".{domain}") for domain in AUTHORITATIVE_DOMAINS)
 
 
 def _safe_read_manifest(repo_root: Path, rel_name: str, max_bytes: int = 32768) -> Optional[str]:
@@ -230,71 +169,28 @@ def detect_repo_tech_stack(repo_path: str) -> Dict[str, str]:
     return stack
 
 
-def _fetch_official_json(
-    url: str,
-    timeout: float,
-    *,
-    permissions_file: Optional[str] = None,
-    prompt_fn: Optional[Callable[[str], str]] = None,
-) -> Optional[Dict[str, Any]]:
-    """Fetch JSON strictly from an authoritative, user-approved HTTPS URL."""
-    if not is_authoritative_url(url):
-        raise ValueError(f"Blocked non-authoritative URL: {url}")
-    if not ensure_website_permission(
-        url,
-        permissions_file=permissions_file,
-        prompt_fn=prompt_fn,
-    ):
-        return None
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": "MACA-ResearcherAgent/1.0",
-        },
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if getattr(resp, "status", 200) != 200:
-                return None
-            parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
-            return parsed if isinstance(parsed, dict) else None
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return None
-
-
 def _lookup_registry_version(
     kind: str,
     package: str,
-    timeout: float,
-    *,
-    permissions_file: Optional[str] = None,
-    prompt_fn: Optional[Callable[[str], str]] = None,
+    web_tool: WebAccessTool,
 ) -> Optional[Tuple[str, str]]:
-    """Query official package registries (PyPI, npm, Maven Central) for the latest stable version."""
+    """Query official package registries (PyPI, npm, Maven Central) via WebAccessTool."""
     if kind == "pypi":
         url = f"https://pypi.org/pypi/{urllib.parse.quote(package)}/json"
-        data = _fetch_official_json(
-            url, timeout=timeout, permissions_file=permissions_file, prompt_fn=prompt_fn
-        )
+        data = web_tool.fetch_json(url)
         info = data.get("info") if isinstance(data, dict) else None
         if isinstance(info, dict) and info.get("version"):
             return str(info["version"]), url
     elif kind == "npm":
         url = f"https://registry.npmjs.org/{urllib.parse.quote(package)}/latest"
-        data = _fetch_official_json(
-            url, timeout=timeout, permissions_file=permissions_file, prompt_fn=prompt_fn
-        )
+        data = web_tool.fetch_json(url)
         if isinstance(data, dict) and data.get("version"):
             return str(data["version"]), url
     elif kind == "maven" and ":" in package:
         group_id, artifact_id = package.split(":", 1)
         q = urllib.parse.quote(f'g:"{group_id}" AND a:"{artifact_id}"')
         url = f"https://search.maven.org/solrsearch/select?q={q}&rows=1&wt=json"
-        data = _fetch_official_json(
-            url, timeout=timeout, permissions_file=permissions_file, prompt_fn=prompt_fn
-        )
+        data = web_tool.fetch_json(url)
         docs = (
             data.get("response", {}).get("docs", [])
             if isinstance(data, dict) and isinstance(data.get("response"), dict)
@@ -327,19 +223,22 @@ def search_authoritative_sources(
     timeout: Optional[float] = None,
     permissions_file: Optional[str] = None,
     prompt_fn: Optional[Callable[[str], str]] = None,
+    web_tool: Optional[WebAccessTool] = None,
 ) -> List[Dict[str, str]]:
     """Gather official documentation links and (when enabled) latest official registry versions.
 
-    Every returned URL is validated against ``is_authoritative_url``, and every live
-    web fetch requires website approval via ``ensure_website_permission``.
+    Uses ``WebAccessTool`` (``httpx`` + Microsoft ``markitdown``) so every live web access
+    enforces both ``is_authoritative_url`` and ``ensure_website_permission``.
     """
     use_web = (
         bool(web_enabled)
         if web_enabled is not None
         else (config.RESEARCHER_WEB_ENABLED and not config.MOCK_GEMMA_FALLBACK)
     )
-    eff_timeout = (
-        float(timeout) if timeout is not None else float(config.RESEARCHER_HTTP_TIMEOUT_SECONDS)
+    tool = web_tool or WebAccessTool(
+        timeout=timeout,
+        permissions_file=permissions_file,
+        prompt_fn=prompt_fn,
     )
     tech_keys = _identify_technologies(query, tech_stack or {})
     sources: List[Dict[str, str]] = []
@@ -350,13 +249,7 @@ def search_authoritative_sources(
         version_str = ""
         if use_web and registry_spec is not None:
             reg_kind, reg_pkg = registry_spec
-            lookup = _lookup_registry_version(
-                reg_kind,
-                reg_pkg,
-                timeout=eff_timeout,
-                permissions_file=permissions_file,
-                prompt_fn=prompt_fn,
-            )
+            lookup = _lookup_registry_version(reg_kind, reg_pkg, web_tool=tool)
             if lookup is not None:
                 version_str, reg_url = lookup
                 if is_authoritative_url(reg_url) and reg_url not in seen_urls:
@@ -391,6 +284,7 @@ class ResearcherAgent(BaseAgent):
         model_client: Any,
         repo_path: str = ".",
         allowed_directory: Optional[str] = None,
+        web_tool: Optional[WebAccessTool] = None,
     ):
         super().__init__(
             "Researcher",
@@ -398,6 +292,7 @@ class ResearcherAgent(BaseAgent):
             repo_path=repo_path,
             allowed_directory=allowed_directory,
         )
+        self.web_tool = web_tool or WebAccessTool()
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
         return (
@@ -462,6 +357,7 @@ class ResearcherAgent(BaseAgent):
             query=query,
             tech_stack=tech_stack,
             web_enabled=web_enabled,
+            web_tool=self.web_tool,
         )
         system_instruction = self._build_system_instruction()
         prompt = self._build_prompt(

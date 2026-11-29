@@ -288,43 +288,50 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 self.assertIn(spec_agent_always.research_traces[0].trace_id, last_prompt)
 
     def test_search_authoritative_sources_respects_website_permission(self):
+        import httpx
+
+        from maca.tools.web_access import WebAccessTool
+
         with tempfile.TemporaryDirectory() as tmp:
             perm_file = Path(tmp) / "permissions.json"
-            fake_pypi_json = json.dumps({"info": {"version": "0.115.0"}}).encode("utf-8")
+            requests_seen = []
 
-            class _FakeResp:
-                status = 200
+            def handler(request: httpx.Request) -> httpx.Response:
+                requests_seen.append(str(request.url))
+                return httpx.Response(200, json={"info": {"version": "0.115.0"}})
 
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *_args):
-                    return False
-
-                def read(self):
-                    return fake_pypi_json
-
-            with mock.patch("urllib.request.urlopen", return_value=_FakeResp()) as urlopen_mock:
+            mock_client = httpx.Client(transport=httpx.MockTransport(handler))
+            try:
                 # Denied website -> no HTTP call made
+                denied_tool = WebAccessTool(
+                    permissions_file=str(perm_file),
+                    prompt_fn=lambda _q: "n",
+                    http_client=mock_client,
+                )
                 sources_denied = search_authoritative_sources(
                     "Build a FastAPI app",
                     web_enabled=True,
-                    permissions_file=str(perm_file),
-                    prompt_fn=lambda _q: "n",
+                    web_tool=denied_tool,
                 )
-                urlopen_mock.assert_not_called()
+                self.assertEqual(requests_seen, [])
                 self.assertTrue(any("fastapi.tiangolo.com" in s["url"] for s in sources_denied))
 
                 # Approved website -> HTTP call succeeds and caches approval
+                approved_tool = WebAccessTool(
+                    permissions_file=str(perm_file),
+                    prompt_fn=lambda _q: "y",
+                    http_client=mock_client,
+                )
                 sources_ok = search_authoritative_sources(
                     "Build a FastAPI app",
                     web_enabled=True,
-                    permissions_file=str(perm_file),
-                    prompt_fn=lambda _q: "y",
+                    web_tool=approved_tool,
                 )
-                urlopen_mock.assert_called_once()
+                self.assertEqual(len(requests_seen), 1)
                 self.assertTrue(any(s.get("version") == "0.115.0" for s in sources_ok))
                 self.assertTrue(has_website_permission("pypi.org", str(perm_file)))
+            finally:
+                mock_client.close()
 
     def test_jsonrpc_dispatcher_exposes_researcher_method(self):
         with tempfile.TemporaryDirectory() as tmp:

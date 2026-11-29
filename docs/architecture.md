@@ -14,7 +14,7 @@ flowchart LR
     S2 --> S3["Stage 3: Review & Promotion\nReviewStage"]
     S3 --> Done(["Workspace Updated\n& Task Recorded"])
 
-    Researcher["ResearcherAgent\n(Official/Authoritative Sources Only\n+ Website Permission Allowlist\n+ .maca/<task>/research_trace.json)"]
+    Researcher["ResearcherAgent + WebAccessTool\n(httpx + Microsoft markitdown\nOfficial Sources Only + Approved Websites\n+ .maca/<task>/research_trace.json)"]
     S1 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
     S2 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
     S3 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher

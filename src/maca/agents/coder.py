@@ -140,8 +140,13 @@ class BaseCoderAgent(BaseAgent):
             todo_content=todo_content,
             allowed_directory=eff_dir if isinstance(eff_dir, str) else None,
         )
-        if research_trace is not None:
-            prompt = f"{prompt}\n\n{format_research_context(research_trace)}"
+        research_block = f"\n\n{format_research_context(research_trace)}" if research_trace else ""
+        if research_block:
+            marker = "\nPlease implement the changes"
+            if marker in prompt:
+                prompt = prompt.replace(marker, f"{research_block}\n{marker}", 1)
+            else:
+                prompt = f"{prompt}{research_block}"
         system_instruction = self._build_system_instruction()
 
         response = self._generate(prompt, system_instruction)

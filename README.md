@@ -309,7 +309,7 @@ maca --mock "create an event logging class in python"
 
 ### Workspace & Website Permissions
 - **Workspace paths:** The first time you run MACA in a directory, it asks for confirmation to access and modify files in that path. Once approved (`y`), MACA remembers the canonical directory path in `~/.maca/permissions.json` (override with `MACA_PERMISSIONS_FILE`) and skips the confirmation prompt on future runs in that directory.
-- **Website access:** When `ResearcherAgent` accesses an official/authoritative website on the web (e.g., `pypi.org`, `registry.npmjs.org`, `search.maven.org`), MACA asks for permission once and stores approved domains under `approved_websites` in `~/.maca/permissions.json` (you can also pre-approve domains via `MACA_APPROVED_WEBSITES=pypi.org,registry.npmjs.org`). Subsequent accesses to approved websites do not prompt again.
+- **Website access:** `ResearcherAgent` uses MACA's permission-gated `WebAccessTool` (backed by `httpx` and Microsoft `markitdown` on Python `>=3.10`) to access official/authoritative websites (e.g., `pypi.org`, `registry.npmjs.org`, `search.maven.org`, `docs.python.org`). MACA validates both the authoritative domain allowlist and user approval on every request and redirect hop, prompting once per domain and persisting approved domains under `approved_websites` in `~/.maca/permissions.json` (you can also pre-approve domains via `MACA_APPROVED_WEBSITES=pypi.org,registry.npmjs.org`). Subsequent accesses to approved websites do not prompt again.
 
 ### Continue a Previous Task
 MACA maintains a timestamped list of tasks per working directory in `.maca/tasks.json`. To resume a previous task without re-classifying the prompt for complexity, enter `continue` in the interactive REPL or from the CLI:
