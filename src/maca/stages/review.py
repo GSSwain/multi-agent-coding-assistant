@@ -10,6 +10,7 @@ from maca.stages.common import (
     _get_orch_attr,
     _is_mock,
     build_agent_payload,
+    format_bootstrap_task_description,
     record_step_progress,
 )
 from maca.stages.nudge import NudgeLoopRunner
@@ -79,13 +80,19 @@ class ReviewStage:
         model_name: str,
         task_context: TaskContext,
     ) -> Tuple[str, bool, Dict[str, str]]:
+        effective_task = format_bootstrap_task_description(
+            task_description,
+            task_context.bootstrap_config,
+            task_context=task_context,
+            role="review",
+        )
         reviewer_cls = _get_orch_attr("ReviewerAgent", ReviewerAgent)
         if _is_mock(reviewer_cls):
             reviewer = reviewer_cls(
                 client, repo_path=self.orch.repo_path, allowed_directory=self.orch.allowed_directory
             )
             reviewer_response = reviewer.run(
-                task_description,
+                effective_task,
                 generated_files,
                 history=self.orch.conversation_history,
                 plan_or_spec=spec,
@@ -99,6 +106,7 @@ class ReviewStage:
                 self.orch,
                 task_context,
                 model_name,
+                task_description=effective_task,
                 generated_files=generated_files,
                 file_blocks=file_blocks,
                 plan_or_spec=spec,

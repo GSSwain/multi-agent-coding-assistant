@@ -9,8 +9,8 @@ from maca.todo import get_all_todo_statuses
 @dataclass
 class TaskContext:
     """Structured context object encapsulating task state, repository boundaries,
-
-    planning metadata, per-agent todo status, and agent completion updates.
+    technology/framework selections, model training-cutoff coverage, version
+    examples, planning metadata, per-agent todo status, and completion updates.
     """
 
     task: str
@@ -23,6 +23,9 @@ class TaskContext:
     todo_status: Dict[str, Any] = field(default_factory=dict)
     agent_updates: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     bootstrap_config: Dict[str, str] = field(default_factory=dict)
+    tech_context: Dict[str, Any] = field(default_factory=dict)
+    model_coverage: Dict[str, Any] = field(default_factory=dict)
+    version_examples: Dict[str, str] = field(default_factory=dict)
     history_summary: str = ""
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -109,6 +112,9 @@ class TaskContext:
             "todo_status": self.todo_status,
             "agent_updates": self.agent_updates,
             "bootstrap_config": self.bootstrap_config,
+            "tech_context": self.tech_context,
+            "model_coverage": self.model_coverage,
+            "version_examples": self.version_examples,
             "history_summary": self.history_summary,
             "updated_at": self.updated_at,
         }
@@ -148,6 +154,9 @@ class TaskContext:
             todo_status=data.get("todo_status", {}),
             agent_updates=data.get("agent_updates", {}),
             bootstrap_config=data.get("bootstrap_config", {}),
+            tech_context=dict(data.get("tech_context") or {}),
+            model_coverage=dict(data.get("model_coverage") or {}),
+            version_examples=dict(data.get("version_examples") or {}),
             history_summary=str(data.get("history_summary") or ""),
             updated_at=data.get("updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         )
@@ -162,9 +171,27 @@ class TaskContext:
             f"Allowed Directory (Read-Only): {self.allowed_directory}",
             f"Plan Available: {'Yes' if self.plan else 'No'}",
             f"Spec Available: {'Yes' if self.spec else 'No'}",
-            "",
-            "Agent Completion Status:",
         ]
+        if self.tech_context:
+            tech_parts = [
+                f"{k}={v}"
+                for k, v in self.tech_context.items()
+                if isinstance(v, (str, bool)) and v != ""
+            ]
+            if tech_parts:
+                lines.append("Technology Context: " + ", ".join(tech_parts[:8]))
+        elif self.bootstrap_config:
+            cfg_parts = [f"{k}={v}" for k, v in self.bootstrap_config.items() if v]
+            if cfg_parts:
+                lines.append("Bootstrap Config: " + ", ".join(cfg_parts))
+        if self.model_coverage:
+            lines.append(
+                f"Model Coverage: {self.model_coverage.get('model_id', 'unknown')} "
+                f"(cutoff={self.model_coverage.get('model_knowledge_cutoff') or 'unknown'}, "
+                f"examples_needed={'Yes' if self.model_coverage.get('needs_examples') else 'No'})"
+            )
+        lines.append("")
+        lines.append("Agent Completion Status:")
         for ag, up in self.agent_updates.items():
             comp_flag = "COMPLETED" if up.get("completed") else "IN_PROGRESS"
             lines.append(f" - [{ag}]: {comp_flag} - {up.get('summary', '')}")

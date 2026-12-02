@@ -27,8 +27,13 @@ from maca.permissions import ensure_website_permission
 # Strict allowlist of official vendor documentation and primary package registries.
 AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
     {
+        # Cross-ecosystem official release lifecycle & VCS APIs
+        "endoflife.date",
+        "api.github.com",
+        "github.com",
         # Python ecosystem
         "docs.python.org",
+        "www.python.org",
         "peps.python.org",
         "pypi.org",
         "packaging.python.org",
@@ -37,18 +42,27 @@ AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
         "flask.palletsprojects.com",
         "docs.pydantic.dev",
         "docs.pytest.org",
-        # Java / JVM ecosystem
+        "litestar.dev",
+        # Java / JVM / Kotlin / Scala ecosystem
         "spring.io",
         "docs.spring.io",
         "start.spring.io",
         "docs.oracle.com",
         "openjdk.org",
+        "api.adoptium.net",
+        "adoptium.net",
         "gradle.org",
         "docs.gradle.org",
+        "services.gradle.org",
         "maven.apache.org",
         "search.maven.org",
+        "repo1.maven.org",
         "kotlinlang.org",
-        # JavaScript / TypeScript / Web
+        "ktor.io",
+        "quarkus.io",
+        "micronaut.io",
+        "scala-lang.org",
+        # JavaScript / TypeScript / Web / Node / Bun / Deno
         "nodejs.org",
         "react.dev",
         "nextjs.org",
@@ -58,12 +72,52 @@ AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
         "vitejs.dev",
         "angular.dev",
         "vuejs.org",
-        # Go / Rust
+        "nuxt.com",
+        "svelte.dev",
+        "kit.svelte.dev",
+        "astro.build",
+        "nestjs.com",
+        "docs.nestjs.com",
+        "fastify.dev",
+        "expressjs.com",
+        "hono.dev",
+        "bun.sh",
+        "deno.com",
+        "docs.deno.com",
+        # Go / Rust / Zig
         "go.dev",
         "pkg.go.dev",
+        "proxy.golang.org",
         "doc.rust-lang.org",
+        "static.rust-lang.org",
         "crates.io",
-        # Cloud / Databases / Containers / Official GitHub repos
+        "ziglang.org",
+        # .NET / C#
+        "dotnet.microsoft.com",
+        "api.nuget.org",
+        "nuget.org",
+        # Ruby
+        "ruby-lang.org",
+        "rubygems.org",
+        "rubyonrails.org",
+        "guides.rubyonrails.org",
+        # PHP
+        "php.net",
+        "repo.packagist.org",
+        "packagist.org",
+        "laravel.com",
+        "symfony.com",
+        # Elixir / Erlang
+        "elixir-lang.org",
+        "hex.pm",
+        "hexdocs.pm",
+        # Swift / Dart / Flutter
+        "swift.org",
+        "vapor.codes",
+        "dart.dev",
+        "flutter.dev",
+        "pub.dev",
+        # Cloud / Databases / Containers
         "kubernetes.io",
         "docs.docker.com",
         "postgresql.org",
@@ -73,7 +127,6 @@ AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
         "cloud.google.com",
         "docs.aws.amazon.com",
         "learn.microsoft.com",
-        "github.com",
     }
 )
 
@@ -244,10 +297,12 @@ class WebAccessTool:
         url: str,
         *,
         accept: str = "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        max_bytes: Optional[int] = None,
     ) -> Optional[Tuple[str, bytes, str]]:
         """Perform a GET request validating allowlist + permission on every redirect hop."""
         current_url = url.strip()
         headers = {"Accept": accept, "User-Agent": _USER_AGENT}
+        byte_limit = self.max_bytes if max_bytes is None else max(1024, int(max_bytes))
 
         owns_client = self._http_client is None
         client = (
@@ -274,7 +329,7 @@ class WebAccessTool:
                 if resp.status_code != 200:
                     return None
 
-                raw_bytes = resp.content[: self.max_bytes]
+                raw_bytes = resp.content[:byte_limit]
                 content_type = resp.headers.get("content-type", "text/html")
                 return current_url, raw_bytes, content_type
             return None
@@ -282,16 +337,36 @@ class WebAccessTool:
             if owns_client:
                 client.close()
 
-    def fetch_json(self, url: str) -> Optional[Dict[str, Any]]:
-        """Fetch JSON strictly from an authoritative, user-approved HTTPS URL."""
-        fetched = self._safe_get(url, accept="application/json")
+    def fetch_text(
+        self,
+        url: str,
+        *,
+        accept: str = "application/xml,text/xml,text/plain;q=0.9,*/*;q=0.8",
+    ) -> Optional[str]:
+        """Fetch raw UTF-8 text/XML strictly from an authoritative, approved HTTPS URL."""
+        fetched = self._safe_get(url, accept=accept, max_bytes=max(self.max_bytes, 2 * 1024 * 1024))
+        if fetched is None:
+            return None
+        _, raw_bytes, _ = fetched
+        return raw_bytes.decode("utf-8", errors="replace")
+
+    def fetch_json_any(self, url: str) -> Any:
+        """Fetch parsed JSON (dict or list) strictly from an authoritative, approved HTTPS URL."""
+        # Official package registries (PyPI, Packagist, Node dist index) can exceed 512 KB
+        fetched = self._safe_get(
+            url, accept="application/json", max_bytes=max(self.max_bytes, 4 * 1024 * 1024)
+        )
         if fetched is None:
             return None
         _, raw_bytes, _ = fetched
         try:
-            parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            return json.loads(raw_bytes.decode("utf-8", errors="replace"))
         except ValueError:
             return None
+
+    def fetch_json(self, url: str) -> Optional[Dict[str, Any]]:
+        """Fetch JSON object strictly from an authoritative, user-approved HTTPS URL."""
+        parsed = self.fetch_json_any(url)
         return parsed if isinstance(parsed, dict) else None
 
     def fetch_markdown(self, url: str, *, max_chars: int = 4000) -> Optional[WebPageResult]:

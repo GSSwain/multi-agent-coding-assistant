@@ -22,10 +22,14 @@ class PlannerAgent(BaseAgent):
             "Do NOT write any code implementation or scripts. Only write the steps and "
             "identify which files need to be created or modified.\n\n"
             "LANGUAGE & FRAMEWORK FIDELITY:\n"
-            "- Identify the target programming language, framework, and build tools requested by the user "
-            "(e.g., Java with Maven/pom.xml or Gradle/build.gradle for Spring Boot; TypeScript/JavaScript for React/Node; Go for Go; Python for Python).\n"
-            "- Plan standard project scaffolding, build configurations (e.g. pom.xml or build.gradle for Spring Boot, package.json for Node), "
-            "entrypoint files, and directory layouts (e.g. src/main/java/... for Java) using idiomatic conventions and exact file extensions.\n"
+            "- Identify the target programming language, framework, versions, and build tools from the task and any [Technology & Build Context].\n"
+            "- Plan COMPLETE, buildable project scaffolding including build configurations, wrapper scripts, entrypoints, and tests:\n"
+            "  * Gradle: `build.gradle.kts`/`build.gradle`, `settings.gradle.kts`/`settings.gradle`, `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.properties`.\n"
+            "  * Maven: `pom.xml`, `mvnw`, `mvnw.cmd`, and `.mvn/wrapper/maven-wrapper.properties`.\n"
+            "  * Node/JS/TS: `package.json` (scripts, engines, packageManager), `tsconfig.json` (if TypeScript), and framework config.\n"
+            "  * Python: `pyproject.toml`, `.python-version`, package layout, and test files.\n"
+            "  * Go / Rust: `go.mod` + `Makefile` / `Cargo.toml` + `rust-toolchain.toml`.\n"
+            "- Strictly follow any [Version-Specific Reference Examples] supplied in the prompt.\n"
             "- NEVER default to Python (.py) unless Python is explicitly requested or the task is completely language-agnostic."
         )
 

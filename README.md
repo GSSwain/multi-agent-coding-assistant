@@ -26,8 +26,9 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Complex / Very Complex tasks:** Anthropic Claude (default `claude-opus-4-8` or custom model) via Messages API. When Claude is offline/unconfigured or in Gemini-configured mode (`--model gemini`), routes to Google Gemini 4 Neon (`gemini-4-neon`), then local Gemma.
 - **8-Agent autonomous orchestration:** specialized agents collaborate through a staged pipeline coordinated by the Orchestrator, with direct point-to-point A2A research consultation.
   - **Task Classifier Agent:** evaluates task complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`).
-  - **Clarifier Agent:** dynamically analyzes greenfield framework requests (Spring Boot, Next.js, React, FastAPI, etc.) and elicits architectural choices (build tool, runtime version, language).
-  - **Researcher Agent:** inspects the workspace's existing tech stack/versions and researches official, authoritative documentation and registries (with per-website user approval persisted to `~/.maca/permissions.json`). Any agent (`SpecAgent`, `CoderAgent`, `ReviewerAgent`, etc.) can consult `ResearcherAgent` directly point-to-point — mandatory on local LLMs and optional on cloud LLMs (`MACA_RESEARCHER_MODE=auto|always|off`) — with full A2A traceability and post-generation fruitfulness/impact scoring (`fruitful`, `impact_score`, `applied_recommendations`, `caller_output_artifacts`, `outcome_summary`) recorded in `.maca/<task>/research_trace.json`.
+  - **Clarifier Agent:** dynamically analyzes greenfield framework requests (Spring Boot, Next.js, React, FastAPI, etc.), consults global researched knowledge (`~/.maca/knowledge/`, lazily refreshed every 24h via `ResearcherAgent`), elicits architectural choices with latest stable/LTS defaults (no hardcoded versions), and enforces complete build-system scaffolding including wrappers (`gradlew`/`gradlew.bat`, `mvnw`/`mvnw.cmd`, `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`).
+  - **Researcher Agent:** inspects the workspace's existing tech stack/versions and researches official, authoritative documentation and registries (with per-website user approval persisted to `~/.maca/permissions.json`), persisting structured version/release-date/example knowledge globally under `~/.maca/knowledge/` with a configurable 24-hour TTL (`MACA_KNOWLEDGE_TTL_HOURS`). Any agent (`ClarifierAgent`, `PlannerAgent`, `SpecAgent`, `CoderAgent`, `ReviewerAgent`, etc.) can consult `ResearcherAgent` directly point-to-point — mandatory on local LLMs and optional on cloud LLMs (`MACA_RESEARCHER_MODE=auto|always|off`) — with full A2A traceability and post-generation fruitfulness/impact scoring (`fruitful`, `impact_score`, `applied_recommendations`, `caller_output_artifacts`, `outcome_summary`) recorded in `.maca/<task>/research_trace.json`.
+  - **Model-Cutoff Awareness & Universal Tech Context:** propagates structured language, framework, version, and build-wrapper selections in `TaskContext` (`tech_context`, `model_coverage`, `version_examples`) to every agent across Stages 1–3, checks whether the active model was trained on the target version(s), and automatically injects concise official version-specific examples for planning, spec generation, coding, tests, verification, and review whenever a target version post-dates (or cannot be verified for) the active model's training cutoff.
   - **Planner Agent:** inspects the codebase using a compact AST/symbol structural repository map and creates a structured implementation plan.
   - **Spec Agent:** drafts formal technical specifications for complex tasks and manages human approval checkpoints.
   - **Coder Agent:** implements modular, typed code (`SimpleCoder` / `SpecCoder`) strictly adhering to language and framework standards.
@@ -166,6 +167,12 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
   export MACA_CONTEXT_OUTPUT_RESERVE_RATIO="0.30"
   # Toggle pre-flight token budgeting on/off (default: true)
   export MACA_CONTEXT_BUDGET_ENABLED="true"
+
+  # Global researched knowledge cache (~/.maca/knowledge) & model cutoff override
+  export MACA_KNOWLEDGE_DIR="$HOME/.maca/knowledge"
+  export MACA_KNOWLEDGE_TTL_HOURS="24"
+  # Optional override (YYYY-MM-DD or YYYY-MM) when testing or using custom models
+  export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"
   ```
 
 * **Quick Env Setup (Windows PowerShell)**:

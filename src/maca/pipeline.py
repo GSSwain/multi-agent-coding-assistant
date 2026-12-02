@@ -147,6 +147,12 @@ class WorkflowPipeline:
         )
         if task_record.get("bootstrap_config"):
             task_context.bootstrap_config = dict(task_record["bootstrap_config"])
+        if task_record.get("tech_context"):
+            task_context.tech_context = dict(task_record["tech_context"])
+        if task_record.get("model_coverage"):
+            task_context.model_coverage = dict(task_record["model_coverage"])
+        if task_record.get("version_examples"):
+            task_context.version_examples = dict(task_record["version_examples"])
 
         complexity = task_record.get("complexity")
         if not complexity:
@@ -224,7 +230,12 @@ class WorkflowPipeline:
                     )
                     if bootstrap_config:
                         self._update_store(
-                            task_id, stage="clarified", bootstrap_config=bootstrap_config
+                            task_id,
+                            stage="clarified",
+                            bootstrap_config=bootstrap_config,
+                            tech_context=task_context.tech_context,
+                            model_coverage=task_context.model_coverage,
+                            version_examples=task_context.version_examples,
                         )
 
                 plan, repo_files = self.planning_stage.plan_task(

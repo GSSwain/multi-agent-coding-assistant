@@ -16,6 +16,7 @@ from maca.jsonrpc.protocol import (
     JsonRpcError,
 )
 from maca.models.factory import get_model_client
+from maca.stages.common import format_tech_context_block
 
 
 class JsonRpcDispatcher:
@@ -96,6 +97,19 @@ class JsonRpcDispatcher:
                 if "MACA_RESEARCHER_WEB_ENABLED" in env_overrides:
                     raw_web = str(env_overrides["MACA_RESEARCHER_WEB_ENABLED"]).strip().lower()
                     config.RESEARCHER_WEB_ENABLED = raw_web not in {"false", "0", "no", "off"}
+                if "MACA_KNOWLEDGE_DIR" in env_overrides:
+                    config.KNOWLEDGE_DIR = str(env_overrides["MACA_KNOWLEDGE_DIR"] or "").strip()
+                if "MACA_KNOWLEDGE_TTL_HOURS" in env_overrides:
+                    try:
+                        parsed_ttl = float(str(env_overrides["MACA_KNOWLEDGE_TTL_HOURS"]))
+                        if parsed_ttl >= 0:
+                            config.KNOWLEDGE_TTL_HOURS = parsed_ttl
+                    except ValueError:
+                        pass
+                if "MACA_MODEL_KNOWLEDGE_CUTOFF" in env_overrides:
+                    config.MODEL_KNOWLEDGE_CUTOFF = str(
+                        env_overrides["MACA_MODEL_KNOWLEDGE_CUTOFF"] or ""
+                    ).strip()
 
         handler = self._handlers.get(method)
         if not handler:
@@ -201,10 +215,34 @@ class JsonRpcDispatcher:
             "update": {"bootstrap_config": res},
         }
 
+    @staticmethod
+    def _ensure_role_context(task_desc: str, context: Dict[str, Any], role: str) -> str:
+        """Append formatted tech-stack, build-wrapper, and post-cutoff examples if not already present."""
+        if not isinstance(context, dict):
+            return task_desc
+        if (
+            "[Technology & Build Context]:" in task_desc
+            or "[Version-Specific Reference Examples" in task_desc
+        ):
+            return task_desc
+        block = format_tech_context_block(context, role=role)
+        if not block:
+            return task_desc
+        if "[Framework Bootstrap Configuration]:" in task_desc and block.startswith(
+            "[Framework Bootstrap Configuration]:"
+        ):
+            # Avoid duplicating the bootstrap block if already embedded
+            parts = block.split("\n\n", 1)
+            if len(parts) == 2 and parts[1].strip():
+                return f"{task_desc}\n\n{parts[1].strip()}"
+            return task_desc
+        return f"{task_desc}\n\n{block}"
+
     def _handle_planner(self, params: Dict[str, Any]) -> Dict[str, Any]:
         context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
             params
         )
+        task_desc = self._ensure_role_context(task_desc, context, role="plan")
 
         agent = PlannerAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
         repo_files = (
@@ -231,6 +269,7 @@ class JsonRpcDispatcher:
         context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
             params
         )
+        task_desc = self._ensure_role_context(task_desc, context, role="spec")
         plan = params.get("plan") or context.get("plan", "")
 
         agent = SpecAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
@@ -251,6 +290,7 @@ class JsonRpcDispatcher:
         context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
             params
         )
+        task_desc = self._ensure_role_context(task_desc, context, role="code")
         coder_type = params.get("coder_type", "SIMPLE")
         plan = params.get("plan") or context.get("plan", "")
         spec = params.get("spec") or context.get("spec", "")
@@ -314,6 +354,7 @@ class JsonRpcDispatcher:
         context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
             params
         )
+        task_desc = self._ensure_role_context(task_desc, context, role="verify")
         spec = params.get("spec") or context.get("spec") or context.get("plan", "")
 
         agent = CodeCompletionVerifierAgent(
@@ -342,6 +383,7 @@ class JsonRpcDispatcher:
         context, client, repo_path, task_name, task_desc, allowed_dir = self._extract_agent_context(
             params
         )
+        task_desc = self._ensure_role_context(task_desc, context, role="review")
         plan_or_spec = params.get("plan_or_spec") or context.get("spec") or context.get("plan", "")
 
         agent = ReviewerAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
