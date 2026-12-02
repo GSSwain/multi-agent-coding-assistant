@@ -77,8 +77,9 @@ Resolves architectural defaults for greenfield frameworks, builds a compact repo
 flowchart TD
     Start1(["From Stage 0"]) --> ResumePlan{"Resuming with\nsaved plan.md?"}
     ResumePlan -->|"YES"| ReusePlan["Load .maca/<task>/plan.md\ninto TaskContext"]
-    ResumePlan -->|"NO"| Clarify["ClarifierAgent\n(Fallback: FrameworkBootstrapClarifier)"]
-    Clarify -->|"bootstrap_config + clarifier.todo"| RepoMap["RepoSummarizer.build_repo_map()\n(AST/regex symbol map)"]
+    ResumePlan -->|"NO"| GlobalKnow["Lookup ~/.maca/knowledge/\n(24h TTL lazy refresh via ResearcherAgent)"]
+    GlobalKnow --> Clarify["ClarifierAgent\n(Fallback: FrameworkBootstrapClarifier)"]
+    Clarify -->|"bootstrap_config + tech_context\n+ build wrappers (gradlew/mvnw)\n+ model cutoff check & examples"| RepoMap["RepoSummarizer.build_repo_map()\n(AST/regex symbol map)"]
     RepoMap --> Planner["PlannerAgent\n(via JsonRpcService)"]
     Planner --> PlanArt[(".maca/<task>/plan.md\n& planner.todo")]
     PlanArt --> ComplexityGate{"Task Complexity?"}
@@ -188,8 +189,11 @@ flowchart TD
 | **IntentClassifier** | `maca.intent` | Identifies `CONTINUE` vs `NEW_TASK` prompt intent prior to complexity classification. |
 | **TaskStore** | `maca.task_store` | Maintains a timestamped list of tasks per working directory in `.maca/tasks.json` and resolves recent continuation candidates. |
 | **TaskClassifierAgent** | `maca.agents.task_classifier` | Classifies task complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`). |
-| **ClarifierAgent** | `maca.agents.clarifier` | Analyzes tasks via LLM to detect framework bootstrapping, extracts pre-specified parameters, and dynamically formulates architectural clarification questions. |
-| **FrameworkBootstrapClarifier** | `maca.clarifier` | Deterministic rules and fallback heuristics for framework clarification when offline. |
+| **ClarifierAgent** | `maca.agents.clarifier` | Consults global `~/.maca/knowledge/` first (lazily refreshing via `ResearcherAgent`), detects greenfield bootstrapping, extracts pre-specified parameters, and dynamically formulates architectural & build-system questions without hardcoded versions. |
+| **FrameworkBootstrapClarifier** | `maca.clarifier` | Deterministic fallback rules for framework clarification fed dynamically from researched knowledge (with non-hardcoded `"latest"` / `"latest LTS"` offline fallback and build-wrapper metadata). |
+| **ResearcherAgent** | `maca.agents.researcher` | Point-to-point authoritative web researcher (`WebAccessTool` + official registries/docs) that populates/refreshes `~/.maca/knowledge/` on a 24h TTL and synthesizes concise version-specific examples when a target tech version post-dates the active model's training cutoff. |
+| **KnowledgeStore** | `maca.knowledge_store` | Cross-platform atomic JSON store at `~/.maca/knowledge/` (`MACA_KNOWLEDGE_DIR`, 24h TTL via `MACA_KNOWLEDGE_TTL_HOURS`) persisting researched versions, release dates, official sources, build requirements, and examples. |
+| **ModelKnowledge** | `maca.model_knowledge` | Resolves model training knowledge cutoffs (`get_knowledge_cutoff()`, `MACA_MODEL_KNOWLEDGE_CUTOFF`), evaluates pre- vs. post-cutoff coverage (`evaluate_model_tech_coverage`), and supplies build-system/wrapper completeness rules (`gradlew`, `mvnw`, `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`). |
 | **PlannerAgent** | `maca.agents.planner` | Analyzes user request, repo file list, and compact AST/symbol repository map to generate an implementation plan. |
 | **RepoSummarizer** | `maca.repo_summarizer` | Builds compact AST/regex structural repository maps for planning and classifies/summarizes read-only reference files. |
 | **SpecAgent** | `maca.agents.spec` | Converts implementation plan into a formal technical specification for complex tasks. |
@@ -223,15 +227,26 @@ The multi-agent workflow is structured into cohesive stages coordinated by `Work
    - Runs reviewer correction loop (up to 10 iterations) until approved, passing delta-only file context via `maca.delta_context.build_delta_file_context` and updating staged files when nudging the coder to fix identified issues.
    - Upon final approval, `promote_staging_files` in `WorkflowPipeline` safely applies the staged files to the real repository.
 
-## Framework Bootstrap Clarification & Language Fidelity
-To prevent agents from defaulting to generic single-file scripts when complex application scaffolding is requested:
-- **Dynamic Stack Clarification**: `ClarifierAgent` analyzes greenfield tasks and generates multiple-choice questions (e.g. build system, Java/runtime version, language variant) with recommended modern LTS defaults.
-- **Framework Separation**:
-  - **Spring Boot**: Generates standalone runnable `.jar` configurations with embedded Tomcat, `spring-boot-starter-web`, and `@SpringBootApplication` using Maven (`pom.xml`) or Gradle (`build.gradle.kts`).
-  - **Spring Framework (Classic)**: Generates traditional Spring context configurations (`AppConfig.java` with `@Configuration`, `spring-context`) and deployment packaging (WAR/JAR) without Boot starters.
-  - **Plain Java**: Simple algorithms or CLI tools generate standard `Main.java` without pulling in Spring or web dependencies.
-  - **Modern Web**: Accurately distinguishes **Next.js** (App Router vs Pages Router, TypeScript/JavaScript) from **React SPA** (Vite [recommended] vs legacy CRA).
-- **Injected Context**: The resolved parameters are passed via `task_context.bootstrap_config` and appended as `[Framework Bootstrap Configuration]` to the task description for the Planner, Spec, and Coder agents.
+## Framework Bootstrap Clarification, Global Knowledge Cache & Build Completeness
+To prevent agents from relying on stale hardcoded defaults or generating incomplete single-file scaffolding when bootstrapping new projects:
+- **Global Knowledge Store (`~/.maca/knowledge/`) with 24h Lazy Refresh**:
+  - `src/maca/knowledge_store.py` persists per-technology records atomically under `~/.maca/knowledge/<tech>.json` (overridable via `MACA_KNOWLEDGE_DIR`, TTL via `MACA_KNOWLEDGE_TTL_HOURS=24`), capturing `latest_version`, `lts_version`, `release_date`, `recommended_defaults`, `build_requirements`, `official_sources`, `examples`, and `refreshed_at`.
+  - As the **first step** during greenfield project bootstrapping, `ClarifierAgent` consults `~/.maca/knowledge/` via `ResearcherAgent.research_for_bootstrap(...)`. Fresh entries (`< 24h`) are reused immediately; missing or stale (`>= 24h`) entries are lazily refreshed from official registries/release APIs across **any** language or framework (`endoflife.date`, `repo1.maven.org`, `api.adoptium.net`, `services.gradle.org`, `pypi.org`, `registry.npmjs.org`, `nodejs.org`, `go.dev`, `proxy.golang.org`, `crates.io`, `rubygems.org`, `repo.packagist.org`, `api.nuget.org`, `hex.pm`, `pub.dev`, `api.github.com`) — plus dynamic LLM-guided registry discovery for unlisted stacks — with graceful stale-cache/offline fallback.
+- **Zero Hardcoded Versions & Custom User Version Compatibility Check**:
+  - Interactive clarifying prompts allow users to accept researched latest/LTS defaults OR type any **custom version** directly (`choices=None` on version prompts in `ClarifierAgent` and `FrameworkBootstrapClarifier`).
+  - Selected/custom versions and all prior choices are fed back to `ResearcherAgent.validate_bootstrap_compatibility(...)` in `PlanningStage.clarify_task`:
+    - Resolves the exact release date for the user's chosen version(s) and checks whether the active model was trained on them (`evaluate_model_tech_coverage`).
+    - **Model-trained:** verifies cross-component compatibility and compatible build-tool/wrapper versions directly with the active model.
+    - **Post-cutoff / uncertain:** searches official authoritative sources (`WebAccessTool` + `~/.maca/knowledge/`) with all prior choices in context to verify compatibility, determine compatible build-tool versions, surface warnings/adjustments interactively, and inject version-tailored examples into every stage (recorded under `stage="compatibility_check"` in `.maca/<task>/research_trace.json`).
+- **Complete Build-System & Wrapper Scaffolding (`src/maca/model_knowledge.py`)**:
+  - **Gradle**: requires `build.gradle.kts`/`build.gradle`, `settings.gradle.kts`/`settings.gradle`, `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.properties`.
+  - **Maven**: requires `pom.xml`, `mvnw`, `mvnw.cmd`, and `.mvn/wrapper/maven-wrapper.properties`.
+  - **Node / TypeScript / Next.js / React / Vue / Angular / Svelte**: requires `package.json` (`scripts`, `engines`, `packageManager`), `tsconfig.json` (when TypeScript), and framework config (`next.config.*` / `vite.config.*`).
+  - **Python / Go / Rust / .NET / Ruby / PHP / Elixir / Dart-Flutter / Swift**: requires PEP 621 `pyproject.toml` + `.python-version`, `go.mod` + `Makefile`, `Cargo.toml` + `rust-toolchain.toml`, `global.json` + `*.sln`/`*.csproj`, `Gemfile` + `.ruby-version`, `composer.json` + `phpunit.xml`, `mix.exs` + `.tool-versions`, `pubspec.yaml`, or `Package.swift`.
+- **Model Training-Cutoff Check & Role-Specific Example Injection**:
+  - `LocalGemmaClient`, `GeminiClient`, and `ClaudeClient` expose `get_knowledge_cutoff()` (backed by `MACA_MODEL_KNOWLEDGE_CUTOFF`, Ollama `/api/show` metadata, or model-family metadata).
+  - `PlanningStage.clarify_task` evaluates `evaluate_model_tech_coverage(...)` against the target versions' release dates. Whenever a target technology post-dates (or cannot be verified for) the active model's training cutoff, `ResearcherAgent.get_version_examples(...)` retrieves or refreshes concise official examples and injects role-appropriate blocks (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) into every stage within `TokenBudgeter` limits, tracing the check in `.maca/<task>/research_trace.json`.
+- **Universal Context Propagation**: Resolved selections (`bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`) are persisted in `TaskContext` (and preserved across `maca continue` / `resume_task()`) and formatted via `format_tech_context_block` (`src/maca/stages/common.py`) for **every agent** (`PlannerAgent`, `SpecAgent`, `SimpleCoderAgent`, `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `ReviewerAgent`, and JSON-RPC workers).
 
 ## The A2A Call Helper & JSON-RPC 2.0 Integration
 - Implemented in **`src/maca/a2a_call_helper.py`** and **`src/maca/jsonrpc/`**.
@@ -277,7 +292,10 @@ To provide context engineering and explicit repository boundaries across agent i
   - `repo_path`: Absolute path of the target workspace repository (permitted for modifications).
   - `allowed_directory`: Root directory boundary permitted for reading context files (defaults to `"."`).
   - `plan` & `spec`: Structured implementation plan and formal specification documents.
-  - `bootstrap_config`: Resolved architectural choices (framework, build tool, runtime version, language).
+  - `bootstrap_config`: Resolved architectural choices (framework, build tool, build wrapper, runtime version, language).
+  - `tech_context`: Structured, universal technology & build-system context (language, framework, versions, required build/wrapper files, build commands, official sources, and knowledge cache hits/refreshes) passed to every agent across Stages 1–3.
+  - `model_coverage`: Model training-cutoff evaluation (`model_id`, `model_knowledge_cutoff`, `needs_examples`, `post_cutoff_technologies`, `uncertain_technologies`, `covered_technologies`, `examples_injected`).
+  - `version_examples`: Role-targeted concise official examples (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) injected whenever `model_coverage.needs_examples` is True.
   - `history_summary`: Rolling bullet summary of compacted older conversation turns populated automatically when conversation history exceeds the recent-turn window (`MACA_HISTORY_RECENT_TURNS`, default `3`).
   - `todo_status`: Aggregated checklist status across all agents from `.maca/<task>/<agent>.todo`.
   - `agent_updates`: Status dictionary tracking completion (`completed: bool`) and details from each agent.

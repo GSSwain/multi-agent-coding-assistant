@@ -4,6 +4,18 @@ from unittest.mock import MagicMock
 from maca.agents.clarifier import ClarifierAgent
 from maca.clarifier import FrameworkBootstrapClarifier
 
+_SAMPLE_SPRING_RESEARCH = {
+    "versions": {
+        "spring-boot": {"version": "3.5.0", "release_date": "2025-05-22"},
+        "java": {"version": "25", "lts_version": "25", "release_date": "2025-09-16"},
+        "gradle": {"version": "8.14", "release_date": "2025-04-25"},
+        "maven": {"version": "3.9.9", "release_date": "2024-08-18"},
+    },
+    "recommended_defaults": {
+        "java": {"supported_versions": ["25", "21", "17"]},
+    },
+}
+
 
 class TestFrameworkBootstrapClarifier(unittest.TestCase):
     def test_detect_framework(self):
@@ -49,65 +61,83 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         )
         self.assertIsNone(result)
 
-    def test_clarify_spring_boot_non_interactive_defaults(self):
-        result = FrameworkBootstrapClarifier.clarify(
+    def test_clarify_spring_boot_non_interactive_uses_dynamic_non_hardcoded_defaults(self):
+        # Without researched knowledge: uses dynamic non-hardcoded placeholders + wrapper info
+        offline_result = FrameworkBootstrapClarifier.clarify(
             "Creating a hello world spring boot app", interactive=False
         )
-        self.assertIsNotNone(result)
-        assert result is not None
-        self.assertEqual(result["framework"], "Spring Boot")
-        self.assertEqual(result["build_tool"], "Maven")
-        self.assertEqual(result["java_version"], "21")
-        self.assertEqual(result["spring_boot_version"], "3.3.x")
-        self.assertEqual(result["language"], "Java")
+        self.assertIsNotNone(offline_result)
+        assert offline_result is not None
+        self.assertEqual(offline_result["framework"], "Spring Boot")
+        self.assertEqual(offline_result["build_tool"], "Maven")
+        self.assertEqual(offline_result["java_version"], "latest LTS")
+        self.assertEqual(offline_result["spring_boot_version"], "latest")
+        self.assertEqual(offline_result["language"], "Java")
+        self.assertEqual(offline_result["build_wrapper"], "mvnw / mvnw.cmd")
+
+        # With researched knowledge: adopts researched latest/LTS versions dynamically
+        researched_result = FrameworkBootstrapClarifier.clarify(
+            "Creating a hello world spring boot app",
+            interactive=False,
+            researched_knowledge=_SAMPLE_SPRING_RESEARCH,
+        )
+        self.assertIsNotNone(researched_result)
+        assert researched_result is not None
+        self.assertEqual(researched_result["java_version"], "25")
+        self.assertEqual(researched_result["spring_boot_version"], "3.5.0")
+        self.assertEqual(researched_result["maven_version"], "3.9.9")
 
     def test_clarify_spring_boot_respects_explicit_prompt_parameters(self):
         result = FrameworkBootstrapClarifier.clarify(
             "Create a Spring Boot app with Gradle and Java 17 using Kotlin",
             interactive=False,
+            researched_knowledge=_SAMPLE_SPRING_RESEARCH,
         )
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(result["build_tool"], "Gradle (Kotlin DSL)")
+        self.assertEqual(result["build_wrapper"], "gradlew / gradlew.bat")
+        self.assertEqual(result["gradle_version"], "8.14")
         self.assertEqual(result["java_version"], "17")
         self.assertEqual(result["language"], "Kotlin")
-        self.assertEqual(result["spring_boot_version"], "3.3.x")
+        self.assertEqual(result["spring_boot_version"], "3.5.0")
 
     def test_clarify_spring_boot_interactive_user_choices(self):
-        # User chooses: Gradle (2), Java 17 (2), Spring Boot 3.2.x (2), Kotlin (2)
-        mock_prompt = MagicMock(side_effect=["2", "2", "2", "2"])
+        # User chooses: Gradle (2), Java 21 (2nd supported version), explicit Spring Boot 3.4.2, Kotlin (2)
+        mock_prompt = MagicMock(side_effect=["2", "2", "3.4.2", "2"])
 
         result = FrameworkBootstrapClarifier.clarify(
             "Creating a hello world spring boot app",
             prompt_ask_fn=mock_prompt,
             interactive=True,
+            researched_knowledge=_SAMPLE_SPRING_RESEARCH,
         )
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(result["build_tool"], "Gradle (Kotlin DSL)")
-        self.assertEqual(result["java_version"], "17")
-        self.assertEqual(result["spring_boot_version"], "3.2.x")
+        self.assertEqual(result["build_wrapper"], "gradlew / gradlew.bat")
+        self.assertEqual(result["java_version"], "21")
+        self.assertEqual(result["spring_boot_version"], "3.4.2")
         self.assertEqual(result["language"], "Kotlin")
         self.assertEqual(mock_prompt.call_count, 4)
 
-    def test_clarify_spring_boot_interactive_enter_accepts_defaults(self):
-        # User presses Enter on all prompts (returns empty string or None)
+    def test_clarify_spring_boot_interactive_enter_accepts_researched_defaults(self):
         mock_prompt = MagicMock(side_effect=["", "", "", ""])
 
         result = FrameworkBootstrapClarifier.clarify(
             "Creating a hello world spring boot app",
             prompt_ask_fn=mock_prompt,
             interactive=True,
+            researched_knowledge=_SAMPLE_SPRING_RESEARCH,
         )
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(result["build_tool"], "Maven")
-        self.assertEqual(result["java_version"], "21")
-        self.assertEqual(result["spring_boot_version"], "3.3.x")
+        self.assertEqual(result["java_version"], "25")
+        self.assertEqual(result["spring_boot_version"], "3.5.0")
         self.assertEqual(result["language"], "Java")
 
     def test_clarify_nextjs_interactive(self):
-        # User chooses TypeScript (default) and Pages Router (2)
         mock_prompt = MagicMock(side_effect=["", "2"])
 
         result = FrameworkBootstrapClarifier.clarify(
@@ -122,7 +152,6 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertEqual(result["router"], "Pages Router")
 
     def test_clarify_react_defaults_and_interactive(self):
-        # Non-interactive defaults to Vite & TypeScript
         res_default = FrameworkBootstrapClarifier.clarify(
             "Build a React app",
             interactive=False,
@@ -133,7 +162,6 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertEqual(res_default["bundler"], "Vite")
         self.assertEqual(res_default["language"], "TypeScript")
 
-        # Explicit create-react-app in prompt
         res_cra = FrameworkBootstrapClarifier.clarify(
             "Bootstrap a create-react-app project with javascript",
             interactive=False,
@@ -144,7 +172,6 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertEqual(res_cra["language"], "JavaScript")
 
     def test_clarify_spring_framework_classic(self):
-        # Non-interactive defaults to WAR, Java Config, Maven
         res = FrameworkBootstrapClarifier.clarify(
             "Configure a Spring MVC web application",
             interactive=False,
@@ -155,8 +182,8 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertEqual(res["packaging"], "WAR (Servlet Container deployment)")
         self.assertEqual(res["configuration"], "Java Config (@Configuration)")
         self.assertEqual(res["build_tool"], "Maven")
+        self.assertEqual(res["build_wrapper"], "mvnw / mvnw.cmd")
 
-        # Explicit XML configuration and Gradle
         res_xml = FrameworkBootstrapClarifier.clarify(
             "Configure a Spring Framework project with XML and Gradle",
             interactive=False,
@@ -165,6 +192,7 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         assert res_xml is not None
         self.assertEqual(res_xml["configuration"], "XML (applicationContext.xml)")
         self.assertEqual(res_xml["build_tool"], "Gradle")
+        self.assertEqual(res_xml["build_wrapper"], "gradlew / gradlew.bat")
 
 
 class TestClarifierAgent(unittest.TestCase):
@@ -174,7 +202,9 @@ class TestClarifierAgent(unittest.TestCase):
             '{"is_bootstrap": false, "framework": null, "questions": []}'
         )
         agent = ClarifierAgent(mock_client)
-        result = agent.clarify("Fix a typo in documentation", interactive=False)
+        result = agent.clarify(
+            "Fix a typo in documentation", interactive=False, researched_knowledge={}
+        )
         self.assertIsNone(result)
 
     def test_clarifier_agent_dynamic_framework(self):
@@ -182,7 +212,7 @@ class TestClarifierAgent(unittest.TestCase):
         mock_client.generate.return_value = """{
             "is_bootstrap": true,
             "framework": "FastAPI",
-            "resolved_params": {"python_version": "3.12"},
+            "resolved_params": {"python_version": "3.13"},
             "questions": [
                 {
                     "key": "package_manager",
@@ -193,25 +223,32 @@ class TestClarifierAgent(unittest.TestCase):
             ]
         }"""
         agent = ClarifierAgent(mock_client)
-        result = agent.clarify("Build a high performance FastAPI microservice", interactive=False)
+        result = agent.clarify(
+            "Build a high performance FastAPI microservice",
+            interactive=False,
+            researched_knowledge={},
+        )
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(result["framework"], "FastAPI")
-        self.assertEqual(result["python_version"], "3.12")
+        self.assertEqual(result["python_version"], "3.13")
         self.assertEqual(result["package_manager"], "uv")
 
-    def test_clarifier_agent_fallback_on_invalid_json(self):
+    def test_clarifier_agent_fallback_on_invalid_json_uses_researched_knowledge(self):
         mock_client = MagicMock()
-        # Invalid / unparseable output
         mock_client.generate.return_value = "Sorry, I am just a language model and not JSON."
         agent = ClarifierAgent(mock_client)
-        # Should fall back to FrameworkBootstrapClarifier for spring boot
-        result = agent.clarify("Creating a hello world spring boot app", interactive=False)
+        result = agent.clarify(
+            "Creating a hello world spring boot app",
+            interactive=False,
+            researched_knowledge=_SAMPLE_SPRING_RESEARCH,
+        )
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(result["framework"], "Spring Boot")
         self.assertEqual(result["build_tool"], "Maven")
-        self.assertEqual(result["java_version"], "21")
+        self.assertEqual(result["java_version"], "25")
+        self.assertEqual(result["spring_boot_version"], "3.5.0")
 
     def test_clarifier_agent_interactive_user_choice(self):
         mock_client = MagicMock()
@@ -231,7 +268,10 @@ class TestClarifierAgent(unittest.TestCase):
         agent = ClarifierAgent(mock_client)
         prompt_mock = MagicMock(return_value="2")
         result = agent.clarify(
-            "Create a new Django site", prompt_ask_fn=prompt_mock, interactive=True
+            "Create a new Django site",
+            prompt_ask_fn=prompt_mock,
+            interactive=True,
+            researched_knowledge={},
         )
         self.assertIsNotNone(result)
         assert result is not None

@@ -184,9 +184,19 @@ class CodingStage:
             console.print(
                 f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
             )
+            verify_task = (
+                format_bootstrap_task_description(
+                    task_context.task,
+                    task_context.bootstrap_config,
+                    task_context=task_context,
+                    role="verify",
+                )
+                if (task_context.tech_context or task_context.version_examples)
+                else task_description
+            )
             is_done, feedback = self.orch._is_coder_done(
                 client,
-                task_description,
+                verify_task,
                 spec,
                 generated_files,
                 task_name=task_context.task_name,
@@ -264,7 +274,10 @@ class CodingStage:
         task_context: TaskContext,
     ) -> Tuple[Dict[str, str], Dict[str, Any]]:
         effective_task = format_bootstrap_task_description(
-            task_description, task_context.bootstrap_config
+            task_description,
+            task_context.bootstrap_config,
+            task_context=task_context,
+            role="code",
         )
 
         coder_type = "SIMPLE" if complexity == "SIMPLE" else "SPEC"

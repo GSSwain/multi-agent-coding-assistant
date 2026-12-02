@@ -233,6 +233,15 @@ RESEARCHER_HTTP_TIMEOUT_SECONDS: float = _parse_float_env(
 if RESEARCHER_HTTP_TIMEOUT_SECONDS <= 0:
     RESEARCHER_HTTP_TIMEOUT_SECONDS = 5.0
 
+# Global researched knowledge cache (~/.maca/knowledge) and 24-hour refresh TTL
+KNOWLEDGE_DIR: str = os.environ.get("MACA_KNOWLEDGE_DIR", "").strip()
+KNOWLEDGE_TTL_HOURS: float = _parse_float_env(os.environ.get("MACA_KNOWLEDGE_TTL_HOURS"), 24.0)
+if KNOWLEDGE_TTL_HOURS < 0:
+    KNOWLEDGE_TTL_HOURS = 24.0
+
+# Optional explicit model training knowledge cutoff override (YYYY-MM-DD or YYYY-MM)
+MODEL_KNOWLEDGE_CUTOFF: str = os.environ.get("MACA_MODEL_KNOWLEDGE_CUTOFF", "").strip()
+
 
 def validate_config(complexity, selected_agent=None):
     """Validate that the selected agent has the required configuration.

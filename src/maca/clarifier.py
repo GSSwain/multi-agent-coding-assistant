@@ -1,13 +1,81 @@
-"""Framework bootstrap clarification and requirements elicitation."""
+"""Framework bootstrap clarification and requirements elicitation.
 
-import json
-from typing import Any, Callable, Dict, List, Optional
+Derives recommended versions and defaults dynamically from researched global
+knowledge (``~/.maca/knowledge/`` refreshed lazily via ``ResearcherAgent``) or
+explicit user prompt specifications rather than hardcoding stale versions.
+"""
+
+import re
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+def _extract_version_from_prompt(task_description: str, patterns: Tuple[str, ...]) -> Optional[str]:
+    """Extract an explicitly requested version token from ``task_description``."""
+    for pat in patterns:
+        match = re.search(pat, task_description, flags=re.IGNORECASE)
+        if match:
+            val = match.group(1).strip()
+            if val:
+                return val
+    return None
+
+
+def _get_researched_version(
+    researched_knowledge: Optional[Dict[str, Any]],
+    tech_key: str,
+    *,
+    prefer_lts: bool = False,
+) -> Optional[str]:
+    """Read a researched latest or LTS version for ``tech_key`` from bootstrap research output."""
+    if not isinstance(researched_knowledge, dict):
+        return None
+    versions = researched_knowledge.get("versions")
+    if isinstance(versions, dict):
+        meta = versions.get(tech_key)
+        if isinstance(meta, dict):
+            if prefer_lts and meta.get("lts_version"):
+                return str(meta["lts_version"]).strip()
+            if meta.get("version"):
+                return str(meta["version"]).strip()
+    entries = researched_knowledge.get("entries")
+    if isinstance(entries, dict):
+        entry = entries.get(tech_key)
+        if isinstance(entry, dict):
+            if prefer_lts and entry.get("lts_version"):
+                return str(entry["lts_version"]).strip()
+            if entry.get("latest_version"):
+                return str(entry["latest_version"]).strip()
+    return None
+
+
+def _get_researched_supported_versions(
+    researched_knowledge: Optional[Dict[str, Any]],
+    tech_key: str,
+) -> List[str]:
+    """Read supported versions list (if provided by official metadata) for ``tech_key``."""
+    if not isinstance(researched_knowledge, dict):
+        return []
+    defaults = researched_knowledge.get("recommended_defaults")
+    if isinstance(defaults, dict):
+        tech_def = defaults.get(tech_key)
+        if isinstance(tech_def, dict):
+            sup = tech_def.get("supported_versions")
+            if isinstance(sup, list):
+                return [str(v).strip() for v in sup if str(v).strip()]
+    entries = researched_knowledge.get("entries")
+    if isinstance(entries, dict):
+        entry = entries.get(tech_key)
+        if isinstance(entry, dict):
+            rec = entry.get("recommended_defaults")
+            if isinstance(rec, dict) and isinstance(rec.get("supported_versions"), list):
+                return [str(v).strip() for v in rec["supported_versions"] if str(v).strip()]
+    return []
 
 
 class FrameworkBootstrapClarifier:
     """Detects greenfield framework bootstrap tasks and elicits ambiguous
-
-    architectural parameters (build tool, runtime version, language, etc.).
+    architectural parameters (build tool, runtime version, language, etc.)
+    using researched knowledge instead of hardcoded versions.
     """
 
     @staticmethod
@@ -34,6 +102,11 @@ class FrameworkBootstrapClarifier:
             return "nextjs"
         if any(kw in desc_lower for kw in ["create-react-app", "react app", "react spa"]):
             return "react"
+        if any(
+            kw in desc_lower
+            for kw in ["fastapi app", "fastapi service", "fastapi microservice", "fastapi project"]
+        ):
+            return "fastapi"
         return None
 
     @classmethod
@@ -42,6 +115,7 @@ class FrameworkBootstrapClarifier:
         task_description: str,
         prompt_ask_fn: Optional[Callable[..., str]] = None,
         interactive: bool = True,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, str]]:
         """Clarify architectural bootstrap parameters for the detected framework."""
         framework = cls.detect_framework(task_description)
@@ -49,13 +123,25 @@ class FrameworkBootstrapClarifier:
             return None
 
         if framework == "spring_boot":
-            return cls._clarify_spring_boot(task_description, prompt_ask_fn, interactive)
-        elif framework == "spring_framework":
-            return cls._clarify_spring_framework(task_description, prompt_ask_fn, interactive)
-        elif framework == "nextjs":
-            return cls._clarify_nextjs(task_description, prompt_ask_fn, interactive)
-        elif framework == "react":
-            return cls._clarify_react(task_description, prompt_ask_fn, interactive)
+            return cls._clarify_spring_boot(
+                task_description, prompt_ask_fn, interactive, researched_knowledge
+            )
+        if framework == "spring_framework":
+            return cls._clarify_spring_framework(
+                task_description, prompt_ask_fn, interactive, researched_knowledge
+            )
+        if framework == "nextjs":
+            return cls._clarify_nextjs(
+                task_description, prompt_ask_fn, interactive, researched_knowledge
+            )
+        if framework == "react":
+            return cls._clarify_react(
+                task_description, prompt_ask_fn, interactive, researched_knowledge
+            )
+        if framework == "fastapi":
+            return cls._clarify_fastapi(
+                task_description, prompt_ask_fn, interactive, researched_knowledge
+            )
         return None
 
     @classmethod
@@ -64,6 +150,7 @@ class FrameworkBootstrapClarifier:
         task_description: str,
         prompt_ask_fn: Optional[Callable[..., str]],
         interactive: bool,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         desc_lower = task_description.lower()
 
@@ -86,43 +173,79 @@ class FrameworkBootstrapClarifier:
         else:
             build_tool = "Maven"
 
-        # 2. Java version
-        if "17" in desc_lower and "java" in desc_lower:
-            java_version = "17"
-        elif "21" in desc_lower and "java" in desc_lower:
-            java_version = "21"
-        elif interactive and prompt_ask_fn:
-            try:
-                ans = prompt_ask_fn(
-                    "[bold cyan]Java Version[/bold cyan] (1: Java 21 LTS, 2: Java 17 LTS)",
-                    choices=["1", "2", "21", "17"],
-                    default="21",
-                )
-                ans_str = str(ans or "").strip().lower()
-                java_version = "17" if ans_str in ("2", "17") else "21"
-            except Exception:
-                java_version = "21"
-        else:
-            java_version = "21"
+        # 2. Java version (extracted from prompt, researched knowledge, or "latest LTS")
+        explicit_java = _extract_version_from_prompt(
+            task_description,
+            (
+                r"\bjava\s+(\d+)\b",
+                r"\bjdk\s*(\d+)\b",
+            ),
+        )
+        researched_java = _get_researched_version(researched_knowledge, "java", prefer_lts=True)
+        supported_java = _get_researched_supported_versions(researched_knowledge, "java")
+        default_java = researched_java or (supported_java[0] if supported_java else "latest LTS")
 
-        # 3. Spring Boot version
-        if "3.2" in desc_lower:
-            spring_boot_version = "3.2.x"
-        elif "3.3" in desc_lower:
-            spring_boot_version = "3.3.x"
+        if explicit_java:
+            java_version = explicit_java
         elif interactive and prompt_ask_fn:
+            java_options = list(
+                dict.fromkeys([default_java] + [v for v in supported_java if v != default_java])
+            )[:3]
+            formatted = ", ".join(f"{i + 1}: Java {opt}" for i, opt in enumerate(java_options))
             try:
                 ans = prompt_ask_fn(
-                    "[bold cyan]Spring Boot Version[/bold cyan] (1: 3.3.x, 2: 3.2.x)",
-                    choices=["1", "2", "3.3.x", "3.2.x", "3.3", "3.2"],
-                    default="3.3.x",
+                    f"[bold cyan]Java Version[/bold cyan] ({formatted} — or enter custom version)",
+                    choices=None,
+                    default=default_java,
                 )
-                ans_str = str(ans or "").strip().lower()
-                spring_boot_version = "3.2.x" if ans_str in ("2", "3.2", "3.2.x") else "3.3.x"
+                ans_str = str(ans or "").strip()
+                if ans_str.isdigit() and 1 <= int(ans_str) <= len(java_options):
+                    java_version = java_options[int(ans_str) - 1]
+                elif ans_str:
+                    cleaned_ans = re.sub(
+                        r"^(?:java|jdk)\s*", "", ans_str, flags=re.IGNORECASE
+                    ).strip()
+                    java_version = cleaned_ans or default_java
+                else:
+                    java_version = default_java
             except Exception:
-                spring_boot_version = "3.3.x"
+                java_version = default_java
         else:
-            spring_boot_version = "3.3.x"
+            java_version = default_java
+
+        # 3. Spring Boot version (extracted from prompt, researched knowledge, or "latest")
+        explicit_boot = _extract_version_from_prompt(
+            task_description,
+            (r"\bspring[\s-]*boot\s+v?(\d+\.\d+(?:\.\d+|\.x)?)\b",),
+        )
+        researched_boot = _get_researched_version(researched_knowledge, "spring-boot")
+        supported_boot = _get_researched_supported_versions(researched_knowledge, "spring-boot")
+        default_boot = researched_boot or (supported_boot[0] if supported_boot else "latest")
+
+        if explicit_boot:
+            spring_boot_version = explicit_boot
+        elif interactive and prompt_ask_fn:
+            boot_options = list(
+                dict.fromkeys([default_boot] + [v for v in supported_boot if v != default_boot])
+            )[:3]
+            formatted = ", ".join(f"{i + 1}: {opt}" for i, opt in enumerate(boot_options))
+            try:
+                ans = prompt_ask_fn(
+                    f"[bold cyan]Spring Boot Version[/bold cyan] ({formatted} — or enter custom version)",
+                    choices=None,
+                    default=default_boot,
+                )
+                ans_str = str(ans or "").strip()
+                if ans_str.isdigit() and 1 <= int(ans_str) <= len(boot_options):
+                    spring_boot_version = boot_options[int(ans_str) - 1]
+                elif ans_str:
+                    spring_boot_version = ans_str.lstrip("vV").strip() or default_boot
+                else:
+                    spring_boot_version = default_boot
+            except Exception:
+                spring_boot_version = default_boot
+        else:
+            spring_boot_version = default_boot
 
         # 4. Language
         if "kotlin" in desc_lower:
@@ -143,13 +266,21 @@ class FrameworkBootstrapClarifier:
         else:
             language = "Java"
 
-        return {
+        result: Dict[str, str] = {
             "framework": "Spring Boot",
             "build_tool": build_tool,
             "java_version": java_version,
             "spring_boot_version": spring_boot_version,
             "language": language,
+            "build_wrapper": "gradlew / gradlew.bat"
+            if "gradle" in build_tool.lower()
+            else "mvnw / mvnw.cmd",
         }
+        build_key = "gradle" if "gradle" in build_tool.lower() else "maven"
+        researched_build_ver = _get_researched_version(researched_knowledge, build_key)
+        if researched_build_ver:
+            result[f"{build_key}_version"] = researched_build_ver
+        return result
 
     @classmethod
     def _clarify_spring_framework(
@@ -157,10 +288,10 @@ class FrameworkBootstrapClarifier:
         task_description: str,
         prompt_ask_fn: Optional[Callable[..., str]],
         interactive: bool,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         desc_lower = task_description.lower()
 
-        # Check if user meant Spring Boot vs Classic Spring Framework
         has_explicit_classic = any(
             kw in desc_lower
             for kw in ["classic", "spring framework", "spring-framework", "spring mvc", "xml"]
@@ -180,7 +311,9 @@ class FrameworkBootstrapClarifier:
                 )
                 ans_str = str(ans or "").strip().lower()
                 if ans_str in ("1", "spring boot", "boot"):
-                    return cls._clarify_spring_boot(task_description, prompt_ask_fn, interactive)
+                    return cls._clarify_spring_boot(
+                        task_description, prompt_ask_fn, interactive, researched_knowledge
+                    )
             except Exception:
                 pass
 
@@ -249,13 +382,23 @@ class FrameworkBootstrapClarifier:
         else:
             build_tool = "Maven"
 
-        return {
+        result: Dict[str, str] = {
             "framework": "Spring Framework (Classic)",
             "packaging": packaging,
             "configuration": config_style,
             "build_tool": build_tool,
             "language": "Java",
+            "build_wrapper": "gradlew / gradlew.bat"
+            if "gradle" in build_tool.lower()
+            else "mvnw / mvnw.cmd",
         }
+        researched_spring = _get_researched_version(researched_knowledge, "spring-framework")
+        if researched_spring:
+            result["framework_version"] = researched_spring
+        researched_java = _get_researched_version(researched_knowledge, "java", prefer_lts=True)
+        if researched_java:
+            result["java_version"] = researched_java
+        return result
 
     @classmethod
     def _clarify_nextjs(
@@ -263,10 +406,10 @@ class FrameworkBootstrapClarifier:
         task_description: str,
         prompt_ask_fn: Optional[Callable[..., str]],
         interactive: bool,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         desc_lower = task_description.lower()
 
-        # Language: TypeScript vs JavaScript
         tokens = desc_lower.split()
         if "javascript" in desc_lower or "js" in tokens:
             language = "JavaScript"
@@ -286,7 +429,6 @@ class FrameworkBootstrapClarifier:
         else:
             language = "TypeScript"
 
-        # Router: App Router vs Pages Router
         if "pages" in desc_lower:
             router = "Pages Router"
         elif "app router" in desc_lower or "app" in desc_lower:
@@ -305,11 +447,23 @@ class FrameworkBootstrapClarifier:
         else:
             router = "App Router"
 
-        return {
+        result: Dict[str, str] = {
             "framework": "Next.js",
             "language": language,
             "router": router,
+            "package_manager": "pnpm"
+            if "pnpm" in desc_lower
+            else "yarn"
+            if "yarn" in desc_lower
+            else "npm",
         }
+        next_ver = _get_researched_version(researched_knowledge, "nextjs")
+        if next_ver:
+            result["framework_version"] = next_ver
+        node_ver = _get_researched_version(researched_knowledge, "nodejs", prefer_lts=True)
+        if node_ver:
+            result["node_version"] = node_ver
+        return result
 
     @classmethod
     def _clarify_react(
@@ -317,10 +471,10 @@ class FrameworkBootstrapClarifier:
         task_description: str,
         prompt_ask_fn: Optional[Callable[..., str]],
         interactive: bool,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         desc_lower = task_description.lower()
 
-        # Bundler: Vite vs CRA
         if "vite" in desc_lower:
             bundler = "Vite"
         elif "create-react-app" in desc_lower or "cra" in desc_lower.split():
@@ -343,7 +497,6 @@ class FrameworkBootstrapClarifier:
         else:
             bundler = "Vite"
 
-        # Language: TypeScript vs JavaScript
         tokens = desc_lower.split()
         if "javascript" in desc_lower or "js" in tokens:
             language = "JavaScript"
@@ -363,243 +516,67 @@ class FrameworkBootstrapClarifier:
         else:
             language = "TypeScript"
 
-        return {
+        result: Dict[str, str] = {
             "framework": "React",
             "bundler": bundler,
             "language": language,
+            "package_manager": "pnpm"
+            if "pnpm" in desc_lower
+            else "yarn"
+            if "yarn" in desc_lower
+            else "npm",
         }
+        react_ver = _get_researched_version(researched_knowledge, "react")
+        if react_ver:
+            result["framework_version"] = react_ver
+        vite_ver = _get_researched_version(researched_knowledge, "vite")
+        if vite_ver and bundler == "Vite":
+            result["bundler_version"] = vite_ver
+        return result
 
+    @classmethod
+    def _clarify_fastapi(
+        cls,
+        task_description: str,
+        prompt_ask_fn: Optional[Callable[..., str]],
+        interactive: bool,
+        researched_knowledge: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, str]:
+        desc_lower = task_description.lower()
+        if "poetry" in desc_lower:
+            pm = "poetry"
+        elif "pip" in desc_lower.split():
+            pm = "pip"
+        elif "uv" in desc_lower.split():
+            pm = "uv"
+        elif interactive and prompt_ask_fn:
+            try:
+                ans = prompt_ask_fn(
+                    "\n[bold cyan]Python Package Manager[/bold cyan] (1: uv [Recommended], 2: Poetry, 3: pip)",
+                    choices=["1", "2", "3", "uv", "Poetry", "pip"],
+                    default="uv",
+                )
+                ans_str = str(ans or "").strip().lower()
+                pm = (
+                    "poetry"
+                    if ans_str in ("2", "poetry")
+                    else "pip"
+                    if ans_str in ("3", "pip")
+                    else "uv"
+                )
+            except Exception:
+                pm = "uv"
+        else:
+            pm = "uv"
 
-def get_mock_clarifier_json(task_description: str) -> str:
-    """Generate structured mock JSON for ClarifierAgent in mock/testing mode."""
-    framework = FrameworkBootstrapClarifier.detect_framework(task_description)
-    if not framework:
-        return json.dumps(
-            {
-                "is_bootstrap": False,
-                "framework": None,
-                "questions": [],
-                "resolved_params": {},
-            }
-        )
-
-    desc_lower = task_description.lower()
-    if framework == "spring_boot":
-        resolved: Dict[str, str] = {}
-        if "gradle" in desc_lower:
-            resolved["build_tool"] = "Gradle (Kotlin DSL)"
-        elif "maven" in desc_lower or "pom.xml" in desc_lower:
-            resolved["build_tool"] = "Maven"
-
-        if "17" in desc_lower and "java" in desc_lower:
-            resolved["java_version"] = "17"
-        elif "21" in desc_lower and "java" in desc_lower:
-            resolved["java_version"] = "21"
-
-        tokens = desc_lower.split()
-        if "kotlin" in tokens:
-            resolved["language"] = "Kotlin"
-        elif "java" in tokens:
-            resolved["language"] = "Java"
-
-        questions: List[Dict[str, Any]] = []
-        if "build_tool" not in resolved:
-            questions.append(
-                {
-                    "key": "build_tool",
-                    "question": "Spring Boot Build Tool",
-                    "choices": ["1: Maven (Recommended)", "2: Gradle (Kotlin DSL)"],
-                    "default": "Maven",
-                }
-            )
-        if "java_version" not in resolved:
-            questions.append(
-                {
-                    "key": "java_version",
-                    "question": "Java Version",
-                    "choices": ["1: Java 21 LTS (Recommended)", "2: Java 17 LTS"],
-                    "default": "21",
-                }
-            )
-        if "spring_boot_version" not in resolved:
-            questions.append(
-                {
-                    "key": "spring_boot_version",
-                    "question": "Spring Boot Version",
-                    "choices": ["1: 3.3.x (Recommended)", "2: 3.2.x"],
-                    "default": "3.3.x",
-                }
-            )
-        if "language" not in resolved:
-            questions.append(
-                {
-                    "key": "language",
-                    "question": "Programming Language",
-                    "choices": ["1: Java (Recommended)", "2: Kotlin"],
-                    "default": "Java",
-                }
-            )
-
-        return json.dumps(
-            {
-                "is_bootstrap": True,
-                "framework": "Spring Boot",
-                "resolved_params": resolved,
-                "questions": questions,
-            }
-        )
-
-    elif framework == "spring_framework":
-        resolved = {}
-        if "gradle" in desc_lower:
-            resolved["build_tool"] = "Gradle"
-        elif "maven" in desc_lower or "pom.xml" in desc_lower:
-            resolved["build_tool"] = "Maven"
-
-        tokens = desc_lower.split()
-        if "xml" in tokens:
-            resolved["configuration"] = "XML (applicationContext.xml)"
-        elif "java" in desc_lower and "config" in desc_lower:
-            resolved["configuration"] = "Java Config (@Configuration)"
-
-        if "war" in tokens:
-            resolved["packaging"] = "WAR (Servlet Container deployment)"
-        elif "jar" in tokens:
-            resolved["packaging"] = "Standalone JAR"
-
-        questions = []
-        if "packaging" not in resolved:
-            questions.append(
-                {
-                    "key": "packaging",
-                    "question": "Packaging",
-                    "choices": [
-                        "1: WAR (Servlet Container deployment) (Recommended)",
-                        "2: Standalone JAR",
-                    ],
-                    "default": "WAR (Servlet Container deployment)",
-                }
-            )
-        if "configuration" not in resolved:
-            questions.append(
-                {
-                    "key": "configuration",
-                    "question": "Configuration Style",
-                    "choices": [
-                        "1: Java Config (@Configuration) (Recommended)",
-                        "2: XML (applicationContext.xml)",
-                    ],
-                    "default": "Java Config (@Configuration)",
-                }
-            )
-        if "build_tool" not in resolved:
-            questions.append(
-                {
-                    "key": "build_tool",
-                    "question": "Build Tool",
-                    "choices": ["1: Maven (Recommended)", "2: Gradle"],
-                    "default": "Maven",
-                }
-            )
-
-        return json.dumps(
-            {
-                "is_bootstrap": True,
-                "framework": "Spring Framework (Classic)",
-                "resolved_params": resolved,
-                "questions": questions,
-            }
-        )
-
-    elif framework == "nextjs":
-        resolved = {}
-        tokens = desc_lower.split()
-        if "typescript" in desc_lower or "ts" in tokens:
-            resolved["language"] = "TypeScript"
-        elif "javascript" in desc_lower or "js" in tokens:
-            resolved["language"] = "JavaScript"
-
-        if "pages" in desc_lower:
-            resolved["router"] = "Pages Router"
-        elif "app" in desc_lower:
-            resolved["router"] = "App Router"
-
-        questions = []
-        if "language" not in resolved:
-            questions.append(
-                {
-                    "key": "language",
-                    "question": "Language",
-                    "choices": ["1: TypeScript (Recommended)", "2: JavaScript"],
-                    "default": "TypeScript",
-                }
-            )
-        if "router" not in resolved:
-            questions.append(
-                {
-                    "key": "router",
-                    "question": "Routing Architecture",
-                    "choices": ["1: App Router (Recommended)", "2: Pages Router"],
-                    "default": "App Router",
-                }
-            )
-
-        return json.dumps(
-            {
-                "is_bootstrap": True,
-                "framework": "Next.js",
-                "resolved_params": resolved,
-                "questions": questions,
-            }
-        )
-
-    elif framework == "react":
-        resolved = {}
-        tokens = desc_lower.split()
-        if "create-react-app" in desc_lower or "cra" in tokens:
-            resolved["bundler"] = "Create React App (CRA)"
-        elif "vite" in desc_lower:
-            resolved["bundler"] = "Vite"
-
-        if "typescript" in desc_lower or "ts" in tokens:
-            resolved["language"] = "TypeScript"
-        elif "javascript" in desc_lower or "js" in tokens:
-            resolved["language"] = "JavaScript"
-
-        questions = []
-        if "bundler" not in resolved:
-            questions.append(
-                {
-                    "key": "bundler",
-                    "question": "Tooling & Bundler",
-                    "choices": ["1: Vite (Recommended)", "2: Create React App (CRA)"],
-                    "default": "Vite",
-                }
-            )
-        if "language" not in resolved:
-            questions.append(
-                {
-                    "key": "language",
-                    "question": "Language",
-                    "choices": ["1: TypeScript (Recommended)", "2: JavaScript"],
-                    "default": "TypeScript",
-                }
-            )
-
-        return json.dumps(
-            {
-                "is_bootstrap": True,
-                "framework": "React",
-                "resolved_params": resolved,
-                "questions": questions,
-            }
-        )
-
-    return json.dumps(
-        {
-            "is_bootstrap": False,
-            "framework": None,
-            "questions": [],
-            "resolved_params": {},
+        result: Dict[str, str] = {
+            "framework": "FastAPI",
+            "language": "Python",
+            "package_manager": pm,
+            "build_tool": "pyproject.toml",
+            "test_framework": "pytest",
         }
-    )
+        fastapi_ver = _get_researched_version(researched_knowledge, "fastapi")
+        if fastapi_ver:
+            result["framework_version"] = fastapi_ver
+        return result

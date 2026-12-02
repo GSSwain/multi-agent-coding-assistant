@@ -27,9 +27,11 @@ class CodeCompletionVerifierAgent(BaseAgent):
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
         return (
             "You are a Code Completion Verifier Agent. Compare the technical specification "
-            "with the generated files to see if all planned tasks/steps are fully completed. "
-            "Verify that all required files in the requested programming language and framework "
-            "(e.g., Java files and pom.xml/build.gradle for Spring Boot) are present and properly implemented. "
+            "and any [Technology & Build Context] with the generated files to see if all planned tasks/steps are fully completed. "
+            "Verify that all required files in the requested programming language, framework, and build system "
+            "(including wrapper scripts such as `gradlew`/`gradlew.bat`/`gradle-wrapper.properties` for Gradle, "
+            "`mvnw`/`mvnw.cmd`/`.mvn/wrapper/maven-wrapper.properties` for Maven, `package.json` for Node, `pyproject.toml` for Python) "
+            "are present and properly implemented, adhering to any [Version-Specific Reference Examples]. "
             "Respond with 'YES' if everything is completely implemented. "
             "Otherwise, respond with 'NO' followed by a detailed list of what is missing."
         )

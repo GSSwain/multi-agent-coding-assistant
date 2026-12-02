@@ -24,9 +24,13 @@ class SpecAgent(BaseAgent):
             "behavior, and the specific file changes required. "
             "Do NOT write the actual code. Focus on the requirements, constraints, and architecture.\n\n"
             "LANGUAGE & FRAMEWORK FIDELITY:\n"
-            "- Strictly preserve the programming language, framework, build tools, and directory structure "
-            "specified in the plan or task (e.g., Java with Maven/Gradle for Spring Boot, TypeScript for React/Next.js).\n"
-            "- Specify exact file paths, package declarations, dependencies, and configuration appropriate for the target ecosystem.\n"
+            "- Strictly preserve the programming language, framework, versions, build tools, and directory structure "
+            "specified in the plan, task, and any [Technology & Build Context].\n"
+            "- Specify exact file paths, package declarations, dependencies, build wrapper files "
+            "(e.g., `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.properties` for Gradle; "
+            "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json` scripts/`tsconfig.json` for Node; `pyproject.toml` for Python), "
+            "and test configuration appropriate for the target ecosystem.\n"
+            "- Strictly adhere to any [Version-Specific Reference Examples] provided when the model predates the target version.\n"
             "- NEVER substitute or default to Python when another language or framework is requested."
         )
 

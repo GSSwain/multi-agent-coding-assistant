@@ -1,8 +1,10 @@
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from maca.context import TaskContext
 from maca.history_compactor import compact_conversation_history
+from maca.knowledge_store import normalize_tech_key
+from maca.model_knowledge import get_build_system_requirements
 
 
 def _is_mock(obj: Any) -> bool:
@@ -24,6 +26,232 @@ def _get_orch_attr(attr_name: str, fallback: Any) -> Any:
     if orch_mod and hasattr(orch_mod, attr_name):
         return getattr(orch_mod, attr_name)
     return fallback
+
+
+def build_tech_context_from_bootstrap(
+    bootstrap_config: Optional[Dict[str, str]],
+    bootstrap_research: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a normalized, structured ``tech_context`` dictionary from bootstrap choices and research."""
+    if not bootstrap_config:
+        return {}
+
+    framework = str(bootstrap_config.get("framework") or "").strip()
+    language = str(bootstrap_config.get("language") or "").strip()
+    build_tool = str(bootstrap_config.get("build_tool") or "").strip()
+    bundler = str(bootstrap_config.get("bundler") or "").strip()
+    package_manager = str(bootstrap_config.get("package_manager") or "").strip()
+    test_framework = str(bootstrap_config.get("test_framework") or "").strip()
+
+    language_version = str(
+        bootstrap_config.get("language_version")
+        or bootstrap_config.get("java_version")
+        or bootstrap_config.get("python_version")
+        or bootstrap_config.get("node_version")
+        or ""
+    ).strip()
+    framework_version = str(
+        bootstrap_config.get("framework_version")
+        or bootstrap_config.get("spring_boot_version")
+        or ""
+    ).strip()
+
+    research_versions: Dict[str, Dict[str, str]] = {}
+    if isinstance(bootstrap_research, dict) and isinstance(
+        bootstrap_research.get("versions"), dict
+    ):
+        for k, v in bootstrap_research["versions"].items():
+            if isinstance(v, dict):
+                research_versions[normalize_tech_key(str(k))] = {
+                    str(mk): str(mv) for mk, mv in v.items() if mv
+                }
+
+    # Merge explicit bootstrap versions into tracked versions map (preserving release dates if known)
+    fw_key = normalize_tech_key(framework)
+    if fw_key and framework_version:
+        existing = dict(research_versions.get(fw_key, {}))
+        existing["version"] = framework_version
+        research_versions[fw_key] = existing
+
+    lang_key = normalize_tech_key(language)
+    if lang_key and language_version:
+        existing = dict(research_versions.get(lang_key, {}))
+        existing["version"] = language_version
+        research_versions[lang_key] = existing
+
+    build_key = (
+        "gradle"
+        if "gradle" in build_tool.lower()
+        else "maven"
+        if "maven" in build_tool.lower()
+        else normalize_tech_key(build_tool)
+    )
+    build_tool_version = str(
+        bootstrap_config.get(f"{build_key}_version")
+        or (research_versions.get(build_key, {}).get("version") if build_key else "")
+        or ""
+    ).strip()
+
+    build_spec = get_build_system_requirements(
+        build_tool=build_tool,
+        language=language,
+        framework=framework,
+        package_manager=package_manager,
+        bundler=bundler,
+        build_tool_version=build_tool_version,
+    )
+
+    tech_ctx: Dict[str, Any] = {
+        "is_greenfield": True,
+        "language": language,
+        "language_version": language_version,
+        "framework": framework,
+        "framework_version": framework_version,
+        "build_tool": build_tool or build_spec.get("build_system", ""),
+        "build_tool_version": build_tool_version,
+        "build_wrapper": str(bootstrap_config.get("build_wrapper") or "").strip(),
+        "package_manager": package_manager,
+        "bundler": bundler,
+        "test_framework": test_framework,
+        "required_build_files": list(build_spec.get("required_files", [])),
+        "build_commands": list(build_spec.get("build_commands", [])),
+        "build_requirements": list(build_spec.get("requirements", [])),
+        "versions": research_versions,
+        "bootstrap_config": dict(bootstrap_config),
+    }
+
+    if isinstance(bootstrap_research, dict):
+        if bootstrap_research.get("official_sources"):
+            tech_ctx["official_sources"] = list(bootstrap_research["official_sources"])
+        if bootstrap_research.get("cache_hits"):
+            tech_ctx["knowledge_cache_hits"] = list(bootstrap_research["cache_hits"])
+        if bootstrap_research.get("refreshed"):
+            tech_ctx["knowledge_refreshed"] = list(bootstrap_research["refreshed"])
+
+    return tech_ctx
+
+
+def format_tech_context_block(
+    context: Union[TaskContext, Dict[str, Any], None],
+    *,
+    role: str = "general",
+    include_root_layout: bool = False,
+) -> str:
+    """Render structured tech-stack, build-wrapper, and post-cutoff example blocks for an agent."""
+    if context is None:
+        return ""
+    if isinstance(context, TaskContext):
+        bootstrap_config = context.bootstrap_config
+        tech_context = context.tech_context
+        model_coverage = context.model_coverage
+        version_examples = context.version_examples
+    elif isinstance(context, dict):
+        bootstrap_config = context.get("bootstrap_config") or {}
+        tech_context = context.get("tech_context") or {}
+        model_coverage = context.get("model_coverage") or {}
+        version_examples = context.get("version_examples") or {}
+    else:
+        return ""
+
+    if not bootstrap_config and not tech_context and not version_examples:
+        return ""
+
+    sections: List[str] = []
+
+    if bootstrap_config:
+        config_lines = "\n".join(
+            f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items() if v
+        )
+        block = f"[Framework Bootstrap Configuration]:\n{config_lines}"
+        if include_root_layout:
+            block += (
+                "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
+                "gradlew, package.json, pyproject.toml, src/...) directly at the root of the workspace "
+                "(do NOT nest inside existing unrelated subdirectories)."
+            )
+        sections.append(block)
+
+    if tech_context:
+        tc_lines: List[str] = []
+        for label, key in (
+            ("Project Mode", "is_greenfield"),
+            ("Language", "language"),
+            ("Language Version", "language_version"),
+            ("Framework", "framework"),
+            ("Framework Version", "framework_version"),
+            ("Build Tool", "build_tool"),
+            ("Build Tool Version", "build_tool_version"),
+            ("Build Wrapper", "build_wrapper"),
+            ("Package Manager", "package_manager"),
+            ("Bundler", "bundler"),
+            ("Test Framework", "test_framework"),
+        ):
+            val = tech_context.get(key)
+            if key == "is_greenfield":
+                if val is not None:
+                    tc_lines.append(f"- {label}: {'greenfield' if val else 'existing repository'}")
+            elif isinstance(val, str) and val.strip():
+                tc_lines.append(f"- {label}: {val.strip()}")
+
+        req_files = tech_context.get("required_build_files") or []
+        if req_files:
+            tc_lines.append(
+                "- Required Build & Wrapper Files: " + ", ".join(str(f) for f in req_files)
+            )
+        build_cmds = tech_context.get("build_commands") or []
+        if build_cmds:
+            tc_lines.append("- Build & Test Commands: " + " && ".join(str(c) for c in build_cmds))
+        build_reqs = tech_context.get("build_requirements") or []
+        for req in build_reqs:
+            tc_lines.append(f"- Build Requirement: {req}")
+
+        compat = tech_context.get("compatibility")
+        if isinstance(compat, dict):
+            checked_via = compat.get("checked_via")
+            if checked_via:
+                tc_lines.append(
+                    f"- Compatibility Check: {'COMPATIBLE' if compat.get('compatible', True) else 'ADJUSTMENT RECOMMENDED'} "
+                    f"(verified via {checked_via})"
+                )
+            for issue in compat.get("issues") or []:
+                tc_lines.append(f"- Compatibility Warning: {issue}")
+            for note in (compat.get("notes") or [])[:3]:
+                tc_lines.append(f"- Compatibility Note: {note}")
+
+        if tc_lines:
+            sections.append("[Technology & Build Context]:\n" + "\n".join(tc_lines))
+
+    # Inject version-specific official examples when the active model's training cutoff
+    # predates (or cannot verify coverage of) the target technology version(s).
+    needs_examples = (
+        bool(model_coverage.get("needs_examples")) if isinstance(model_coverage, dict) else False
+    )
+    if needs_examples and isinstance(version_examples, dict) and version_examples:
+        role_key = role.strip().lower()
+        role_chain = {
+            "plan": ("plan", "build", "spec", "general"),
+            "spec": ("spec", "build", "tests", "general"),
+            "code": ("code", "build", "tests", "general"),
+            "tests": ("tests", "code", "build", "general"),
+            "verify": ("verify", "build", "review", "general"),
+            "review": ("review", "tests", "build", "general"),
+        }.get(role_key, ("general", "code", "build"))
+
+        chosen_parts: List[str] = []
+        seen_text: set = set()
+        for k in role_chain:
+            text = str(version_examples.get(k) or "").strip()
+            if text and text not in seen_text:
+                seen_text.add(text)
+                chosen_parts.append(f"({k}) {text}")
+        if chosen_parts:
+            cutoff_reason = str(model_coverage.get("reason") or "").strip()
+            header = "[Version-Specific Reference Examples (Model Training Cutoff Gap)]:"
+            if cutoff_reason:
+                header += f"\nReason: {cutoff_reason}"
+            sections.append(header + "\n" + "\n".join(chosen_parts))
+
+    return "\n\n".join(sections)
 
 
 def build_agent_payload(
@@ -67,19 +295,51 @@ def format_bootstrap_task_description(
     bootstrap_config: Optional[Dict[str, str]],
     *,
     include_root_layout: bool = False,
+    task_context: Optional[TaskContext] = None,
+    role: str = "general",
 ) -> str:
-    """Append resolved framework bootstrap choices to a task description when present."""
+    """Append resolved technology/bootstrap configuration, build requirements, and version examples."""
+    if task_context is not None and (
+        task_context.tech_context or task_context.bootstrap_config or task_context.version_examples
+    ):
+        block = format_tech_context_block(
+            task_context,
+            role=role,
+            include_root_layout=include_root_layout,
+        )
+        if block:
+            return f"{task_description}\n\n{block}"
+        return task_description
+
     if not bootstrap_config:
         return task_description
+
     config_lines = "\n".join(
-        f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items()
+        f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items() if v
     )
     formatted = f"{task_description}\n\n[Framework Bootstrap Configuration]:\n{config_lines}"
     if include_root_layout:
         formatted += (
-            "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle, src/...) "
-            "directly at the root of the workspace (do NOT nest inside existing unrelated subdirectories)."
+            "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
+            "gradlew, package.json, pyproject.toml, src/...) directly at the root of the workspace "
+            "(do NOT nest inside existing unrelated subdirectories)."
         )
+    build_spec = get_build_system_requirements(
+        build_tool=str(bootstrap_config.get("build_tool") or ""),
+        language=str(bootstrap_config.get("language") or ""),
+        framework=str(bootstrap_config.get("framework") or ""),
+        package_manager=str(bootstrap_config.get("package_manager") or ""),
+        bundler=str(bootstrap_config.get("bundler") or ""),
+    )
+    req_files = build_spec.get("required_files") or []
+    reqs = build_spec.get("requirements") or []
+    if req_files or reqs:
+        extra_lines = []
+        if req_files:
+            extra_lines.append("- Required Build & Wrapper Files: " + ", ".join(req_files))
+        for req in reqs:
+            extra_lines.append(f"- Build Requirement: {req}")
+        formatted += "\n\n[Technology & Build Context]:\n" + "\n".join(extra_lines)
     return formatted
 
 
