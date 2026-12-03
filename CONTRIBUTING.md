@@ -7,41 +7,41 @@ Thanks for your interest in contributing to this project.
 - Improve tests, docs, or CLI behavior.
 - Submit pull requests with focused changes.
 
+## Prerequisites
+- **[`uv`](https://docs.astral.sh/uv/getting-started/installation/)**:
+  - **macOS / Linux**: `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`)
+  - **Windows (PowerShell)**: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` (or `winget install --id=astral-sh.uv -e`)
+- **Python 3.9+** (3.10+ recommended; or install via `uv python install 3.11`)
+- **Git**
+
 ## Development setup
 1. Clone the repository.
-2. Create and activate a virtual environment.
-3. Install the package in editable mode:
+2. Sync the virtual environment and dev dependencies from `pyproject.toml` and `uv.lock`:
    ```sh
-   python -m pip install --upgrade pip setuptools wheel
-   python -m pip install hatchling
-   python -m pip install -e .
+   uv sync --locked
+   uv run pre-commit install
    ```
-4. Run tests:
-   - **Linux / Unix**:
-     ```sh
-     PYTHONPATH=src python -m unittest discover -s tests -v
-     ```
-   - **Windows (PowerShell)**:
-     ```powershell
-     $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
-     ```
+   *(If you add or update dependencies in `pyproject.toml`, run `uv lock` and commit the updated `uv.lock`.)*
+3. Run tests:
+   ```sh
+   uv run python -m unittest discover -s tests -v
+   ```
 
 ## Pull request expectations
 - Keep changes small and reviewable.
 - Include tests for behavior changes when possible.
 - **ALWAYS keep documentation updated**: Any changes affecting architecture, agents, stages, model routing, CLI flags, configuration, or file outputs must be reflected in `README.md` and `docs/architecture.md`.
-- Ensure the full validation suite passes:
-  - **Linux / Unix**:
+- Ensure the full validation suite passes (or run `./local/scripts/build.sh` on Linux/macOS or `.\local\scripts\build.ps1` on Windows):
+  - **Linux / Unix / macOS**:
     ```sh
-    PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+    uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/
     ```
   - **Windows (PowerShell)**:
     ```powershell
-    $env:PYTHONPATH="src"
-    python -m unittest discover -s tests -v
-    ruff check .
-    ruff format --check .
-    mypy src
-    bandit -c pyproject.toml -r src/
+    uv run python -m unittest discover -s tests -v
+    uv run ruff check .
+    uv run ruff format --check .
+    uv run mypy src
+    uv run bandit -c pyproject.toml -r src/
     ```
-    *(In PowerShell 7+, you can chain these with `&&`: `$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/`.)*
+    *(In PowerShell 7+, you can chain these with `&&`: `uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/`.)*

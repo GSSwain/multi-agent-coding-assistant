@@ -74,8 +74,59 @@ Detailed per-stage Mermaid diagrams, artifacts, and architectural invariants liv
 
 ## 🛠️ Setup Instructions
 
-### 1. Install and run the CLI
-Use the cross-platform launcher scripts under [local/scripts](local/scripts):
+### Prerequisites (Local Development & Runtime)
+
+Before setting up MACA locally, ensure you have the following prerequisites:
+
+| Prerequisite | Requirement | Notes |
+| :--- | :--- | :--- |
+| **[`uv`](https://docs.astral.sh/uv/)** | **Required** | Fast Python package & project manager (replaces `pip` and manages `.venv` + `uv.lock`). |
+| **Python** | **3.9+** (**3.10+** recommended) | Python `3.10+` enables `markitdown` HTML-to-Markdown conversion for `ResearcherAgent`. `uv` can automatically download and manage Python if you don't have one installed. |
+| **Git** | **Required** | Used for cloning the repository and installing `pre-commit` hooks. |
+| **Ollama** | Optional (required for local LLM & E2E) | Runs local **Gemma 4** models; installed/configured automatically by `setup_gemma.sh` / `setup_gemma.ps1`. Not required for `--mock` or cloud-only runs. |
+| **Cloud API Keys** | Optional | `GEMINI_API_KEY` and/or `CLAUDE_API_KEY` for medium/complex task routing (see [step 4](#4-configure-api-keys-environment-or-os-secret-storage)). |
+
+### 1. Install and Set Up `uv`
+
+MACA uses [`uv`](https://docs.astral.sh/uv/) with `pyproject.toml` and `uv.lock` for deterministic, fast cross-platform dependency management.
+
+* **macOS / Linux**:
+  ```sh
+  # Official standalone installer
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+
+  # Or install via Homebrew (macOS / Linuxbrew)
+  brew install uv
+  ```
+  Ensure `~/.local/bin` is on your `PATH` (if not already added by the installer) and verify:
+  ```sh
+  export PATH="$HOME/.local/bin:$PATH"
+  uv --version
+  ```
+
+* **Windows (PowerShell)**:
+  ```powershell
+  # Official standalone installer
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+  # Or install via WinGet / Scoop
+  winget install --id=astral-sh.uv -e
+  # scoop install uv
+  ```
+  Restart your terminal (or add `$HOME\.local\bin` to `PATH` for the current session) and verify:
+  ```powershell
+  $env:PATH = "$HOME\.local\bin;$env:PATH"
+  uv --version
+  ```
+
+* **Optional — Install a Managed Python Version with `uv`**:
+  If you do not have Python 3.9+ installed locally (or want Python 3.11 matching CI), let `uv` install it for you:
+  ```sh
+  uv python install 3.11
+  ```
+
+### 2. Install and Run the CLI
+Use the cross-platform launcher scripts under [local/scripts](local/scripts) (which sync `.venv` from `uv.lock`, configure pre-commit hooks, run static checks, and set up Gemma on Ollama):
 
 * **Linux / Unix (and macOS)**:
   ```sh
@@ -100,7 +151,17 @@ Use the cross-platform launcher scripts under [local/scripts](local/scripts):
   .\local\scripts\setup_gemma.ps1
   ```
 
-### 2. Local Model Selection (Memory-Aware Gemma 4 on Ollama)
+* **Manual `uv` Setup (Any OS)**:
+  ```sh
+  # Create .venv and install MACA (editable) + dev tools from uv.lock
+  uv sync --locked
+
+  # Run MACA directly via uv
+  uv run maca --help
+  ```
+  *(Use `uv sync --locked --no-dev` if you only want runtime dependencies without lint/test/security tools.)*
+
+### 3. Local Model Selection (Memory-Aware Gemma 4 on Ollama)
 During setup, `./local/scripts/setup_gemma.sh` (Linux / Unix) and `.\local\scripts\setup_gemma.ps1` (Windows PowerShell) automatically detect total system memory, reserve **10 GB free for the OS and other applications**, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, and pull the best-fitting **Gemma 4** model on Ollama:
 
 | System RAM | Available Model Budget (10 GB OS Headroom) | Selected Gemma 4 Model | Approx. Size | Context Window (`OLLAMA_NUM_CTX`) |
@@ -136,10 +197,10 @@ During setup, `./local/scripts/setup_gemma.sh` (Linux / Unix) and `.\local\scrip
     ```
   - You can also inspect or write the selection directly via Python on any OS:
     ```sh
-    python -m maca.local_model_selector --model gemma4:e4b --write-config
+    uv run python -m maca.local_model_selector --model gemma4:e4b --write-config
     ```
 
-### 3. Configure API Keys (Environment or OS Secret Storage)
+### 4. Configure API Keys (Environment or OS Secret Storage)
 MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For secure OS-specific credential storage instructions (Linux `secret-tool`, Windows Credential Manager, and macOS Keychain), see [docs/keys_setup.md](docs/keys_setup.md).
 
 * **Quick Env Setup (Linux / Unix)**:
@@ -205,7 +266,7 @@ MACA uses Google Gemini and Anthropic Claude for medium and above tasks. For sec
   ```
   This keeps secrets out of plain-text shell config files while making `GEMINI_API_KEY` and `CLAUDE_API_KEY` available to MACA in new sessions.
 
-### 4. Local Build, Unit Tests & E2E Tests
+### 5. Local Build, Unit Tests & E2E Tests
 Run the full CI-parity build pipeline locally (lint, format check, `mypy`, `bandit`, unit tests, Ollama readiness gate, and E2E tests):
 
 **Linux / Unix (and macOS):**
@@ -217,7 +278,7 @@ Run the full CI-parity build pipeline locally (lint, format check, `mypy`, `band
 ./local/scripts/build.sh --skip-e2e
 
 # Or run E2E tests standalone
-PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
+uv run python local/scripts/validate_ollama_e2e.py
 ```
 
 **Windows (PowerShell):**
@@ -229,52 +290,51 @@ PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 .\local\scripts\build.ps1 -SkipE2E
 
 # Or run E2E tests standalone
-$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
+uv run python local/scripts/validate_ollama_e2e.py
 ```
 
-> `local/scripts/validate_ollama_e2e.py` is cross-platform (Linux, macOS, and Windows). It gates on Ollama daemon health and model warmup (optionally starting `ollama serve` via `--start-server` and pulling `--model <name>` via `--pull`), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`) and optionally disable thinking traces on thinking-capable models with `OLLAMA_THINK=false`. In GitHub Actions CI, static analysis, unit tests, and E2E tests run across **Linux, Windows, and macOS** (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`), using official Google Gemma models from the Ollama library: `gemma4:e2b` on 16 GB Linux/Windows runners (`MACA_CI_OLLAMA_MODEL`) and `gemma3:1b-it-qat` on 7 GiB macOS runners (`MACA_CI_OLLAMA_MODEL_MACOS`), with optional per-OS runner overrides via `MACA_CI_OLLAMA_RUNNER`, `MACA_CI_OLLAMA_RUNNER_WINDOWS`, and `MACA_CI_OLLAMA_RUNNER_MACOS`.
+> `local/scripts/validate_ollama_e2e.py` is cross-platform (Linux, macOS, and Windows). It gates on Ollama daemon health and model warmup (optionally starting `ollama serve` via `--start-server` and pulling `--model <name>` via `--pull`), runs MACA end-to-end with `MOCK_GEMMA_FALLBACK=false`, and verifies `.maca/` artifacts, syntax (`ast.parse`), and runtime behavior of the generated code. You can tune per-request Ollama timeouts with `OLLAMA_TIMEOUT_SECONDS` (default: `120`) and optionally disable thinking traces on thinking-capable models with `OLLAMA_THINK=false`. In GitHub Actions CI, static analysis, unit tests, and E2E tests run via `uv` across **Linux, Windows, and macOS** (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`), using official Google Gemma models from the Ollama library: `gemma4:e2b` on 16 GB Linux/Windows runners (`MACA_CI_OLLAMA_MODEL`) and `gemma3:1b-it-qat` on 7 GiB macOS runners (`MACA_CI_OLLAMA_MODEL_MACOS`), with optional per-OS runner overrides via `MACA_CI_OLLAMA_RUNNER`, `MACA_CI_OLLAMA_RUNNER_WINDOWS`, and `MACA_CI_OLLAMA_RUNNER_MACOS`.
 
-### 5. Development & Static Analysis
+### 6. Development & Static Analysis
 We enforce code quality and security checks on both local builds and CI pipelines:
 - **Ruff**: Code linting and formatting (auto-runs on commit).
 - **Mypy**: Strict type-checking.
 - **Bandit**: Security scanning for potential vulnerabilities.
 
 The launcher install scripts (`./local/scripts/install.sh` on Linux/Unix or `.\local\scripts\install.ps1` on Windows PowerShell) handle setting these up automatically. They will:
-1. Install all dependencies from `requirements-dev.txt`.
-2. Install **pre-commit** hooks (`pre-commit install`) that auto-fix code style issues on commit.
+1. Sync project and `dev` dependencies from `pyproject.toml` and `uv.lock` via `uv sync --locked`.
+2. Install **pre-commit** hooks (`uv run pre-commit install`) that auto-fix code style issues on commit.
 3. Run Ruff, Mypy, and Bandit audits locally. If any check fails, the build script exits with a non-zero exit code.
 
-You can also run analysis manually inside your virtual environment:
+You can also run analysis manually via `uv run`:
 
 **Linux / Unix:**
 ```sh
 # Run linter checks
-ruff check .
-ruff format --check .
+uv run ruff check .
+uv run ruff format --check .
 
 # Run type checker
-mypy src
+uv run mypy src
 
 # Run security checks
-bandit -c pyproject.toml -r src/
+uv run bandit -c pyproject.toml -r src/
 
 # Single full validation one-liner:
-PYTHONPATH=src python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/
 ```
 
 **Windows (PowerShell):**
 ```powershell
 # Run tests and static analysis
-$env:PYTHONPATH="src"
-python -m unittest discover -s tests -v
-ruff check .
-ruff format --check .
-mypy src
-bandit -c pyproject.toml -r src/
+uv run python -m unittest discover -s tests -v
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src
+uv run bandit -c pyproject.toml -r src/
 
 # Single full validation one-liner (PowerShell 7+):
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . && ruff format --check . && mypy src && bandit -c pyproject.toml -r src/
+uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/
 ```
 
 ---
@@ -284,33 +344,30 @@ $env:PYTHONPATH="src"; python -m unittest discover -s tests -v && ruff check . &
 ### Run in Interactive REPL Mode
 Launch the interactive console:
 
-**Linux / Unix:**
 ```sh
-python3 -B src/maca/main.py
-```
-
-**Windows (PowerShell):**
-```powershell
-python -B src/maca/main.py
+uv run maca
+# Or via launcher scripts:
+# ./local/scripts/run.sh        (Linux / Unix / macOS)
+# .\local\scripts\run.ps1       (Windows PowerShell)
 ```
 
 ### Run a Single Command Task
 Submit a task directly from your terminal:
 ```sh
-maca "write a simple hello world script in output.py"
+uv run maca "write a simple hello world script in output.py"
 ```
 
 ### Force a Specific Model
 Override default task routing:
 ```sh
-maca --model gemini "implement a custom tokenizer"
-maca --model claude "implement a custom tokenizer"
+uv run maca --model gemini "implement a custom tokenizer"
+uv run maca --model claude "implement a custom tokenizer"
 ```
 
 ### Run in Mock Mode (Simulated Run)
 Test the orchestrator workflow without local models or API keys:
 ```sh
-maca --mock "create an event logging class in python"
+uv run maca --mock "create an event logging class in python"
 ```
 
 ### Workspace & Website Permissions

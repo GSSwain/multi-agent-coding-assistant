@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
 Usage: ./local/scripts/build.sh [options]
 
 Runs the full local CI-parity build pipeline (lint, format, mypy, bandit, unit tests,
-Ollama readiness gate, and E2E tests).
+Ollama readiness gate, and E2E tests) using uv.
 
 Options:
   --skip-e2e        Skip the Ollama readiness gate and E2E tests
@@ -57,41 +57,57 @@ EOF
   esac
 done
 
-if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
-  # shellcheck disable=SC1091
-  source "$ROOT_DIR/.venv/bin/activate"
-  PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
-else
-  PYTHON_BIN=""
-  if command -v python3 >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-  elif command -v python >/dev/null 2>&1; then
-    PYTHON_BIN="python"
-  fi
-  if [ -z "$PYTHON_BIN" ]; then
-    echo "Python 3.9+ not found. Run ./local/scripts/install.sh first." >&2
+UV_BIN=""
+if command -v uv >/dev/null 2>&1; then
+  UV_BIN="$(command -v uv)"
+elif [ -x "$HOME/.local/bin/uv" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  UV_BIN="$HOME/.local/bin/uv"
+elif [ -x "$HOME/.cargo/bin/uv" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  UV_BIN="$HOME/.cargo/bin/uv"
+fi
+
+if [ -z "$UV_BIN" ]; then
+  if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT_DIR/.venv/bin/activate"
+  else
+    echo "uv not found. Install uv (https://docs.astral.sh/uv/) and run ./local/scripts/install.sh (or: uv sync) first." >&2
     exit 1
   fi
 fi
+
+run_in_env() {
+  if [ -n "$UV_BIN" ]; then
+    if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
+      "$UV_BIN" run --no-sync "$@"
+    else
+      "$UV_BIN" run --locked "$@"
+    fi
+  else
+    "$@"
+  fi
+}
 
 export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
 echo "=== [1/6] Ruff lint check ==="
-ruff check .
+run_in_env ruff check .
 
 echo "=== [2/6] Ruff format check ==="
-ruff format --check .
+run_in_env ruff format --check .
 
 echo "=== [3/6] Mypy static type check ==="
-mypy src
+run_in_env mypy src
 
 echo "=== [4/6] Bandit security audit ==="
-bandit -c pyproject.toml -r src/
+run_in_env bandit -c pyproject.toml -r src/
 
 echo "=== [5/6] Unit tests ==="
-"$PYTHON_BIN" -m unittest discover -s tests -v
+run_in_env python -m unittest discover -s tests -v
 
 if [ "$SKIP_E2E" -eq 1 ]; then
   echo "=== [6/6] Skipping Ollama E2E validation (--skip-e2e) ==="
@@ -108,9 +124,9 @@ if [ "$PULL_MODEL" -eq 1 ]; then
 fi
 
 echo "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
-"$PYTHON_BIN" "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"} --gate-only
+run_in_env python "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"} --gate-only
 
 echo "=== [6b/6] E2E tests ==="
-"$PYTHON_BIN" "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"}
+run_in_env python "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"}
 
 echo "Local build passed (all static checks, unit tests, and E2E tests)."

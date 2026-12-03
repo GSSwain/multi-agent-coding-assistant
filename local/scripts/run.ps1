@@ -1,9 +1,37 @@
 $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$VenvScripts = Join-Path $RootDir ".venv\Scripts"
+$VenvDir = Join-Path $RootDir ".venv"
+$VenvScripts = Join-Path $VenvDir "Scripts"
 $MacaExe = Join-Path $VenvScripts "maca.exe"
 $VenvPython = Join-Path $VenvScripts "python.exe"
+
+if (-not (Test-Path $VenvDir)) {
+    [Console]::Error.WriteLine("Virtual environment not found. Run .\local\scripts\install.ps1 (or: uv sync) first.")
+    exit 1
+}
+
+function Find-Uv {
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    foreach ($candidate in @(
+        (Join-Path $HOME ".local\bin\uv.exe"),
+        (Join-Path $HOME ".cargo\bin\uv.exe")
+    )) {
+        if (Test-Path $candidate) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+$UvExe = Find-Uv
+if ($null -ne $UvExe) {
+    & $UvExe run --project $RootDir --no-sync maca @args
+    exit $LASTEXITCODE
+}
 
 $prevPath = $env:PATH
 try {
@@ -16,7 +44,7 @@ try {
         & $VenvPython -m maca.main @args
         exit $LASTEXITCODE
     } else {
-        [Console]::Error.WriteLine("Virtual environment not found. Run .\local\scripts\install.ps1 first.")
+        [Console]::Error.WriteLine("Virtual environment not found. Run .\local\scripts\install.ps1 (or: uv sync) first.")
         exit 1
     }
 } finally {
