@@ -317,7 +317,7 @@ To prevent local runtimes (such as Ollama/Gemma) from silently truncating prompt
 
 ## Verification & Quality Gates
 
-Environment and dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked` to provision `.venv`). Before committing or submitting changes, run the cross-platform CI-parity local build script (`./local/scripts/build.sh` on Linux/Unix/macOS or `.\local\scripts\build.ps1` on Windows PowerShell) or validate each gate manually via `uv run`. GitHub Actions runs the same static analysis, unit tests, and E2E tests via `astral-sh/setup-uv` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma3:1b-it-qat`) via `reusable-test.yml`:
+Environment and dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked` to provision `.venv`). Before committing or submitting changes, run the cross-platform CI-parity local build script (`./local/scripts/build.sh` on Linux/Unix/macOS or `.\local\scripts\build.ps1` on Windows PowerShell) or validate each gate manually via `uv run`. GitHub Actions runs the same static analysis, unit tests, and E2E tests via `astral-sh/setup-uv` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma3:270m`) via `reusable-test.yml`:
 
 ### Linux / Unix
 ```sh

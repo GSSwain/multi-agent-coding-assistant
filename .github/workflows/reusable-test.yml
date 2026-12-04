@@ -95,7 +95,6 @@ jobs:
           OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_THINK: "false"
-          OLLAMA_LLM_LIBRARY: ${{ inputs.os == 'macos-latest' && 'cpu' || '' }}
           MACA_RESEARCHER_MODE: "off"
         run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1200 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
       - name: Upload E2E diagnostics on failure

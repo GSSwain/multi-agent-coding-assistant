@@ -11,8 +11,8 @@ jobs:
     with:
       os: macos-latest
       e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-latest' }}
-      # GitHub-hosted macos-latest VMs only have 7 GiB RAM (4.2 GiB available to Ollama),
-      # which cannot load gemma4:e2b (6.9 GiB). Use Google's official Gemma 3 1B QAT
-      # model from the official Ollama library (~1.0 GB) so macOS runs an official Google
-      # Gemma model reliably within the 7 GiB runner limit.
-      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma3:1b-it-qat' }}
+      # GitHub-hosted macos-latest VMs only have 3 vCPU / 7 GiB RAM with a paravirtualized
+      # Metal GPU (no simdgroup matrix mul), where 1B+ models run at ~4-5 tokens/s and time out.
+      # Use Google's smallest official Gemma 3 270M model (~292 MB) from the Ollama library so
+      # macOS runs an official Google Gemma model reliably within the runner limits.
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma3:270m' }}
