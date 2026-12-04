@@ -14,7 +14,6 @@ from maca.agents.researcher import (
 )
 from maca.agents.reviewer import ReviewerAgent
 from maca.agents.spec import SpecAgent
-from maca.jsonrpc.dispatcher import JsonRpcDispatcher
 from maca.models.local_gemma import LocalGemmaClient
 from maca.permissions import (
     APPROVED_WEBSITES_ENV,
@@ -289,7 +288,6 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
 
     def test_search_authoritative_sources_respects_website_permission(self):
         import httpx
-
         from maca.tools.web_access import WebAccessTool
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -333,28 +331,23 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             finally:
                 mock_client.close()
 
-    def test_jsonrpc_dispatcher_exposes_researcher_method(self):
+    def test_researcher_direct_consultation_records_trace(self):
+        from maca.agents.researcher import ResearcherAgent
+
         with tempfile.TemporaryDirectory() as tmp:
-            dispatcher = JsonRpcDispatcher()
-            self.assertIn("researcher.research", dispatcher.list_methods())
             with (
                 mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
             ):
-                res = dispatcher.dispatch(
-                    "researcher.research",
-                    {
-                        "query": "Recommended Python version",
-                        "repo_path": tmp,
-                        "task_name": "rpc-research",
-                        "caller_agent": "SpecWriter",
-                        "stage": "spec",
-                    },
+                researcher = ResearcherAgent(LocalGemmaClient(), repo_path=tmp)
+                res = researcher.research(
+                    query="Recommended Python version",
+                    caller_agent="SpecWriter",
+                    stage="spec",
+                    task_name="adk-research",
                 )
-            self.assertEqual(res["agent"], "researcher")
-            self.assertTrue(res["completed"])
-            self.assertTrue(res["trace"]["trace_id"].startswith("a2a-"))
-            self.assertEqual(len(load_research_traces(tmp, "rpc-research")), 1)
+            self.assertTrue(res.trace_id.startswith("a2a-"))
+            self.assertEqual(len(load_research_traces(tmp, "adk-research")), 1)
 
     def test_fruitfulness_outcome_tracking_distinguishes_fruitful_vs_unfruitful(self):
         from maca.research_trace import A2AResearchTrace, evaluate_research_fruitfulness

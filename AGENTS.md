@@ -12,7 +12,7 @@
 Whenever you make changes to this repository:
 1. **Sync Documentation in Real-Time**: Update `README.md`, `docs/architecture.md`, and other relevant docs as part of the same change.
 2. **Architecture & Agents**: Keep `docs/architecture.md` as the single source of truth for detailed per-stage Mermaid diagrams, agent responsibilities tables, and stage descriptions; keep `README.md` synced with the high-level stage overview and links to `docs/architecture.md`.
-3. **Directory Structures & Metadata**: Accurately document task metadata directories (e.g. `.maca/<task>/`), global user settings (`~/.maca/permissions.json`, `~/.maca/local_model.env`, `~/.maca/knowledge/`), and file formats (`plan.md`, `spec.md`, `<agent>.todo`, `progress.md`, `task.json`, `research_trace.json`).
+3. **Directory Structures & Metadata**: Accurately document task metadata directories (e.g. `.maca/<task>/`, `.maca/adk_sessions.db`, `.maca/traces.db`), global user settings (`~/.maca/permissions.json`, `~/.maca/local_model.env`, `~/.maca/knowledge/`), eval files (`eval/maca_quality.evalset.json`, `eval/test_config.json`), and file formats (`plan.md`, `spec.md`, `<agent>.todo`, `progress.md`, `task.json`, `research_trace.json`).
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 
 ## Validation
@@ -30,7 +30,10 @@ Or run individual steps manually via `uv run`:
 # 1. Run all unit tests
 uv run python -m unittest discover -s tests -v
 
-# 2. Linting and formatting checks
+# 2. Run ADK 2 output quality evals
+uv run python -m maca.eval_runner
+
+# 3. Linting and formatting checks
 uv run ruff check .
 uv run ruff format --check .
 
@@ -54,7 +57,10 @@ Or run individual steps manually via `uv run`:
 # 1. Run all unit tests
 uv run python -m unittest discover -s tests -v
 
-# 2. Linting and formatting checks
+# 2. Run ADK 2 output quality evals
+uv run python -m maca.eval_runner
+
+# 3. Linting and formatting checks
 uv run ruff check .
 uv run ruff format --check .
 

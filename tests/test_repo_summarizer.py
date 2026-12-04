@@ -4,7 +4,6 @@ from unittest import mock
 
 from maca.agents.planner import PlannerAgent
 from maca.context import TaskContext
-from maca.jsonrpc.dispatcher import JsonRpcDispatcher
 from maca.orchestrator import Orchestrator
 from maca.repo_summarizer import (
     build_repo_map,
@@ -358,47 +357,27 @@ class TestPlannerAndCodingIntegration(unittest.TestCase):
         self.assertIn("## Repository Structure Summary", called_prompt)
         self.assertIn("def login(user: str) -> bool: ...", called_prompt)
 
-    def test_planning_stage_passes_repo_map_in_ipc_payload(self):
+    def test_planning_stage_passes_repo_map_to_planner(self):
         self.orch.workspace.write_file(
             "service.py",
             "def authenticate(user: str) -> bool:\n    secret_body = True\n    return secret_body\n",
         )
         stage = PlanningStage(self.orch)
-        with mock.patch.object(
-            self.orch, "call_agent", return_value={"result": "- [MODIFY] service.py"}
-        ) as mock_call:
-            plan, repo_files = stage.plan_task(
-                task_description="Add MFA",
-                task_context=self.ctx,
-                client=None,
-                model_name="GEMMA",
-            )
-            self.assertEqual(plan, "- [MODIFY] service.py")
-            self.assertIn("service.py", repo_files)
-            sent_payload = mock_call.call_args[0][1]
-            self.assertIn("repo_map", sent_payload)
-            self.assertIn("### service.py", sent_payload["repo_map"])
-            self.assertIn("def authenticate(user: str) -> bool: ...", sent_payload["repo_map"])
-            self.assertNotIn("secret_body", sent_payload["repo_map"])
-
-    def test_jsonrpc_dispatcher_forwards_repo_map_to_planner(self):
-        dispatcher = JsonRpcDispatcher()
         fake_client = mock.MagicMock()
-        fake_client.generate.return_value = "- [MODIFY] app.py"
-        with mock.patch("maca.jsonrpc.dispatcher.get_model_client", return_value=fake_client):
-            res = dispatcher.dispatch(
-                "maca.agents.planner",
-                {
-                    "task_description": "Add health check",
-                    "repo_files": ["app.py"],
-                    "repo_map": "### app.py\ndef start() -> None: ...",
-                    "repo_path": self.temp_dir.name,
-                },
-            )
-        self.assertEqual(res["result"], "- [MODIFY] app.py")
+        fake_client.generate.return_value = "- [MODIFY] service.py"
+        plan, repo_files = stage.plan_task(
+            task_description="Add MFA",
+            task_context=self.ctx,
+            client=fake_client,
+            model_name="GEMMA",
+        )
+        self.assertEqual(plan, "- [MODIFY] service.py")
+        self.assertIn("service.py", repo_files)
         called_prompt = fake_client.generate.call_args[0][0]
         self.assertIn("## Repository Structure Summary", called_prompt)
-        self.assertIn("def start() -> None: ...", called_prompt)
+        self.assertIn("### service.py", called_prompt)
+        self.assertIn("def authenticate(user: str) -> bool: ...", called_prompt)
+        self.assertNotIn("secret_body", called_prompt)
 
     def test_coding_stage_collect_repo_files_default_vs_summarized_references(self):
         self.orch.workspace.write_file(

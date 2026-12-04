@@ -17,7 +17,6 @@ from unittest import mock
 from maca import maca_config as config
 from maca.agents.researcher import ResearcherAgent
 from maca.context import TaskContext
-from maca.jsonrpc.dispatcher import JsonRpcDispatcher
 from maca.knowledge_store import (
     KNOWLEDGE_DIR_ENV,
     KnowledgeEntry,
@@ -43,7 +42,6 @@ from maca.models.local_gemma import LocalGemmaClient
 from maca.orchestrator import Orchestrator
 from maca.research_trace import load_research_traces
 from maca.stages.common import (
-    build_agent_payload,
     build_tech_context_from_bootstrap,
     format_tech_context_block,
 )
@@ -1047,11 +1045,11 @@ class TestModelCutoffAndUniversalPropagation(unittest.TestCase):
                     self.assertIn("gradlew", reviewer_task_arg)
                     self.assertIn("Reject javax.* imports", reviewer_task_arg)
 
-                # Verify JSON-RPC dispatcher also injects role context if missing from task_description
-                dispatcher = JsonRpcDispatcher()
-                payload = build_agent_payload(orch, ctx, "GEMMA")
-                enriched = dispatcher._ensure_role_context(
-                    ctx.task, payload["context"], role="review"
+                # Verify format_bootstrap_task_description injects role context cleanly
+                from maca.stages.common import format_bootstrap_task_description
+
+                enriched = format_bootstrap_task_description(
+                    ctx.task, ctx.bootstrap_config, task_context=ctx, role="review"
                 )
                 self.assertIn("[Technology & Build Context]:", enriched)
                 self.assertIn("Reject javax.* imports", enriched)

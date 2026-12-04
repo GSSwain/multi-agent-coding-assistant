@@ -1,9 +1,11 @@
-import os
+"""ADK 2-backed WorkflowPipeline delegating execution to MacaAdkRunner & ADK Workflow."""
+
+from __future__ import annotations
+
 from typing import Any, Dict, List, Optional
 
-from maca import maca_config as config
+from maca.adk_runner import HitlHandler, MacaAdkRunner, WorkflowRunResult
 from maca.context import TaskContext
-from maca.models.router import ModelRouter
 from maca.stages.coding import CodingStage
 from maca.stages.common import build_agent_payload
 from maca.stages.planning import PlanningStage
@@ -11,20 +13,19 @@ from maca.stages.review import ReviewStage
 
 
 class WorkflowPipeline:
-    """Coordinates execution of multi-agent coding stages:
-
-    Classification -> Planning -> Spec & Approval -> Coding & Verification -> Review.
-    """
+    """Coordinates MACA's multi-agent coding stages via Google ADK 2 Workflow & Runner."""
 
     def __init__(self, orchestrator: Any):
         self.orch = orchestrator
         self.planning_stage = PlanningStage(orchestrator)
         self.coding_stage = CodingStage(orchestrator)
         self.review_stage = ReviewStage(orchestrator)
-
-    # -------------------------------------------------------------------------
-    # Backward-compatible delegate methods
-    # -------------------------------------------------------------------------
+        self.adk_runner = MacaAdkRunner(
+            orchestrator,
+            planning_stage=self.planning_stage,
+            coding_stage=self.coding_stage,
+            review_stage=self.review_stage,
+        )
 
     def _build_agent_payload(
         self, task_context: TaskContext, model_name: str, **kwargs: Any
@@ -55,301 +56,49 @@ class WorkflowPipeline:
             repo_files, plan, spec, summarize_references=summarize_references
         )
 
-    def _finalize_task(
+    def execute(
         self,
         task_description: str,
-        plan: str,
-        generated_files: Dict[str, str],
-        is_approved: bool,
-    ) -> None:
-        self.orch.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)
-        self.orch.conversation_history.append(f"User Request: {task_description}")
-        self.orch.conversation_history.append(f"Planner Implementation Steps:\n{plan}")
-        if not is_approved:
-            self.orch.conversation_history.append(
-                "Reviewer Decision: REVISION_FAILED (Staged in .maca, not applied to repository)"
-            )
-        elif config.SANDBOX_READ_ONLY:
-            self.orch.conversation_history.append(
-                "Files Created/Modified (Dry-Run Preview only): "
-                + ", ".join(generated_files.keys())
-            )
-            self.orch.conversation_history.append("Reviewer Decision: APPROVED")
-        else:
-            files_written = ", ".join(generated_files.keys()) if generated_files else "None"
-            self.orch.conversation_history.append(f"Files Modified/Created: {files_written}")
-            self.orch.conversation_history.append("Reviewer Decision: APPROVED")
-
-    def _update_store(self, task_id: Optional[str], **updates: Any) -> None:
-        task_store = getattr(self.orch, "task_store", None)
-        if task_id and task_store is not None:
-            task_store.update_task(task_id, **updates)
-
-    def execute(self, task_description: str, model_override: Optional[str] = None) -> None:
-        self.orch.display.show_task_header(
-            task_description, self.orch.repo_path, self.orch.allowed_directory
-        )
-
-        safe_task_name = self.orch.workspace.generate_task_slug(task_description)
-
-        task_context = TaskContext(
-            task=task_description,
-            task_name=safe_task_name,
-            repo_path=self.orch.repo_path,
-            allowed_directory=self.orch.allowed_directory,
-        )
-
-        # 1. Evaluate Complexity
-        complexity = self.planning_stage.classify_task(task_description, task_context)
-
-        task_store = getattr(self.orch, "task_store", None)
-        task_record = (
-            task_store.create_task(
-                task_description=task_description,
-                task_name=safe_task_name,
-                complexity=complexity,
-                model_override=model_override,
-            )
-            if task_store is not None
-            else None
-        )
-
-        self._run_stages(
-            task_description=task_description,
-            complexity=complexity,
-            task_context=task_context,
+        model_override: Optional[str] = None,
+        *,
+        skip_permission_gate: bool = True,
+        interactive: bool = True,
+        auto_approve_spec: bool = False,
+        hitl_handler: Optional[HitlHandler] = None,
+    ) -> WorkflowRunResult:
+        """Execute a coding task through the ADK 2 graph workflow."""
+        return self.adk_runner.run(
+            task_description,
             model_override=model_override,
-            task_record=task_record,
             is_resume=False,
+            skip_permission_gate=skip_permission_gate,
+            interactive=interactive,
+            auto_approve_spec=auto_approve_spec,
+            hitl_handler=hitl_handler,
         )
 
-    def resume(self, task_record: Dict[str, Any], model_override: Optional[str] = None) -> None:
-        """Resume a previously recorded task without re-classifying a 'continue' prompt."""
+    def resume(
+        self,
+        task_record: Dict[str, Any],
+        model_override: Optional[str] = None,
+        *,
+        skip_permission_gate: bool = True,
+        interactive: bool = True,
+        auto_approve_spec: bool = False,
+        hitl_handler: Optional[HitlHandler] = None,
+    ) -> WorkflowRunResult:
+        """Resume a previously recorded task via the ADK 2 workflow without re-classifying."""
         task_description = str(task_record["task_description"])
-        safe_task_name = str(
-            task_record.get("task_name") or self.orch.workspace.generate_task_slug(task_description)
-        )
         effective_model_override = (
             model_override if model_override is not None else task_record.get("model_override")
         )
-
-        self.orch.display.show_task_header(
-            f"[RESUMING] {task_description}",
-            self.orch.repo_path,
-            self.orch.allowed_directory,
-        )
-
-        task_context = TaskContext(
-            task=task_description,
-            task_name=safe_task_name,
-            repo_path=self.orch.repo_path,
-            allowed_directory=self.orch.allowed_directory,
-        )
-        if task_record.get("bootstrap_config"):
-            task_context.bootstrap_config = dict(task_record["bootstrap_config"])
-        if task_record.get("tech_context"):
-            task_context.tech_context = dict(task_record["tech_context"])
-        if task_record.get("model_coverage"):
-            task_context.model_coverage = dict(task_record["model_coverage"])
-        if task_record.get("version_examples"):
-            task_context.version_examples = dict(task_record["version_examples"])
-
-        complexity = task_record.get("complexity")
-        if not complexity:
-            complexity = self.planning_stage.classify_task(task_description, task_context)
-        else:
-            task_context.complexity = str(complexity)
-            self.orch.display.show_complexity(str(complexity))
-
-        task_id = task_record.get("task_id")
-        self._update_store(
-            task_id,
-            status="in_progress",
-            task_name=safe_task_name,
-            complexity=str(complexity),
+        return self.adk_runner.run(
+            task_description,
             model_override=effective_model_override,
-        )
-
-        self._run_stages(
-            task_description=task_description,
-            complexity=str(complexity),
-            task_context=task_context,
-            model_override=effective_model_override,
-            task_record=task_record,
             is_resume=True,
+            task_record=task_record,
+            skip_permission_gate=skip_permission_gate,
+            interactive=interactive,
+            auto_approve_spec=auto_approve_spec,
+            hitl_handler=hitl_handler,
         )
-
-    def _run_stages(
-        self,
-        task_description: str,
-        complexity: str,
-        task_context: TaskContext,
-        model_override: Optional[str] = None,
-        task_record: Optional[Dict[str, Any]] = None,
-        is_resume: bool = False,
-    ) -> None:
-        task_id = task_record.get("task_id") if task_record else None
-        plan_rel_path = (
-            str(task_record["plan_file"])
-            if task_record and task_record.get("plan_file")
-            else os.path.join(".maca", task_context.task_name, "plan.md")
-        )
-        spec_rel_path = (
-            str(task_record["spec_file"])
-            if task_record and task_record.get("spec_file")
-            else os.path.join(".maca", task_context.task_name, "spec.md")
-        )
-        abs_plan_path = os.path.join(self.orch.repo_path, plan_rel_path)
-        abs_spec_path = os.path.join(self.orch.repo_path, spec_rel_path)
-
-        try:
-            # 2. Select Model Client
-            model_name, client = ModelRouter.select_model(
-                complexity=complexity,
-                model_override=model_override,
-                is_gemini_online_fn=self.orch._is_gemini_online,
-                is_claude_online_fn=self.orch._is_claude_online,
-            )
-            self.orch.display.show_model_selection(model_name, model_override)
-
-            # 2.5 Clarify & 3. Planning Step (reuse saved plan on resume if present)
-            if is_resume and os.path.exists(abs_plan_path):
-                self.orch.display.show_step_header(
-                    "Step 1: Resuming with saved implementation plan...",
-                    plan_rel_path,
-                )
-                plan = self.orch.workspace.read_file(plan_rel_path)
-                task_context.plan = plan
-                repo_files = (
-                    [] if task_context.bootstrap_config else self.orch.workspace.list_files()
-                )
-            else:
-                if not (is_resume and task_context.bootstrap_config):
-                    bootstrap_config = self.planning_stage.clarify_task(
-                        task_description, task_context, client=client, model_name=model_name
-                    )
-                    if bootstrap_config:
-                        self._update_store(
-                            task_id,
-                            stage="clarified",
-                            bootstrap_config=bootstrap_config,
-                            tech_context=task_context.tech_context,
-                            model_coverage=task_context.model_coverage,
-                            version_examples=task_context.version_examples,
-                        )
-
-                plan, repo_files = self.planning_stage.plan_task(
-                    task_description, task_context, client, model_name
-                )
-                self._update_store(task_id, stage="planned", plan_file=plan_rel_path)
-
-            # 4. Specification Step (reuse saved spec on resume if present)
-            if complexity == "SIMPLE":
-                spec: Optional[str] = self.planning_stage.spec_task(
-                    task_description, plan, complexity, client, model_name, task_context
-                )
-            elif is_resume and os.path.exists(abs_spec_path):
-                self.orch.display.show_step_header(
-                    "Step 1.5: Resuming with saved technical specification...",
-                    spec_rel_path,
-                )
-                spec = self.orch.workspace.read_file(spec_rel_path)
-                task_context.spec = spec
-            else:
-                spec = self.planning_stage.spec_task(
-                    task_description, plan, complexity, client, model_name, task_context
-                )
-                if spec is None:
-                    self._update_store(
-                        task_id,
-                        status="paused",
-                        stage="spec_ready",
-                        spec_file=spec_rel_path,
-                    )
-                    return  # Cancelled by user
-                self._update_store(task_id, stage="spec_ready", spec_file=spec_rel_path)
-
-            if spec is None:
-                return
-
-            # 5. Coding & Completion Verification Loop
-            repo_files_content = self.coding_stage.collect_repo_files_content(
-                repo_files, plan, spec
-            )
-            generated_files, file_blocks = self.coding_stage.code_and_verify(
-                task_description=task_description,
-                plan=plan,
-                spec=spec,
-                complexity=complexity,
-                repo_files_content=repo_files_content,
-                client=client,
-                model_name=model_name,
-                task_context=task_context,
-            )
-            self._update_store(task_id, stage="coded", generated_files=list(generated_files.keys()))
-
-            # 6. Pre-Review Persistence to Disk
-            self.review_stage.persist_pre_review(
-                generated_files=generated_files,
-                file_blocks=file_blocks,
-                task_context=task_context,
-            )
-
-            # 7. Reviewer Audit Loop
-            coder_type = "SIMPLE" if complexity == "SIMPLE" else "SPEC"
-            is_approved, _ = self.review_stage.reviewer_loop(
-                client=client,
-                task_description=task_description,
-                plan=plan,
-                spec=spec,
-                generated_files=generated_files,
-                file_blocks=file_blocks,
-                repo_files_content=repo_files_content,
-                coder_type=coder_type,
-                model_name=model_name,
-                task_context=task_context,
-                run_coder_fn=self.coding_stage.run_coder_step,
-                apply_coder_update_fn=self.coding_stage.apply_coder_update,
-            )
-            self._update_store(
-                task_id, stage="reviewed", generated_files=list(generated_files.keys())
-            )
-
-            # 8. Promote Staged Files to Workspace upon Approval
-            if is_approved:
-                if generated_files:
-                    self.orch.workspace.flush_to_staging(task_context.task_name, generated_files)
-                _, promoted_records = self.orch.workspace.promote_staging_files(
-                    task_context.task_name,
-                    sandbox_read_only=config.SANDBOX_READ_ONLY,
-                    clean_staging=True,
-                )
-                if hasattr(self.orch.display, "show_promoted_files"):
-                    self.orch.display.show_promoted_files(
-                        promoted_records, self.orch.repo_path, config.SANDBOX_READ_ONLY
-                    )
-                self.orch.workspace.record_task_progress(
-                    task_context.task_name,
-                    "code_promoted",
-                    {
-                        "status": "PROMOTED" if not config.SANDBOX_READ_ONLY else "DRY_RUN",
-                        "files": list(generated_files.keys()),
-                        "context": task_context.to_dict(),
-                    },
-                    task_description=task_context.task,
-                )
-
-            # 9. Finalize Task
-            self._finalize_task(task_description, plan, generated_files, is_approved)
-            self._update_store(
-                task_id,
-                status="completed" if is_approved else "revision_failed",
-                stage="completed",
-                generated_files=list(generated_files.keys()),
-            )
-        except KeyboardInterrupt:
-            self._update_store(task_id, status="interrupted")
-            raise
-        except Exception:
-            self._update_store(task_id, status="failed")
-            raise

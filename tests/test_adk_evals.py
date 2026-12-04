@@ -1,0 +1,39 @@
+"""Tests for MACA's ADK 2 output quality evaluation suite."""
+
+import unittest
+
+from maca.eval_runner import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_EVALSET_PATH,
+    load_eval_config,
+    load_eval_set,
+    run_eval_suite,
+)
+from maca.eval_runner import (
+    main as eval_main,
+)
+
+
+class TestAdk2Evals(unittest.TestCase):
+    def test_evalset_and_config_validate_against_adk_schemas(self):
+        eval_set = load_eval_set(DEFAULT_EVALSET_PATH)
+        eval_cfg = load_eval_config(DEFAULT_CONFIG_PATH)
+        self.assertEqual(eval_set.eval_set_id, "maca_output_quality_v1")
+        self.assertGreaterEqual(len(eval_set.eval_cases), 4)
+        self.assertIsNotNone(eval_cfg.criteria)
+        self.assertEqual(eval_cfg.criteria["overall_pass_rate"], 1.0)
+
+    def test_run_eval_suite_passes_all_quality_thresholds(self):
+        summary = run_eval_suite(mock_mode=True, model_override="gemma")
+        self.assertTrue(summary.passed)
+        self.assertEqual(summary.overall_pass_rate, 1.0)
+        for case in summary.case_scores:
+            self.assertTrue(case.passed, msg=f"{case.eval_id} failed: {case.details}")
+
+    def test_eval_cli_returns_zero_on_pass(self):
+        exit_code = eval_main([])
+        self.assertEqual(exit_code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

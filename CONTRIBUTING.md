@@ -11,7 +11,7 @@ Thanks for your interest in contributing to this project.
 - **[`uv`](https://docs.astral.sh/uv/getting-started/installation/)**:
   - **macOS / Linux**: `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`)
   - **Windows (PowerShell)**: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` (or `winget install --id=astral-sh.uv -e`)
-- **Python 3.9+** (3.10+ recommended; or install via `uv python install 3.11`)
+- **Python 3.11+** (required by `google-adk` 2.x; install via `uv python install 3.11`)
 - **Git**
 
 ## Development setup

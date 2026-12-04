@@ -1,17 +1,17 @@
 # Agent Architecture Overview
 
-The **MACA** system is built around a single **Orchestrator** (`Orchestrator` + `WorkflowPipeline`) acting as the central coordinator for stage transitions, complemented by a **direct point-to-point A2A consultation channel** to `ResearcherAgent` (`BaseAgent.consult_researcher`) for authoritative technology/version verification with full traceability (`.maca/<task>/research_trace.json`).
+The **MACA** system is powered by a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** (`src/maca/adk_workflow.py`, exposed via `src/maca/agent.py` as `app = App(name="maca", root_agent=root_agent, resumability_config=ResumabilityConfig(is_resumable=True))`) executed through **`MacaAdkRunner`** (`src/maca/adk_runner.py`). All four coding stages, native **Human-in-the-Loop (`RequestInput`)** gates, and cyclic verification/review loops run as first-class ADK 2 workflow nodes, complemented by a **direct point-to-point A2A consultation channel** to `ResearcherAgent` (`BaseAgent.consult_researcher`) with full traceability (`.maca/<task>/research_trace.json`) and local OpenTelemetry span recording (`.maca/traces.db`).
 
 ## High-Level Workflow Stages
 
-At a high level, every coding request moves through four cohesive stages backed by shared cross-cutting runtime services and direct point-to-point research consultation:
+At a high level, every coding request moves through four cohesive ADK 2 workflow stages backed by shared cross-cutting runtime services and direct point-to-point research consultation:
 
 ```mermaid
 flowchart LR
-    User(["User Prompt\n(CLI / REPL)"]) --> S0["Stage 0: Intake & Routing\nIntent, Resume, Complexity, Model"]
-    S0 --> S1["Stage 1: Planning & Spec\nPlanningStage"]
-    S1 --> S2["Stage 2: Coding & Verification\nCodingStage"]
-    S2 --> S3["Stage 3: Review & Promotion\nReviewStage"]
+    User(["User Prompt\n(Console CLI or ADK Web UI)"]) --> S0["Stage 0: Intake & Routing\nADK HITL Permission, Intent, Resume, Complexity, Model"]
+    S0 --> S1["Stage 1: Planning & Spec\nClarify, Plan, Spec + ADK HITL Spec Approval"]
+    S1 --> S2["Stage 2: Coding & Verification\nCoder <-> Verifier ADK Cyclic Edge"]
+    S2 --> S3["Stage 3: Review & Promotion\nStaging, Reviewer <-> Coder Revision, Promote"]
     S3 --> Done(["Workspace Updated\n& Task Recorded"])
 
     Researcher["ResearcherAgent + WebAccessTool\n(httpx + Microsoft markitdown\nOfficial Sources Only + Approved Websites\n+ .maca/<task>/research_trace.json)"]
@@ -19,10 +19,10 @@ flowchart LR
     S2 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
     S3 <-->|"Direct A2A\n(mandatory on local LLM)"| Researcher
 
-    subgraph CrossCutting ["Cross-Cutting Runtime Workflows (Active Across All Stages)"]
-        IPC["JsonRpcService\n(Persistent stdio worker)"]
-        Budget["TokenBudgeter\n(Pre-flight context cap)"]
-        Compact["HistoryCompactor & TaskContext\n(Rolling summary & IPC dedup)"]
+    subgraph CrossCutting ["ADK 2 Cross-Cutting Runtime (Active Across All Stages)"]
+        ADK["ADK 2 Workflow + MacaAdkRunner\n(Graph edges, RequestInput HITL, SqliteSessionService)"]
+        OTEL["Telemetry & Local Dev UI\n(SqliteSpanExporter -> .maca/traces.db, adk web src)"]
+        Budget["TokenBudgeter & HistoryCompactor\n(Pre-flight context cap & rolling summaries)"]
         WS["WorkspaceManager & TaskStore\n(Sandbox I/O, staging, .maca/ state)"]
     end
 
@@ -334,13 +334,16 @@ uv run mypy src
 # 4. Security vulnerability audit
 uv run bandit -c pyproject.toml -r src/
 
-# 5. E2E tests (gates on Ollama readiness)
+# 5. ADK 2 output quality eval suite
+uv run python -m maca.eval_runner
+
+# 6. E2E tests (gates on Ollama readiness)
 uv run python local/scripts/validate_ollama_e2e.py
 ```
 
 Single one-liner:
 ```sh
-uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/ && uv run python local/scripts/validate_ollama_e2e.py
+uv run python -m unittest discover -s tests -v && uv run python -m maca.eval_runner && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/ && uv run python local/scripts/validate_ollama_e2e.py
 ```
 
 ### Windows (PowerShell)

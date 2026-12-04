@@ -13,7 +13,6 @@ from maca import maca_config as config
 from maca.agents.coder import SimpleCoderAgent
 from maca.context import TaskContext
 from maca.health import BackendHealthService
-from maca.jsonrpc.client import JsonRpcClient
 from maca.main import _apply_target_input, parse_interactive_command
 from maca.models.local_gemma import LocalGemmaClient
 from maca.orchestrator import Orchestrator
@@ -279,43 +278,28 @@ class TestCrossOsSubprocessAndHealth(unittest.TestCase):
             config.MOCK_GEMMA_FALLBACK = old_mock
 
 
-class TestCrossOsJsonRpcAndCli(unittest.TestCase):
-    def test_jsonrpc_client_uses_sys_executable_and_utf8_subprocess(self):
-        client = JsonRpcClient()
-        self.assertEqual(client.python_executable, sys.executable)
-
-        env = client._get_worker_env()
-        self.assertEqual(env.get("PYTHONIOENCODING"), "utf-8")
-        self.assertEqual(env.get("PYTHONUTF8"), "1")
-
-        fake_proc = mock.MagicMock()
-        fake_proc.poll.return_value = None
-        fake_proc.stdout.readline.return_value = ""
-        with mock.patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
-            client._ensure_worker()
-            called_args = mock_popen.call_args.args[0]
-            called_kwargs = mock_popen.call_args.kwargs
-            self.assertEqual(called_args, [sys.executable, "-m", "maca.jsonrpc.server"])
-            self.assertEqual(called_kwargs.get("encoding"), "utf-8")
-            self.assertEqual(called_kwargs.get("errors"), "replace")
-            client.close()
-
-    def test_jsonrpc_unicode_roundtrip(self):
-        old_mock = os.environ.get("MOCK_GEMMA_FALLBACK")
-        os.environ["MOCK_GEMMA_FALLBACK"] = "true"
+class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
+    def test_adk_workflow_unicode_roundtrip(self):
+        old_mock = config.MOCK_GEMMA_FALLBACK
+        old_researcher = config.RESEARCHER_MODE
+        config.MOCK_GEMMA_FALLBACK = True
+        config.RESEARCHER_MODE = "off"
         try:
-            with JsonRpcClient() as client:
-                res = client.call(
-                    "task_classifier.classify",
-                    {"task_description": "Create ✓ café λ helper in app.py"},
+            with tempfile.TemporaryDirectory() as tmpdir:
+                orch = Orchestrator(repo_path=tmpdir)
+                res = orch.run_task(
+                    "Create ✓ café λ helper in app.py",
+                    model_override="gemma",
+                    skip_permission_gate=True,
+                    interactive=False,
+                    auto_approve_spec=True,
                 )
-                self.assertTrue(res.get("completed"))
-                self.assertIn(res.get("result"), ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"))
+                self.assertEqual(res.status, "completed")
+                self.assertIn(res.complexity, ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"))
+                self.assertTrue(os.path.exists(os.path.join(tmpdir, ".maca", "adk_sessions.db")))
         finally:
-            if old_mock is not None:
-                os.environ["MOCK_GEMMA_FALLBACK"] = old_mock
-            else:
-                os.environ.pop("MOCK_GEMMA_FALLBACK", None)
+            config.MOCK_GEMMA_FALLBACK = old_mock
+            config.RESEARCHER_MODE = old_researcher
 
     def test_apply_target_input_handles_windows_relative_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:

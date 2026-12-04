@@ -11,11 +11,8 @@ from maca.repo_summarizer import (
 from maca.rich_compat import Console
 from maca.stages.common import (
     _get_orch_attr,
-    _is_mock,
-    build_agent_payload,
     format_bootstrap_task_description,
 )
-from maca.stages.nudge import NudgeLoopRunner
 
 console = Console()
 
@@ -100,45 +97,26 @@ class CodingStage:
 
         effective_task = task_description if not nudge else f"{task_description}\n\nNudge: {nudge}"
 
-        if _is_mock(spec_coder_cls) or _is_mock(simple_coder_cls) or _is_mock(coder.run):
-            if coder_type == "SIMPLE":
-                coder_response = coder.run(
-                    task_description=effective_task,
-                    plan=plan,
-                    repo_files_content=repo_files_content,
-                    history=self.orch.conversation_history,
-                    task_name=task_context.task_name,
-                    nudge=nudge,
-                )
-            else:
-                coder_response = coder.run(
-                    task_description=effective_task,
-                    spec=spec,
-                    repo_files_content=repo_files_content,
-                    history=self.orch.conversation_history,
-                    task_name=task_context.task_name,
-                    nudge=nudge,
-                )
-            files = coder.parse_files(coder_response)
-            file_blocks = self.orch.workspace.compute_file_blocks(files, repo_files_content)
-        else:
-            payload = build_agent_payload(
-                self.orch,
-                task_context,
-                model_name,
-                coder_type=coder_type,
+        if coder_type == "SIMPLE":
+            coder_response = coder.run(
                 task_description=effective_task,
                 plan=plan,
-                spec=spec,
                 repo_files_content=repo_files_content,
+                history=self.orch.conversation_history,
+                task_name=task_context.task_name,
                 nudge=nudge,
             )
-            coder_result = self.orch.call_agent("maca.agents.coder", payload)
-            coder_response = coder_result.get("result", "")
-            files = coder_result.get("files", {})
-            file_blocks = coder_result.get(
-                "file_blocks"
-            ) or self.orch.workspace.compute_file_blocks(files, repo_files_content)
+        else:
+            coder_response = coder.run(
+                task_description=effective_task,
+                spec=spec,
+                repo_files_content=repo_files_content,
+                history=self.orch.conversation_history,
+                task_name=task_context.task_name,
+                nudge=nudge,
+            )
+        files = coder.parse_files(coder_response)
+        file_blocks = self.orch.workspace.compute_file_blocks(files, repo_files_content)
 
         return files, file_blocks, coder_response
 
@@ -232,33 +210,31 @@ class CodingStage:
                 f"Please continue implementing the missing parts and output the complete updated files."
             )
             delta_files = build_delta_file_context(repo_files_content, generated_files, feedback)
-            updated_blocks = NudgeLoopRunner.run_nudge_iteration(
-                run_coder_fn=self.run_coder_step,
-                apply_update_fn=lambda updated_files, summary_label, persist_changes: (
-                    self.apply_coder_update(
+            console.print("[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]")
+            with console.status(
+                "[bold yellow]Coder Agent is continuing implementation based on todo list...",
+                spinner="dots",
+            ):
+                updated_files, _, _ = self.run_coder_step(
+                    coder_type=coder_type,
+                    task_description=task_description,
+                    plan=plan,
+                    spec=spec,
+                    repo_files_content=delta_files,
+                    client=client,
+                    model_name=model_name,
+                    task_context=task_context,
+                    nudge=nudge_prompt,
+                )
+                if updated_files:
+                    file_blocks = self.apply_coder_update(
                         updated_files=updated_files,
                         generated_files=generated_files,
                         repo_files_content=repo_files_content,
                         task_context=task_context,
-                        summary_label=summary_label,
-                        persist_changes=persist_changes,
+                        summary_label="finish the task",
+                        persist_changes=False,
                     )
-                ),
-                nudge_prompt=nudge_prompt,
-                nudge_label="finish the task",
-                spinner_message="Coder Agent is continuing implementation based on todo list...",
-                persist_changes=False,
-                coder_type=coder_type,
-                task_description=task_description,
-                plan=plan,
-                spec=spec,
-                repo_files_content=delta_files,
-                client=client,
-                model_name=model_name,
-                task_context=task_context,
-            )
-            if updated_blocks:
-                file_blocks = updated_blocks
 
         return generated_files, file_blocks
 

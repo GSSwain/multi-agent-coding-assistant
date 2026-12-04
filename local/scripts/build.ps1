@@ -114,8 +114,9 @@ try {
     Write-Host "=== [4/6] Bandit security audit ==="
     Invoke-InEnv -Command "bandit" -Arguments @("-c", "pyproject.toml", "-r", "src/") -ErrorMessage "Build failed: Bandit security issues found."
 
-    Write-Host "=== [5/6] Unit tests ==="
+    Write-Host "=== [5/6] Unit tests & ADK 2 output quality evals ==="
     Invoke-InEnv -Command "python" -Arguments @("-m", "unittest", "discover", "-s", "tests", "-v") -ErrorMessage "Build failed: Unit tests failed."
+    Invoke-InEnv -Command "python" -Arguments @("-m", "maca.eval_runner") -ErrorMessage "Build failed: ADK 2 output quality evals failed."
 
     if ($SkipE2E) {
         Write-Host "=== [6/6] Skipping Ollama E2E validation (-SkipE2E) ==="

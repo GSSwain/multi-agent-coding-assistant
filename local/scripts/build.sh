@@ -106,8 +106,9 @@ run_in_env mypy src
 echo "=== [4/6] Bandit security audit ==="
 run_in_env bandit -c pyproject.toml -r src/
 
-echo "=== [5/6] Unit tests ==="
+echo "=== [5/6] Unit tests & ADK 2 output quality evals ==="
 run_in_env python -m unittest discover -s tests -v
+run_in_env python -m maca.eval_runner
 
 if [ "$SKIP_E2E" -eq 1 ]; then
   echo "=== [6/6] Skipping Ollama E2E validation (--skip-e2e) ==="
