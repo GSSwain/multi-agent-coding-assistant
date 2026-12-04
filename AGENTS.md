@@ -16,6 +16,8 @@ Whenever you make changes to this repository:
 4. **Validation Deliverable**: Documentation updates are mandatory criteria for passing review alongside code tests and audits.
 
 ## Validation
+Environment and dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv` (if you update dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`).
+
 Before submitting changes, run the full local CI-parity build script — which mirrors the cross-OS GitHub Actions CI workflows (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`): `ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and E2E tests without `--mock`:
 
 ### Linux / Unix (and macOS)
@@ -23,23 +25,23 @@ Before submitting changes, run the full local CI-parity build script — which m
 ./local/scripts/build.sh
 ```
 
-Or run individual steps manually:
+Or run individual steps manually via `uv run`:
 ```sh
 # 1. Run all unit tests
-PYTHONPATH=src python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 
 # 2. Linting and formatting checks
-ruff check .
-ruff format --check .
+uv run ruff check .
+uv run ruff format --check .
 
 # 3. Static type analysis
-mypy src
+uv run mypy src
 
 # 4. Security vulnerability audit
-bandit -c pyproject.toml -r src/
+uv run bandit -c pyproject.toml -r src/
 
 # 5. E2E tests (gates on Ollama readiness, no --mock)
-PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
+uv run python local/scripts/validate_ollama_e2e.py
 ```
 
 ### Windows (PowerShell)
@@ -47,23 +49,23 @@ PYTHONPATH=src python local/scripts/validate_ollama_e2e.py
 .\local\scripts\build.ps1
 ```
 
-Or run individual steps manually:
+Or run individual steps manually via `uv run`:
 ```powershell
 # 1. Run all unit tests
-$env:PYTHONPATH="src"; python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 
 # 2. Linting and formatting checks
-ruff check .
-ruff format --check .
+uv run ruff check .
+uv run ruff format --check .
 
 # 3. Static type analysis
-mypy src
+uv run mypy src
 
 # 4. Security vulnerability audit
-bandit -c pyproject.toml -r src/
+uv run bandit -c pyproject.toml -r src/
 
 # 5. E2E tests (gates on Ollama readiness, no --mock)
-$env:PYTHONPATH="src"; python local/scripts/validate_ollama_e2e.py
+uv run python local/scripts/validate_ollama_e2e.py
 ```
 
-> **Flags & offline fallback:** Pass `--skip-e2e` (`-SkipE2E` on Windows) for a fast static + unit-test loop during iteration, or `--model <name> --pull` (`-Model <name> -Pull`) to target a specific Ollama model. Only in strictly offline environments where Ollama cannot run, you can smoke-test CLI wiring with `printf "y\n" | PYTHONPATH=src python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. E2E tests are required whenever Ollama is available and always run in CI.
+> **Flags & offline fallback:** Pass `--skip-e2e` (`-SkipE2E` on Windows) for a fast static + unit-test loop during iteration, or `--model <name> --pull` (`-Model <name> -Pull`) to target a specific Ollama model. Only in strictly offline environments where Ollama cannot run, you can smoke-test CLI wiring with `printf "y\n" | uv run --no-sync python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. E2E tests are required whenever Ollama is available and always run in CI.

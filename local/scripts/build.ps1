@@ -2,7 +2,7 @@
 .SYNOPSIS
     Local CI-parity build & validation script for Windows (PowerShell).
 .DESCRIPTION
-    Mirrors .github/workflows/reusable-test.yml (ci-windows.yml):
+    Mirrors .github/workflows/reusable-test.yml (ci-windows.yml) using uv:
       1. Ruff lint & format checks
       2. Mypy static type analysis
       3. Bandit security audit
@@ -26,6 +26,24 @@ $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
+function Find-Uv {
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    foreach ($candidate in @(
+        (Join-Path $HOME ".local\bin\uv.exe"),
+        (Join-Path $HOME ".cargo\bin\uv.exe")
+    )) {
+        if (Test-Path $candidate) {
+            $dir = Split-Path -Parent $candidate
+            $env:PATH = "$dir;$env:PATH"
+            return $candidate
+        }
+    }
+    return $null
+}
+
 function Invoke-Checked {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -45,24 +63,34 @@ function Invoke-Checked {
 
 Push-Location $RootDir
 try {
+    $UvExe = Find-Uv
     $VenvScripts = Join-Path $RootDir ".venv\Scripts"
     $VenvPython = Join-Path $VenvScripts "python.exe"
-    if (Test-Path $VenvPython) {
+    $HasVenv = Test-Path $VenvPython
+
+    if ($null -eq $UvExe -and -not $HasVenv) {
+        [Console]::Error.WriteLine("uv not found. Install uv (https://docs.astral.sh/uv/) and run .\local\scripts\install.ps1 (or: uv sync) first.")
+        exit 1
+    }
+
+    if ($null -eq $UvExe -and $HasVenv) {
         $env:PATH = "$VenvScripts;$env:PATH"
-        $PythonExe = $VenvPython
-        $RuffExe = Join-Path $VenvScripts "ruff.exe"
-        $MypyExe = Join-Path $VenvScripts "mypy.exe"
-        $BanditExe = Join-Path $VenvScripts "bandit.exe"
-    } else {
-        $PythonCmd = Get-Command python -ErrorAction SilentlyContinue
-        if ($null -eq $PythonCmd) {
-            [Console]::Error.WriteLine("Python 3.9+ not found. Run .\local\scripts\install.ps1 first.")
-            exit 1
+    }
+
+    function Invoke-InEnv {
+        param(
+            [Parameter(Mandatory = $true)][string]$Command,
+            [string[]]$Arguments = @(),
+            [string]$ErrorMessage = ""
+        )
+        if ($null -ne $UvExe) {
+            $syncFlag = if (Test-Path $VenvPython) { "--no-sync" } else { "--locked" }
+            $uvArgs = @("run", $syncFlag, $Command) + $Arguments
+            Invoke-Checked -FilePath $UvExe -Arguments $uvArgs -ErrorMessage $ErrorMessage
+        } else {
+            $exe = if ($Command -eq "python") { $VenvPython } else { Join-Path $VenvScripts "$Command.exe" }
+            Invoke-Checked -FilePath $exe -Arguments $Arguments -ErrorMessage $ErrorMessage
         }
-        $PythonExe = $PythonCmd.Source
-        $RuffExe = "ruff"
-        $MypyExe = "mypy"
-        $BanditExe = "bandit"
     }
 
     $SrcDir = Join-Path $RootDir "src"
@@ -75,19 +103,19 @@ try {
     $env:PYTHONIOENCODING = "utf-8"
 
     Write-Host "=== [1/6] Ruff lint check ==="
-    Invoke-Checked -FilePath $RuffExe -Arguments @("check", ".") -ErrorMessage "Build failed: Ruff linting errors found."
+    Invoke-InEnv -Command "ruff" -Arguments @("check", ".") -ErrorMessage "Build failed: Ruff linting errors found."
 
     Write-Host "=== [2/6] Ruff format check ==="
-    Invoke-Checked -FilePath $RuffExe -Arguments @("format", "--check", ".") -ErrorMessage "Build failed: Ruff formatting differences found."
+    Invoke-InEnv -Command "ruff" -Arguments @("format", "--check", ".") -ErrorMessage "Build failed: Ruff formatting differences found."
 
     Write-Host "=== [3/6] Mypy static type check ==="
-    Invoke-Checked -FilePath $MypyExe -Arguments @("src") -ErrorMessage "Build failed: Mypy type-checking errors found."
+    Invoke-InEnv -Command "mypy" -Arguments @("src") -ErrorMessage "Build failed: Mypy type-checking errors found."
 
     Write-Host "=== [4/6] Bandit security audit ==="
-    Invoke-Checked -FilePath $BanditExe -Arguments @("-c", "pyproject.toml", "-r", "src/") -ErrorMessage "Build failed: Bandit security issues found."
+    Invoke-InEnv -Command "bandit" -Arguments @("-c", "pyproject.toml", "-r", "src/") -ErrorMessage "Build failed: Bandit security issues found."
 
     Write-Host "=== [5/6] Unit tests ==="
-    Invoke-Checked -FilePath $PythonExe -Arguments @("-m", "unittest", "discover", "-s", "tests", "-v") -ErrorMessage "Build failed: Unit tests failed."
+    Invoke-InEnv -Command "python" -Arguments @("-m", "unittest", "discover", "-s", "tests", "-v") -ErrorMessage "Build failed: Unit tests failed."
 
     if ($SkipE2E) {
         Write-Host "=== [6/6] Skipping Ollama E2E validation (-SkipE2E) ==="
@@ -105,10 +133,10 @@ try {
     }
 
     Write-Host "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
-    Invoke-Checked -FilePath $PythonExe -Arguments ($E2EBaseArgs + @("--gate-only")) -ErrorMessage "Build failed: Ollama readiness gate failed."
+    Invoke-InEnv -Command "python" -Arguments ($E2EBaseArgs + @("--gate-only")) -ErrorMessage "Build failed: Ollama readiness gate failed."
 
     Write-Host "=== [6b/6] E2E tests ==="
-    Invoke-Checked -FilePath $PythonExe -Arguments $E2EBaseArgs -ErrorMessage "Build failed: E2E tests failed."
+    Invoke-InEnv -Command "python" -Arguments $E2EBaseArgs -ErrorMessage "Build failed: E2E tests failed."
 
     Write-Host "Local build passed (all static checks, unit tests, and E2E tests)."
 } finally {

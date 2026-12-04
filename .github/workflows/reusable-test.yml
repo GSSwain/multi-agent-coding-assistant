@@ -24,27 +24,25 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: '3.11'
+          enable-cache: true
+          python-version: "3.11"
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install hatchling
-          python -m pip install -e .
-          python -m pip install -r requirements-dev.txt
+        run: uv sync --locked
       - name: Run static analysis
         run: |
-          ruff check .
-          ruff format --check .
-          mypy src/
-          bandit -c pyproject.toml -r src/
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          uv run --no-sync mypy src/
+          uv run --no-sync bandit -c pyproject.toml -r src/
       - name: Run unit tests
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
-        run: python -m unittest discover -s tests -v
+        run: uv run --no-sync python -m unittest discover -s tests -v
 
   e2e-ollama:
     name: E2E Tests (${{ inputs.os }})
@@ -54,18 +52,17 @@ jobs:
     env:
       MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
       OLLAMA_API_URL: http://127.0.0.1:11434
-      OLLAMA_NUM_CTX: ${{ inputs.os == 'macos-latest' && '2048' || '4096' }}
+      OLLAMA_NUM_CTX: "4096"
       OLLAMA_TIMEOUT_SECONDS: "240"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: '3.11'
+          enable-cache: true
+          python-version: "3.11"
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install hatchling
-          python -m pip install -e .
+        run: uv sync --locked --no-dev
       - name: Cache Ollama models
         uses: actions/cache@v4
         with:
@@ -98,7 +95,8 @@ jobs:
           OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_THINK: "false"
-        run: python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1200 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+          MACA_RESEARCHER_MODE: "off"
+        run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1200 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
       - name: Upload E2E diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -107,4 +105,5 @@ jobs:
           path: |
             ${{ runner.temp }}/ollama.log
             ${{ runner.temp }}/maca-e2e-workspace
+          include-hidden-files: true
           if-no-files-found: ignore
