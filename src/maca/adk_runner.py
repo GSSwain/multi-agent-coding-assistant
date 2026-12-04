@@ -21,7 +21,7 @@ from maca.adk_workflow import (
     release_workflow_runtime,
 )
 from maca.rich_compat import Console, Prompt
-from maca.telemetry import configure_local_telemetry
+from maca.telemetry import close_local_telemetry, configure_local_telemetry
 
 console = Console()
 
@@ -250,6 +250,8 @@ class MacaAdkRunner:
             )
         finally:
             await runner.close()
+            if self.enable_telemetry:
+                close_local_telemetry()
             release_workflow_runtime(run_id)
 
     def run(

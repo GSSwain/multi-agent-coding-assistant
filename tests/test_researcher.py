@@ -288,6 +288,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
 
     def test_search_authoritative_sources_respects_website_permission(self):
         import httpx
+
         from maca.tools.web_access import WebAccessTool
 
         with tempfile.TemporaryDirectory() as tmp:

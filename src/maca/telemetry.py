@@ -109,6 +109,11 @@ def configure_local_telemetry(
         return None
 
 
+def close_local_telemetry() -> None:
+    """Close the active SQLite span exporter connection (required on Windows before cleanup)."""
+    _EXPORTER.set_db_path(None)
+
+
 def get_tracer() -> trace.Tracer:
     return trace.get_tracer("maca.adk_workflow")
 
