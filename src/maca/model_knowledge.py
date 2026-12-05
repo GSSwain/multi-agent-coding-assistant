@@ -27,6 +27,7 @@ _MODEL_FAMILY_CUTOFFS: Tuple[Tuple[str, date], ...] = (
     ("gemini-2.5", date(2025, 3, 1)),
     ("gemini-2.0", date(2024, 8, 1)),
     ("gemini-1.5", date(2024, 4, 1)),
+    ("claude-opus-5-5", date(2026, 6, 1)),
     ("claude-opus-4-8", date(2026, 3, 1)),
     ("claude-sonnet-4", date(2025, 3, 1)),
     ("claude-opus-4", date(2025, 3, 1)),

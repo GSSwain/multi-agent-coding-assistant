@@ -125,7 +125,7 @@ GEMINI_TIMEOUT = GEMINI_TIMEOUT_SECONDS
 CLAUDE_TIMEOUT = CLAUDE_TIMEOUT_SECONDS
 
 # Claude model to use for API calls
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-4-8")
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 
 # Gemini models to use for API calls:
 # - GEMINI_MODEL: default for MEDIUM complexity (and standard Gemini calls)

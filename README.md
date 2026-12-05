@@ -14,7 +14,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 - **Complexity-based hybrid routing:**
   - **Simple:** local **Gemma 4** via Ollama, auto-selected from host RAM (reserving 10 GB OS headroom).
   - **Medium:** Google Gemini 4 Hydrogen (`gemini-4-hydrogen`), falling back to Claude → local Gemma.
-  - **Complex / Very Complex:** Anthropic Claude (`claude-opus-4-8`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
+  - **Complex / Very Complex:** Anthropic Claude (`claude-opus-5-5`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
 - **8-Agent autonomous workflow with point-to-point research:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
   - **Clarifier** (greenfield framework Q&A using 24h-cached `~/.maca/knowledge/`, no hardcoded versions, full build-wrapper scaffolding)
@@ -128,7 +128,7 @@ export CLAUDE_API_KEY="your-claude-api-key"
 export GEMINI_MODEL="gemini-4-hydrogen"
 export GEMINI_COMPLEX_MODEL="gemini-4-neon"
 export GEMINI_TIMEOUT_SECONDS="120"
-export CLAUDE_MODEL="claude-opus-4-8"
+export CLAUDE_MODEL="claude-opus-5-5"
 export CLAUDE_TIMEOUT_SECONDS="120"
 export MACA_CONTEXT_TOKEN_BUDGET="16384"            # Optional global cap (0 disables)
 export MACA_GEMINI_CONTEXT_WINDOW="50000"
