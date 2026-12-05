@@ -18,7 +18,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 - **8-Agent autonomous workflow with point-to-point research:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
   - **Clarifier** (greenfield framework Q&A using 24h-cached `~/.maca/knowledge/`, no hardcoded versions, full build-wrapper scaffolding)
-  - **Researcher** (direct lookups against allowlisted official docs/registries via `httpx` + `markitdown`, gated by `~/.maca/permissions.json`, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
+  - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries via `httpx` + `markitdown` without permission prompts, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
   - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + human approval gate for `MEDIUM`+)
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
   - **Reviewer** (line-block audit of `.maca/<task>/staging/` ↔ revision loop → atomic workspace promotion)
@@ -29,7 +29,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 
 ## 🏗️ Architecture
 
-MACA runs a resumable multi-stage workflow ([adk_workflow.py](src/maca/adk_workflow.py), [adk_runner.py](src/maca/adk_runner.py)) with interactive approval gates, SQLite session checkpointing (`.maca/adk_sessions.db`), local OpenTelemetry tracing (`.maca/traces.db`), and an optional local Dev Web UI (`maca --ui`).
+MACA runs a resumable multi-stage workflow ([adk_workflow.py](src/maca/adk_workflow.py), [adk_runner.py](src/maca/adk_runner.py)) with interactive terminal approval gates, SQLite session checkpointing (`.maca/adk_sessions.db`), and local OpenTelemetry tracing (`.maca/traces.db`).
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -40,7 +40,7 @@ C4Context
 
     Boundary(local, "Local Machine (Default)") {
         System_Ext(workspace, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
-        System(maca, "MACA", "Local-first coding<br/>CLI & Web UI")
+        System(maca, "MACA", "Local-first coding<br/>CLI & REPL")
         System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
     }
 
@@ -49,7 +49,7 @@ C4Context
         System_Ext(registries, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
-    Rel(dev, maca, "CLI / UI")
+    Rel(dev, maca, "TTY")
     Rel(maca, workspace, "I/O")
     Rel(maca, ollama, "Local")
     Rel(maca, cloud, "Cloud")
@@ -151,7 +151,6 @@ All tasks are defined once in [pyproject.toml](pyproject.toml) via [`poethepoet`
 uv run poe build                                     # Full CI-parity (check + live Ollama E2E)
 uv run poe check                                     # Fast loop (lint, format, mypy, bandit, test, eval)
 uv run poe format                                    # Auto-format and fix import order
-uv run poe ui                                        # Launch local Dev Web UI (forwards --ui-port, --repo)
 uv run poe clean                                     # Remove local cache directories
 uv run poe --help                                    # List all tasks
 ```
@@ -175,11 +174,10 @@ uv run maca --model gemini "implement a custom tokenizer"       # Override model
 uv run maca --mock "create an event logging class in python"    # Offline simulated run
 uv run maca continue                                            # Resume recent task (.maca/tasks.json)
 uv run maca --clean                                             # Prune .maca/ task artifacts
-uv run maca --ui --repo .                                       # Launch local Dev Web UI (http://127.0.0.1:8000)
 uv run maca-eval                                                # Deterministic output quality evals
 uv run maca-eval --live --model gemma                           # Live output quality evals
 ```
 
 - **Tracing & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`).
-- **Permissions:** Workspace approvals and `approved_websites` (pre-approvable via `MACA_APPROVED_WEBSITES=pypi.org,registry.npmjs.org`) persist in `~/.maca/permissions.json` (`MACA_PERMISSIONS_FILE`).
+- **Permissions:** Workspace write approvals persist in `~/.maca/permissions.json` (`MACA_PERMISSIONS_FILE`). Allowlisted official docs and package registries are accessed automatically over HTTPS without prompting.
 - **Continuation window:** `maca continue` lists recent tasks within `MACA_CONTINUE_WINDOW_MINUTES` (default `5`) and reuses saved complexity, `plan.md`, and `spec.md`.

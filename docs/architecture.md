@@ -15,7 +15,7 @@ C4Context
 
     Boundary(local, "Local Machine (Default)") {
         System_Ext(fs, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
-        System(maca, "MACA", "Local-first coding<br/>CLI & Web UI")
+        System(maca, "MACA", "Local-first coding<br/>CLI & REPL")
         System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
     }
 
@@ -24,7 +24,7 @@ C4Context
         System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
-    Rel(dev, maca, "CLI / UI")
+    Rel(dev, maca, "TTY")
     Rel(maca, fs, "I/O")
     Rel(maca, ollama, "Local")
     Rel(maca, cloud, "Cloud")
@@ -45,11 +45,10 @@ C4Context
 C4Container
     title MACA — System Containers
 
-    Person(dev, "Developer", "CLI or browser")
+    Person(dev, "Developer", "Terminal / TTY")
 
     Container_Boundary(maca_app, "MACA Application (Local)") {
-        Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>--ui launcher")
-        Container(webui, "Local Dev Web UI", "Web UI", "Graph, sessions<br/>& traces (:8000)")
+        Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>interactive TTY")
         Container(runner, "Workflow Runner", "Python / SQLite", "Stages 0-3, HITL<br/>& OTel spans")
         ContainerDb(storage, "Workspace & .maca/", "FS / SQLite", "Repo, staging,<br/>DBs & ~/.maca/")
         Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
@@ -62,9 +61,7 @@ C4Container
     }
 
     Rel(dev, cli, "TTY")
-    Rel(dev, webui, "HTTP")
     Rel(cli, runner, "Run")
-    Rel(webui, runner, "Load")
     Rel(runner, storage, "State")
     Rel(runner, stages, "Stages")
     Rel(stages, storage, "I/O")
@@ -73,15 +70,13 @@ C4Container
     Rel(router, cloud, "Cloud")
 
     UpdateRelStyle(dev, cli, $offsetX="-24", $offsetY="0")
-    UpdateRelStyle(dev, webui, $offsetX="16", $offsetY="-12")
-    UpdateRelStyle(cli, runner, $offsetX="-24", $offsetY="0")
-    UpdateRelStyle(webui, runner, $offsetX="18", $offsetY="-10")
-    UpdateRelStyle(runner, storage, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(runner, stages, $offsetX="-28", $offsetY="0")
-    UpdateRelStyle(stages, storage, $offsetX="16", $offsetY="-10")
-    UpdateRelStyle(stages, router, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(router, ollama, $offsetX="-20", $offsetY="-10")
-    UpdateRelStyle(router, cloud, $offsetX="26", $offsetY="0")
+    UpdateRelStyle(cli, runner, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(runner, storage, $offsetX="-22", $offsetY="-10")
+    UpdateRelStyle(runner, stages, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(stages, storage, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(stages, router, $offsetX="20", $offsetY="-10")
+    UpdateRelStyle(router, ollama, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(router, cloud, $offsetX="20", $offsetY="-10")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -239,12 +234,12 @@ C4Component
 | Component | Module | Responsibility |
 | :--- | :--- | :--- |
 | **Orchestrator / Pipeline** | `maca.orchestrator`, `maca.pipeline` | High-level coordinator exposing `run_task()` / `resume_task()`. |
-| **Workflow Graph & Runner** | `maca.adk_workflow`, `maca.adk_runner`, `maca.agent` | Resumable multi-stage workflow graph, HITL approval gates, SQLite sessions (`.maca/adk_sessions.db`), and local Web UI export. |
+| **Workflow Graph & Runner** | `maca.adk_workflow`, `maca.adk_runner`, `maca.agent` | Resumable multi-stage workflow graph, HITL approval gates, and SQLite sessions (`.maca/adk_sessions.db`). |
 | **Telemetry** | `maca.telemetry` | Exports local OpenTelemetry spans to `.maca/traces.db` with explicit connection shutdown (`close_local_telemetry()`). |
 | **IntentClassifier / TaskStore** | `maca.intent`, `maca.task_store` | Detects `CONTINUE` vs `NEW_TASK` and tracks per-workspace task history in `.maca/tasks.json`. |
 | **TaskClassifierAgent** | `maca.agents.task_classifier` | Classifies complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`). |
 | **ClarifierAgent / Bootstrap** | `maca.agents.clarifier`, `maca.clarifier` | Detects greenfield bootstrapping, consults `~/.maca/knowledge/`, and elicits stack/version choices without hardcoded versions. |
-| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` + allowlisted registries/docs), repo manifest detector, and cutoff example synthesizer. |
+| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` auto-allowed for official registries/docs without prompts), repo manifest detector, and cutoff example synthesizer. |
 | **KnowledgeStore / ModelKnowledge** | `maca.knowledge_store`, `maca.model_knowledge` | Atomic `~/.maca/knowledge/` cache (24h TTL), model cutoff checks (`evaluate_model_tech_coverage`), and build-wrapper completeness rules. |
 | **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` for `MEDIUM`+ tasks. |
 | **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Generates `[FILE: path]` code (`SimpleCoder`/`SpecCoder`), verifies plan coverage, and audits modified line blocks. |

@@ -1,14 +1,13 @@
-"""Permission-gated open-source web access tool for MACA agents.
+"""Authoritative open-source web access tool for MACA agents.
 
 Uses ``httpx`` (Encode, BSD-3-Clause) for safe HTTP fetching with manual
 redirect-hop validation and Microsoft ``markitdown`` (MIT) for converting
 official documentation pages into clean LLM-ready Markdown.
 
-Every outbound request MUST pass two mandatory gates on the initial URL and on
-every HTTP redirect hop:
-1. ``is_authoritative_url(url)`` — strict HTTPS + curated official/authoritative domains.
-2. ``ensure_website_permission(url)`` — strong user approval persisted to
-   ``~/.maca/permissions.json`` (``approved_websites``).
+Every outbound request MUST pass ``is_authoritative_url(url)`` (strict HTTPS +
+curated official/authoritative vendor docs and primary package registries) on
+the initial URL and on every HTTP redirect hop. Allowlisted official sources
+are read automatically without interactive permission prompts.
 """
 
 import io
@@ -22,7 +21,6 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 import httpx
 
 from maca import maca_config as config
-from maca.permissions import ensure_website_permission
 
 # Strict allowlist of official vendor documentation and primary package registries.
 AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
@@ -282,15 +280,10 @@ class WebAccessTool:
         self._http_client = http_client
 
     def _authorize_url(self, url: str) -> bool:
-        """Enforce both authoritative allowlist and persistent user website permission."""
+        """Enforce the strict HTTPS authoritative-domain allowlist without prompting."""
         if not is_authoritative_url(url):
             raise ValueError(f"Blocked non-authoritative URL: {url}")
-        return ensure_website_permission(
-            url,
-            permissions_file=self.permissions_file,
-            prompt_fn=self.prompt_fn,
-            interactive=self.interactive,
-        )
+        return True
 
     def _safe_get(
         self,
@@ -299,7 +292,7 @@ class WebAccessTool:
         accept: str = "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
         max_bytes: Optional[int] = None,
     ) -> Optional[Tuple[str, bytes, str]]:
-        """Perform a GET request validating allowlist + permission on every redirect hop."""
+        """Perform a GET request validating the authoritative allowlist on every redirect hop."""
         current_url = url.strip()
         headers = {"Accept": accept, "User-Agent": _USER_AGENT}
         byte_limit = self.max_bytes if max_bytes is None else max(1024, int(max_bytes))
