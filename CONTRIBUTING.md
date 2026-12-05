@@ -14,10 +14,7 @@ uv run pre-commit install
 ## Pull Request Expectations
 - Keep changes small, focused, and covered by tests.
 - Sync `README.md` and `docs/architecture.md` in the same PR whenever architecture, agents, stages, CLI flags, config, or file outputs change.
-- Verify the full validation suite passes before submitting:
-  - **Linux / macOS:** `make build` or `./local/scripts/build.sh` (fast loop without E2E: `make check`)
-  - **Windows (PowerShell):** `.\local\scripts\build.ps1` (fast loop: `.\local\scripts\build.ps1 -SkipE2E`)
-  - **Manual gates (any OS):**
-    ```sh
-    uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/ && uv run python -m unittest discover -s tests -v && uv run python -m maca.eval_runner
-    ```
+- Verify the full validation suite passes before submitting (identical on Linux, macOS, and Windows via `poethepoet` in `pyproject.toml`):
+  - **Full CI-parity build:** `uv run poe build` (or `./local/scripts/build.sh` / `.\local\scripts\build.ps1`)
+  - **Fast loop (no E2E):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
+  - **Individual tasks:** `uv run poe lint`, `format-check`, `typecheck`, `audit`, `test`, `eval`, `e2e`

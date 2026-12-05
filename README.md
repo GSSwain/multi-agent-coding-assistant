@@ -142,26 +142,27 @@ export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override
 
 ### 5. Local Build, Tests & Static Analysis
 
-MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml` / `ci-windows.yml` with `gemma4:e2b`; `ci-macos.yml` with `gemma2:2b-instruct-q4_K_M`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`):
+MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml` / `ci-windows.yml` with `gemma4:e2b`; `ci-macos.yml` with `gemma2:2b-instruct-q4_K_M`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`).
+
+All tasks are defined once in [pyproject.toml](pyproject.toml) via [`poethepoet`](https://poethepoet.natn.io/) (installed automatically by `uv sync`) and run identically on **Linux, macOS, and Windows**:
 
 ```sh
-# Linux / macOS (Makefile or build.sh)
-make build                                           # Full CI-parity (check + live Ollama E2E)
-make check                                           # Fast loop (lint, format, mypy, bandit, test, eval)
-make format && make ui && make help                  # Format, launch local Web UI, list targets
-./local/scripts/build.sh --skip-e2e                  # Equivalent script invocation
+# Identical on Linux, macOS, and Windows (no make or extra tools required)
+uv run poe build                                     # Full CI-parity (check + live Ollama E2E)
+uv run poe check                                     # Fast loop (lint, format, mypy, bandit, test, eval)
+uv run poe format                                    # Auto-format and fix import order
+uv run poe ui                                        # Launch local Dev Web UI (forwards --ui-port, --repo)
+uv run poe clean                                     # Remove local cache directories
+uv run poe --help                                    # List all tasks
 ```
 
-```powershell
-# Windows (PowerShell)
-.\local\scripts\build.ps1                            # Full CI-parity build
-.\local\scripts\build.ps1 -SkipE2E                   # Fast loop without E2E
-```
-
-Standalone E2E runner (`local/scripts/validate_ollama_e2e.py`, cross-platform, supports `--start-server`, `--model`, `--pull`, `OLLAMA_TIMEOUT_SECONDS=120`, `OLLAMA_THINK=false`):
+Standalone E2E runner (`local/scripts/validate_ollama_e2e.py`, supports `--start-server`, `--model`, `--pull`, `--gate-only`, `OLLAMA_TIMEOUT_SECONDS=120`, `OLLAMA_THINK=false`):
 ```sh
-make e2e   # or: uv run python local/scripts/validate_ollama_e2e.py
+uv run poe e2e                                       # Readiness gate + live E2E
+uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama model
 ```
+
+*(Shell wrappers `./local/scripts/build.sh [--skip-e2e]` and `.\local\scripts\build.ps1 [-SkipE2E]` remain available and delegate directly to `uv run poe`.)*
 
 ---
 

@@ -12,20 +12,20 @@
 ## Validation
 Dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv`; if `pyproject.toml` changes, run `uv lock` and commit `uv.lock`.
 
-Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: Ruff lint/format, Mypy, Bandit, `unittest`, output quality evals, Ollama readiness gate, and live E2E without `--mock`) before submitting:
+Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: Ruff lint/format, Mypy, Bandit, `unittest`, output quality evals, Ollama readiness gate, and live E2E without `--mock`) identically across **Linux, macOS, and Windows** via `poethepoet` (`pyproject.toml`):
 
-- **Linux / macOS:** `make build` or `./local/scripts/build.sh` (fast loop without E2E: `make check` or `./local/scripts/build.sh --skip-e2e`; helpers: `make format`, `make ui`, `make help`)
-- **Windows (PowerShell):** `.\local\scripts\build.ps1` (fast loop without E2E: `.\local\scripts\build.ps1 -SkipE2E`)
+- **Full CI-parity build (all OS):** `uv run poe build` (wrappers: `./local/scripts/build.sh` or `.\local\scripts\build.ps1`)
+- **Fast loop without E2E (all OS):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
 
-Individual gates via `uv run` (any OS):
+Individual tasks (any OS):
 ```sh
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
-uv run bandit -c pyproject.toml -r src/
-uv run python -m unittest discover -s tests -v
-uv run python -m maca.eval_runner
-uv run python local/scripts/validate_ollama_e2e.py
+uv run poe lint
+uv run poe format-check
+uv run poe typecheck
+uv run poe audit
+uv run poe test
+uv run poe eval
+uv run poe e2e
 ```
 
-> **Flags & offline fallback:** Target a specific Ollama model with `--model <name> --pull` (`-Model <name> -Pull` on Windows, or `make e2e MODEL=<name> PULL=1`). Only in strictly offline environments where Ollama cannot run, smoke-test CLI wiring with `printf "y\n" | uv run --no-sync python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. Live E2E is required whenever Ollama is available and always runs in CI.
+> **Flags & offline fallback:** Target a specific Ollama model with `uv run poe e2e --model <name> --pull` (or `--model <name> --pull` on `build.sh`, `-Model <name> -Pull` on `build.ps1`). Only in strictly offline environments where Ollama cannot run, smoke-test CLI wiring with `printf "y\n" | uv run --no-sync python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. Live E2E is required whenever Ollama is available and always runs in CI.

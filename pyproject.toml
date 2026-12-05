@@ -28,6 +28,7 @@ dev = [
     "mypy>=1.0.0",
     "bandit>=1.7.0",
     "pre-commit>=3.5.0",
+    "poethepoet>=0.32.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -62,3 +63,53 @@ ignore_missing_imports = true
 [tool.bandit]
 exclude_dirs = ["tests", ".venv"]
 skips = ["B101", "B110", "B310", "B404", "B603", "B607"]
+
+[tool.poe]
+env = { PYTHONPATH = "src", PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8" }
+
+[tool.poe.tasks]
+sync = { cmd = "uv sync --locked", help = "Provision or update .venv from uv.lock" }
+lint = { cmd = "ruff check .", help = "Run Ruff linter" }
+format-check = { cmd = "ruff format --check .", help = "Verify Ruff formatting without modifying files" }
+typecheck = { cmd = "mypy src", help = "Run Mypy static type analysis on src/" }
+audit = { cmd = "bandit -c pyproject.toml -r src/", help = "Run Bandit security vulnerability audit on src/" }
+test = { cmd = "python -m unittest discover -s tests -v", help = "Run all unit tests" }
+eval = { cmd = "python -m maca.eval_runner", help = "Run output quality evaluation suite" }
+e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
+ui = { cmd = "maca --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
+
+[tool.poe.tasks.format]
+help = "Auto-format code and fix import order with Ruff"
+sequence = [
+    { cmd = "ruff check --fix ." },
+    { cmd = "ruff format ." },
+]
+
+[tool.poe.tasks.check]
+help = "Run all static checks, unit tests, and quality evals"
+sequence = ["lint", "format-check", "typecheck", "audit", "test", "eval"]
+
+[tool.poe.tasks.build]
+help = "Run full CI-parity pipeline (check + live Ollama E2E)"
+sequence = ["check", "e2e"]
+
+[tool.poe.tasks.clean]
+help = "Remove local Python, mypy, and ruff caches"
+imports = ["pathlib", "shutil"]
+expr = """
+(
+    None
+    if [
+        shutil.rmtree(p, ignore_errors=True)
+        for p in (
+            *map(pathlib.Path, (".mypy_cache", ".ruff_cache", "build", "dist")),
+            *pathlib.Path(".").glob("*.egg-info"),
+            *pathlib.Path("src").glob("*.egg-info"),
+            *pathlib.Path("src").rglob("__pycache__"),
+            *pathlib.Path("tests").rglob("__pycache__"),
+        )
+        if p.exists()
+    ]
+    else None
+)
+"""

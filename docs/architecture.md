@@ -272,20 +272,10 @@ C4Component
 
 ## Verification & Quality Gates
 
-Dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, output quality evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`).
+Dependencies and tasks are managed with `uv` + `poethepoet` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, output quality evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`).
 
-| Platform | Full CI-Parity Build | Fast Check (No E2E) |
+| Scope | Command (Linux / macOS / Windows) | Notes |
 | :--- | :--- | :--- |
-| **Linux / macOS** | `make build` or `./local/scripts/build.sh` | `make check` or `./local/scripts/build.sh --skip-e2e` |
-| **Windows (PowerShell)** | `.\local\scripts\build.ps1` | `.\local\scripts\build.ps1 -SkipE2E` |
-
-Individual `uv run` gates (any OS):
-```sh
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
-uv run bandit -c pyproject.toml -r src/
-uv run python -m unittest discover -s tests -v
-uv run python -m maca.eval_runner
-uv run python local/scripts/validate_ollama_e2e.py
-```
+| **Full CI-parity build** | `uv run poe build` | Static checks + tests + evals + live Ollama E2E (`build.sh` / `build.ps1` delegate here) |
+| **Fast check (no E2E)** | `uv run poe check` | `lint`, `format-check`, `typecheck`, `audit`, `test`, `eval` |
+| **Individual gates** | `uv run poe <task>` | `lint`, `format`, `format-check`, `typecheck`, `audit`, `test`, `eval`, `e2e`, `ui`, `clean` |
