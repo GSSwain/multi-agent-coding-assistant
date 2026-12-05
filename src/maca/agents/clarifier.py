@@ -62,6 +62,25 @@ _BOOTSTRAP_SIGNALS = (
     "frontend",
 )
 
+_EXPLICIT_NEW_PROJECT_SIGNALS = (
+    "bootstrap",
+    "scaffold",
+    "initialize a new",
+    "init a new",
+    "new project",
+    "new app",
+    "new service",
+    "new microservice",
+    "new sub-project",
+    "new subproject",
+    "create a new ",
+)
+
+
+def _is_explicit_new_project_scaffold(task_description: str) -> bool:
+    lowered = (task_description or "").strip().lower()
+    return any(sig in lowered for sig in _EXPLICIT_NEW_PROJECT_SIGNALS)
+
 
 class ClarifierAgent(BaseAgent):
     """Architecture Clarifier Agent.
@@ -494,8 +513,17 @@ class ClarifierAgent(BaseAgent):
         interactive: bool = True,
         task_name: Optional[str] = None,
         researched_knowledge: Optional[Dict[str, Any]] = None,
+        existing_tech_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, str]]:
         """Clarify architectural choices using global knowledge + ResearcherAgent + LLM fallback."""
+        if (
+            existing_tech_context
+            and existing_tech_context.get("is_greenfield") is False
+            and not _is_explicit_new_project_scaffold(task_description)
+        ):
+            self.last_bootstrap_research = None
+            return None
+
         effective_research = (
             researched_knowledge
             if researched_knowledge is not None

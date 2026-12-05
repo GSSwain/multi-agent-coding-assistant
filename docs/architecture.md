@@ -131,7 +131,7 @@ C4Component
 
 ### Stage 1: Planning and Specification (`PlanningStage`)
 
-Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` gated by human approval.
+Runs automatic sandboxed brownfield tech-stack discovery (`src/maca/tech_discovery.py`, preserving pinned manifest/lockfile versions with `is_greenfield = False`) or greenfield Clarifier Q&A, checks model training cutoffs via `ResearcherAgent`, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` gated by human approval.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -141,7 +141,7 @@ C4Component
     Person(dev, "Developer", "Q&A & spec sign-off")
 
     Container_Boundary(s1, "Stage 1: Planning & Specification") {
-        Component(clarify_n, "Clarifier", "Workflow Step", "Stack Q&A &<br/>cutoff check")
+        Component(clarify_n, "Clarifier & Discovery", "Workflow Step", "Brownfield scan,<br/>Q&A & cutoff")
         Component(researcher, "Researcher", "A2A / Registry", "24h knowledge &<br/>cutoff examples")
         Component(plan_n, "Planner", "Workflow Step", "Drafts structured<br/>plan.md")
         Component(spec_n, "Spec & Approval", "HITL Gate", "Drafts spec.md &<br/>pauses for review")
@@ -249,8 +249,8 @@ C4Component
 | **Telemetry** | `maca.telemetry` | Exports local OpenTelemetry spans to `.maca/traces.db` with explicit connection shutdown (`close_local_telemetry()`). |
 | **IntentClassifier / TaskStore** | `maca.intent`, `maca.task_store` | Detects `CONTINUE` vs `NEW_TASK` and tracks per-workspace task history in `.maca/tasks.json`. |
 | **TaskClassifierAgent** | `maca.agents.task_classifier` | Classifies complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`). |
-| **ClarifierAgent / Bootstrap** | `maca.agents.clarifier`, `maca.clarifier` | Detects greenfield bootstrapping, consults `~/.maca/knowledge/`, and elicits stack/version choices without hardcoded versions. |
-| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` auto-allowed for official registries/docs without prompts), repo manifest detector, and cutoff example synthesizer. |
+| **TechDiscovery / Clarifier** | `maca.tech_discovery`, `maca.agents.clarifier`, `maca.clarifier` | Sandboxed brownfield manifest/lockfile tech-stack discovery (`is_greenfield = False`, strict version fidelity) and greenfield bootstrap Q&A using `~/.maca/knowledge/`. |
+| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` auto-allowed for official registries/docs without prompts), brownfield/greenfield cutoff evaluator, and version-specific example synthesizer. |
 | **KnowledgeStore / ModelKnowledge** | `maca.knowledge_store`, `maca.model_knowledge` | Atomic `~/.maca/knowledge/` cache (24h TTL), model cutoff checks (`evaluate_model_tech_coverage`), and build-wrapper completeness rules. |
 | **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` for `MEDIUM`+ tasks. |
 | **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Generates `[FILE: path]` code (`SimpleCoder`/`SpecCoder`), verifies plan coverage, and audits modified line blocks. |
@@ -264,10 +264,11 @@ C4Component
 
 - **No Cross-Agent Calls (`tests/test_no_cross_agent_calls.py`)**: AST checks guarantee coding agents never directly import or call peer coding agents. Only `ResearcherAgent` may be consulted point-to-point via `BaseAgent.consult_researcher(...)`.
 - **Sandboxed Read/Write & Pre-Review Staging**: Reads are confined to `allowed_directory` (default `"."`); writes are confined to `repo_path`. All coder/revision outputs flush to `.maca/<task>/staging/` first and are promoted to the repo root only upon Reviewer `APPROVED` (or dry-run preview when `SANDBOX_READ_ONLY=true`).
-- **Bootstrap Knowledge, Build Wrappers & Model-Cutoff Awareness**:
+- **Brownfield Discovery, Bootstrap Knowledge & Model-Cutoff Awareness**:
+  - **Brownfield Tech Discovery (`src/maca/tech_discovery.py`)**: Automatically inspects manifests, lockfiles (`uv.lock`, `poetry.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `gradle/libs.versions.toml`), build wrappers, test/lint configs, and monorepo hints strictly within `repo_path` / `allowed_directory` (bounded reads, zero shell execution). Populates `TaskContext.tech_context` (`is_greenfield = False`), persists across `maca continue`, delivers to every agent across Stages 1–3, and strictly preserves pinned versions without silently upgrading.
   - `~/.maca/knowledge/<tech>.json` (`MACA_KNOWLEDGE_DIR`, `MACA_KNOWLEDGE_TTL_HOURS=24`) caches live versions, release dates, official sources, and examples from allowlisted registries (`endoflife.date`, `repo1.maven.org`, `api.adoptium.net`, `services.gradle.org`, `pypi.org`, `registry.npmjs.org`, `nodejs.org`, `go.dev`, `proxy.golang.org`, `crates.io`, `rubygems.org`, `repo.packagist.org`, `api.nuget.org`, `hex.pm`, `pub.dev`, `api.github.com`) plus dynamic LLM-guided discovery.
-  - Interactive version prompts accept researched defaults or custom versions; `ResearcherAgent.validate_bootstrap_compatibility(...)` checks model training coverage (`get_knowledge_cutoff()`, `MACA_MODEL_KNOWLEDGE_CUTOFF`) and injects role-targeted examples (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) whenever a target version post-dates the model cutoff.
-  - Enforces complete build scaffolding via `src/maca/model_knowledge.py` (Gradle `gradlew`/`gradlew.bat`, Maven `mvnw`/`mvnw.cmd`, Node/TS `package.json`/`tsconfig.json`, Python `pyproject.toml`, Go `go.mod`/`Makefile`, Rust `Cargo.toml`, .NET `*.csproj`, Ruby `Gemfile`, PHP `composer.json`, Elixir `mix.exs`, Dart `pubspec.yaml`, Swift `Package.swift`).
+  - Both greenfield (`ResearcherAgent.validate_bootstrap_compatibility(...)`) and brownfield (`ResearcherAgent.evaluate_brownfield_coverage(...)`) flows compare target/detected versions against the active model's training cutoff (`get_knowledge_cutoff()`, `MACA_MODEL_KNOWLEDGE_CUTOFF`) and inject role-targeted examples (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) whenever a version post-dates or cannot be verified against the cutoff.
+  - Enforces complete greenfield build scaffolding via `src/maca/model_knowledge.py` (Gradle `gradlew`/`gradlew.bat`, Maven `mvnw`/`mvnw.cmd`, Node/TS `package.json`/`tsconfig.json`, Python `pyproject.toml`, Go `go.mod`/`Makefile`, Rust `Cargo.toml`, .NET `*.csproj`, Ruby `Gemfile`, PHP `composer.json`, Elixir `mix.exs`, Dart `pubspec.yaml`, Swift `Package.swift`).
 - **Task Metadata & Compact Continuation**:
   - `.maca/adk_sessions.db` (sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
   - `format_compact_todo` (`src/maca/todo.py`) collapses completed `- [x]` steps (when `>= 2`) into a 1-line progress header on nudges while keeping full checklists on disk.

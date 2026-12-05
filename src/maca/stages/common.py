@@ -246,6 +246,45 @@ def format_tech_context_block(
             elif isinstance(val, str) and val.strip():
                 tc_lines.append(f"- {label}: {val.strip()}")
 
+        for list_label, list_key, cap in (
+            ("Languages", "languages", 6),
+            ("Frameworks", "frameworks", 6),
+            ("Test Frameworks", "test_frameworks", 6),
+            ("Linters / Type-Checkers", "linters", 6),
+            ("Repo Conventions", "conventions", 6),
+            ("Monorepo Packages", "monorepo_packages", 8),
+            ("Source Manifests", "source_manifests", 8),
+        ):
+            vals = tech_context.get(list_key)
+            if isinstance(vals, list) and vals:
+                if list_key in ("languages", "frameworks", "test_frameworks") and len(vals) <= 1:
+                    continue
+                tc_lines.append(f"- {list_label}: " + ", ".join(str(x) for x in vals[:cap]))
+
+        versions_map = tech_context.get("versions")
+        if (
+            isinstance(versions_map, dict)
+            and versions_map
+            and tech_context.get("is_greenfield") is False
+        ):
+            ver_parts = []
+            for slug, meta in list(versions_map.items())[:10]:
+                if not isinstance(meta, dict):
+                    continue
+                v_str = str(meta.get("version") or meta.get("declared") or "").strip()
+                if not v_str:
+                    continue
+                src = str(meta.get("source") or "").strip()
+                suffix = f" ({src})" if src and meta.get("pinned") == "true" else ""
+                ver_parts.append(f"{slug}={v_str}{suffix}")
+            if ver_parts:
+                tc_lines.append("- Pinned / Detected Versions: " + ", ".join(ver_parts))
+            tc_lines.append(
+                "- Strict Version Fidelity: Preserve the repository's existing detected/pinned "
+                "versions and conventions; do NOT upgrade dependencies or switch frameworks/build "
+                "tools unless explicitly requested."
+            )
+
         req_files = tech_context.get("required_build_files") or []
         if req_files:
             tc_lines.append(
@@ -355,10 +394,15 @@ def format_bootstrap_task_description(
     if task_context is not None and (
         task_context.tech_context or task_context.bootstrap_config or task_context.version_examples
     ):
+        eff_root_layout = include_root_layout and (
+            task_context.tech_context.get("is_greenfield", True)
+            if isinstance(task_context.tech_context, dict)
+            else True
+        )
         block = format_tech_context_block(
             task_context,
             role=role,
-            include_root_layout=include_root_layout,
+            include_root_layout=eff_root_layout,
         )
         if block:
             return f"{task_description}\n\n{block}"
