@@ -1,5 +1,6 @@
 """Tests for MACA's Google ADK 2 Workflow, App discovery, HITL flows, and SQLite tracing."""
 
+import contextlib
 import os
 import sqlite3
 import tempfile
@@ -66,7 +67,7 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
 
             traces_db = os.path.join(tmpdir, ".maca", "traces.db")
             self.assertTrue(os.path.exists(traces_db))
-            with sqlite3.connect(traces_db) as conn:
+            with contextlib.closing(sqlite3.connect(traces_db)) as conn:
                 tables = [
                     r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 ]
