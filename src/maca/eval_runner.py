@@ -18,6 +18,7 @@ from maca import maca_config as config
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
 from maca.rich_compat import Console, Table
+from maca.tech_discovery import REPO_TECH_FILENAME, load_cached_repo_tech
 
 console = Console()
 
@@ -35,6 +36,7 @@ class EvalCaseScore:
     artifact_integrity: float
     duration_seconds: float
     actual_status: str
+    tech_discovery_accuracy: float = 1.0
     details: List[str] = field(default_factory=list)
 
 
@@ -81,6 +83,20 @@ def _check_python_syntax(
     return valid / len(py_files), issues
 
 
+def _seed_workspace_files(workspace: Path, seed_files: Dict[str, str]) -> None:
+    """Safely populate pre-existing files in a temporary eval workspace."""
+    root_real = workspace.resolve()
+    for rel_path, content in seed_files.items():
+        clean = str(rel_path).strip().replace("\\", "/")
+        if not clean or clean.startswith(("/", "//")):
+            continue
+        dest = (workspace / clean).resolve()
+        if os.path.commonpath([str(root_real), str(dest)]) != str(root_real):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(str(content), encoding="utf-8")
+
+
 def _check_artifacts(
     workspace: Path,
     task_name: str,
@@ -88,14 +104,20 @@ def _check_artifacts(
     require_artifacts: bool,
     require_spec_artifact: bool,
     require_no_promoted_files: bool,
+    require_repo_tech_artifact: bool = False,
+    forbid_repo_tech_artifact: bool = False,
+    seeded_top_level: Optional[set[str]] = None,
 ) -> tuple[float, List[str]]:
     issues: List[str] = []
     checks = 0
     passed = 0
+    seeded = seeded_top_level or set()
 
     if require_no_promoted_files:
         checks += 1
-        non_maca = [p.name for p in workspace.iterdir() if p.name != ".maca"]
+        non_maca = [
+            p.name for p in workspace.iterdir() if p.name != ".maca" and p.name not in seeded
+        ]
         if not non_maca:
             passed += 1
         else:
@@ -118,6 +140,92 @@ def _check_artifacts(
             passed += 1
         else:
             issues.append("Missing or empty spec.md artifact")
+
+    repo_tech_path = workspace / ".maca" / REPO_TECH_FILENAME
+    if require_repo_tech_artifact:
+        checks += 1
+        if repo_tech_path.is_file() and repo_tech_path.stat().st_size > 0:
+            passed += 1
+        else:
+            issues.append(f"Missing or empty .maca/{REPO_TECH_FILENAME} artifact")
+
+    if forbid_repo_tech_artifact:
+        checks += 1
+        if not repo_tech_path.exists():
+            passed += 1
+        else:
+            issues.append(f"Unexpected .maca/{REPO_TECH_FILENAME} written in greenfield workspace")
+
+    if checks == 0:
+        return 1.0, issues
+    return passed / checks, issues
+
+
+def _check_tech_discovery(
+    orch: Orchestrator,
+    workspace: Path,
+    state_cfg: Dict[str, Any],
+) -> tuple[float, List[str]]:
+    """Score brownfield tech-stack discovery, version fidelity, and bootstrap non-regression."""
+    expected_tech = state_cfg.get("expected_tech_context")
+    expected_versions = state_cfg.get("expected_pinned_versions")
+    expect_no_bootstrap = bool(state_cfg.get("expected_bootstrap_skipped", False))
+
+    if not expected_tech and not expected_versions and not expect_no_bootstrap:
+        return 1.0, []
+
+    issues: List[str] = []
+    checks = 0
+    passed = 0
+
+    tasks = orch.task_store.load_tasks()
+    task_record = tasks[0] if tasks else {}
+    recorded_ctx = task_record.get("tech_context") if isinstance(task_record, dict) else None
+    cached_ctx = load_cached_repo_tech(str(workspace))
+    effective_ctx = (
+        recorded_ctx if isinstance(recorded_ctx, dict) and recorded_ctx else (cached_ctx or {})
+    )
+
+    if expect_no_bootstrap:
+        checks += 1
+        if not task_record.get("bootstrap_config"):
+            passed += 1
+        else:
+            issues.append(
+                f"Expected greenfield bootstrap to be skipped, got {task_record.get('bootstrap_config')}"
+            )
+
+    if isinstance(expected_tech, dict):
+        for key, expected_val in expected_tech.items():
+            checks += 1
+            actual_val = effective_ctx.get(key)
+            if isinstance(expected_val, str) and isinstance(actual_val, str):
+                ok = actual_val.strip().lower() == expected_val.strip().lower()
+            else:
+                ok = actual_val == expected_val
+            if ok:
+                passed += 1
+            else:
+                issues.append(
+                    f"tech_context[{key!r}]: expected {expected_val!r}, got {actual_val!r}"
+                )
+
+    if isinstance(expected_versions, dict):
+        versions_map = effective_ctx.get("versions") if isinstance(effective_ctx, dict) else {}
+        for slug, expected_ver in expected_versions.items():
+            checks += 1
+            meta = versions_map.get(slug) if isinstance(versions_map, dict) else None
+            actual_ver = (
+                str(meta.get("version") or meta.get("declared") or "")
+                if isinstance(meta, dict)
+                else ""
+            )
+            if actual_ver == str(expected_ver):
+                passed += 1
+            else:
+                issues.append(
+                    f"tech_context.versions[{slug!r}]: expected {expected_ver!r}, got {actual_ver!r}"
+                )
 
     if checks == 0:
         return 1.0, issues
@@ -162,6 +270,11 @@ def run_eval_suite(
 
             with tempfile.TemporaryDirectory(prefix=f"maca-eval-{case.eval_id}-") as tmpdir:
                 workspace = Path(tmpdir)
+                seed_files = state_cfg.get("seed_files")
+                seeded_top_level: set[str] = set()
+                if isinstance(seed_files, dict) and seed_files:
+                    _seed_workspace_files(workspace, seed_files)
+                    seeded_top_level = {p.name for p in workspace.iterdir() if p.name != ".maca"}
                 os.environ[PERMISSIONS_FILE_ENV] = str(workspace / ".maca" / "eval_perms.json")
                 orch = Orchestrator(repo_path=str(workspace))
 
@@ -204,14 +317,25 @@ def run_eval_suite(
                     require_no_promoted_files=bool(
                         state_cfg.get("require_no_promoted_files", False)
                     ),
+                    require_repo_tech_artifact=bool(
+                        state_cfg.get("require_repo_tech_artifact", False)
+                    ),
+                    forbid_repo_tech_artifact=bool(
+                        state_cfg.get("forbid_repo_tech_artifact", False)
+                    ),
+                    seeded_top_level=seeded_top_level,
                 )
                 details.extend(art_issues)
+
+                tech_score, tech_issues = _check_tech_discovery(orch, workspace, state_cfg)
+                details.extend(tech_issues)
 
                 case_passed = (
                     status_score >= thresholds.get("status_match_score", 1.0)
                     and hitl_score >= thresholds.get("hitl_compliance_score", 1.0)
                     and syntax_score >= thresholds.get("code_syntax_validity_score", 1.0)
                     and artifact_score >= thresholds.get("artifact_integrity_score", 1.0)
+                    and tech_score >= thresholds.get("tech_discovery_accuracy_score", 1.0)
                 )
                 case_scores.append(
                     EvalCaseScore(
@@ -223,6 +347,7 @@ def run_eval_suite(
                         artifact_integrity=artifact_score,
                         duration_seconds=elapsed,
                         actual_status=result.status,
+                        tech_discovery_accuracy=tech_score,
                         details=details,
                     )
                 )
@@ -252,6 +377,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     table.add_column("HITL", style="yellow")
     table.add_column("Syntax", style="green")
     table.add_column("Artifacts", style="magenta")
+    table.add_column("Tech", style="blue")
     table.add_column("Time", style="white")
     table.add_column("Result", style="bold")
 
@@ -263,6 +389,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
             f"{c.hitl_compliance:.2f}",
             f"{c.code_syntax_validity:.2f}",
             f"{c.artifact_integrity:.2f}",
+            f"{c.tech_discovery_accuracy:.2f}",
             f"{c.duration_seconds:.2f}s",
             badge,
         )
