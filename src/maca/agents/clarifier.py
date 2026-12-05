@@ -1,10 +1,66 @@
-import json
+"""Architecture Clarifier Agent backed by global researched knowledge and LLM elicitation."""
+
+from __future__ import annotations
+
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from maca.agents.base import BaseAgent
+from maca.agents.research_registry import _extract_json_block
 from maca.clarifier import FrameworkBootstrapClarifier
+from maca.knowledge_store import normalize_tech_key
 from maca.todo import write_todo_file
+
+_RUNTIME_CANDIDATES = (
+    "java",
+    "python",
+    "nodejs",
+    "go",
+    "rust",
+    "dotnet",
+    "ruby",
+    "php",
+    "elixir",
+    "kotlin",
+    "swift",
+    "dart",
+    "scala",
+    "bun",
+    "deno",
+)
+
+_KEY_ALIASES = {
+    "build_system": "build_tool",
+    "build_utility": "build_tool",
+    "java": "java_version",
+    "jdk": "java_version",
+    "jdk_version": "java_version",
+    "boot_version": "spring_boot_version",
+    "spring_version": "spring_boot_version",
+}
+
+_VERSION_PREFIX_ALIASES = {
+    "jdk": "java",
+    "jvm": "java",
+    "csharp": "dotnet",
+    "aspnet": "dotnet",
+    "boot": "spring-boot",
+}
+
+_BOOTSTRAP_SIGNALS = (
+    "bootstrap",
+    "scaffold",
+    "initialize",
+    "new project",
+    "new app",
+    "new service",
+    "microservice",
+    "web app",
+    "rest api",
+    "graphql api",
+    "backend",
+    "frontend",
+)
 
 
 class ClarifierAgent(BaseAgent):
@@ -85,7 +141,7 @@ class ClarifierAgent(BaseAgent):
         summary = str(researched_knowledge.get("summary") or "").strip()
         sources = researched_knowledge.get("official_sources") or []
         lines: List[str] = []
-        if isinstance(versions, dict) and versions:
+        if isinstance(versions, dict):
             for tech, meta in versions.items():
                 if not isinstance(meta, dict):
                     continue
@@ -105,12 +161,9 @@ class ClarifierAgent(BaseAgent):
                     lines.append(f"- {tech}: {', '.join(parts)}")
         if not lines and summary:
             lines.append(summary)
-        if sources:
-            urls = [
-                str(s.get("url", "")) for s in sources[:4] if isinstance(s, dict) and s.get("url")
-            ]
-            if urls:
-                lines.append(f"Official Sources: {', '.join(urls)}")
+        urls = [str(s.get("url", "")) for s in sources[:4] if isinstance(s, dict) and s.get("url")]
+        if urls:
+            lines.append(f"Official Sources: {', '.join(urls)}")
         if not lines:
             return ""
         return "\n\n[Researched Global Knowledge (~/.maca/knowledge)]:\n" + "\n".join(lines)
@@ -127,42 +180,18 @@ class ClarifierAgent(BaseAgent):
         versions = researched_knowledge.get("versions")
         if not isinstance(versions, dict) or not versions:
             return None, [], False
-        rec_defaults = researched_knowledge.get("recommended_defaults") or {}
-
-        from maca.knowledge_store import normalize_tech_key
 
         norm_key = (key or "").strip().lower()
         tech_slug: Optional[str] = None
         if norm_key in ("framework_version", "version"):
             tech_slug = normalize_tech_key(framework)
         elif norm_key in ("language_version", "runtime_version", "sdk_version"):
-            runtime_candidates = (
-                "java",
-                "python",
-                "nodejs",
-                "go",
-                "rust",
-                "dotnet",
-                "ruby",
-                "php",
-                "elixir",
-                "kotlin",
-                "swift",
-                "dart",
-                "scala",
-                "bun",
-                "deno",
-            )
-            tech_slug = next((r for r in runtime_candidates if r in versions), None)
+            tech_slug = next((r for r in _RUNTIME_CANDIDATES if r in versions), None)
         elif norm_key.endswith("_version"):
             prefix = norm_key[: -len("_version")]
             tech_slug = normalize_tech_key(prefix)
-            if tech_slug not in versions and prefix in ("jdk", "jvm"):
-                tech_slug = "java"
-            elif tech_slug not in versions and prefix in ("csharp", "aspnet"):
-                tech_slug = "dotnet"
-            elif tech_slug not in versions and prefix in ("boot",):
-                tech_slug = "spring-boot"
+            if tech_slug not in versions:
+                tech_slug = _VERSION_PREFIX_ALIASES.get(prefix, tech_slug)
         else:
             return None, [], False
 
@@ -172,12 +201,12 @@ class ClarifierAgent(BaseAgent):
         if not isinstance(meta, dict):
             return None, [], False
 
-        # Prefer LTS whenever the official release source publishes an LTS track (e.g., Java, Node, .NET)
         is_lts = bool(meta.get("lts_version"))
         rec_ver = str(meta["lts_version"] if is_lts else (meta.get("version") or "")).strip()
         if not rec_ver:
             return None, [], False
 
+        rec_defaults = researched_knowledge.get("recommended_defaults")
         supported: List[str] = []
         if isinstance(rec_defaults, dict):
             tech_def = rec_defaults.get(tech_slug)
@@ -202,12 +231,7 @@ class ClarifierAgent(BaseAgent):
         rec_ver, supported, is_lts = cls._lookup_researched_version_for_key(
             key, framework, researched_knowledge
         )
-        if not rec_ver:
-            return raw_choices, default_val
-
-        # Check if the researched version is already the primary default
-        cleaned_default = cls._clean_choice_value(default_val)
-        if rec_ver in cleaned_default:
+        if not rec_ver or rec_ver in cls._clean_choice_value(default_val):
             return raw_choices, default_val
 
         prefix = "Java " if key == "java_version" else ""
@@ -218,12 +242,9 @@ class ClarifierAgent(BaseAgent):
             if ver in seen_vals:
                 continue
             seen_vals.add(ver)
-            label = f"{prefix}{ver}{lts_suffix}"
-            if idx == 0:
-                label += " (Recommended)"
+            label = f"{prefix}{ver}{lts_suffix}" + (" (Recommended)" if idx == 0 else "")
             rebuilt.append(label)
 
-        # Preserve any distinct LLM-proposed alternatives after the researched options (up to 3 total)
         for choice in raw_choices:
             clean_c = cls._clean_choice_value(choice)
             if clean_c and not any(v in clean_c for v in seen_vals) and len(rebuilt) < 3:
@@ -249,28 +270,9 @@ class ClarifierAgent(BaseAgent):
 
     def _parse_llm_json(self, response_text: str) -> Optional[Dict[str, Any]]:
         """Extract and parse JSON object from LLM response text."""
-        cleaned = response_text.strip()
-        if "```" in cleaned:
-            matches = re.findall(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.DOTALL)
-            if matches:
-                cleaned = matches[0].strip()
-
-        try:
-            data = json.loads(cleaned)
-            if isinstance(data, dict) and "is_bootstrap" in data:
-                return data
-        except Exception:
-            pass
-
-        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(0))
-                if isinstance(data, dict) and "is_bootstrap" in data:
-                    return data
-            except Exception:
-                pass
-
+        parsed = _extract_json_block(response_text, expect_list=False)
+        if isinstance(parsed, dict) and "is_bootstrap" in parsed:
+            return parsed
         return None
 
     @staticmethod
@@ -278,21 +280,10 @@ class ClarifierAgent(BaseAgent):
         """Convert camelCase/PascalCase/spaced keys to lowercase snake_case and map aliases."""
         s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", key)
         s2 = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1)
-        s3 = re.sub(r"[\s\-]+", "_", s2)
-        norm = s3.lower().strip("_")
-
-        aliases = {
-            "build_system": "build_tool",
-            "build_utility": "build_tool",
-            "java": "java_version",
-            "jdk": "java_version",
-            "jdk_version": "java_version",
-            "boot_version": "spring_boot_version",
-            "spring_version": "spring_boot_version",
-        }
-        mapped = aliases.get(norm, norm)
+        norm = re.sub(r"[\s\-]+", "_", s2).lower().strip("_")
+        mapped = _KEY_ALIASES.get(norm, norm)
         if framework and "spring" in framework.lower() and mapped == "runtime_version":
-            mapped = "java_version"
+            return "java_version"
         return mapped
 
     @staticmethod
@@ -319,8 +310,7 @@ class ClarifierAgent(BaseAgent):
     def _clean_choice_value(val: str) -> str:
         """Strip numbering prefixes (e.g. '1: ', '1) ', '1. ') and '(Recommended)' tags without stripping semver."""
         cleaned = re.sub(r"\s*\(Recommended\)\s*", "", val, flags=re.IGNORECASE).strip()
-        cleaned = re.sub(r"^\d+(?:[:\)]\s*|\.\s+)", "", cleaned).strip()
-        return cleaned
+        return re.sub(r"^\d+(?:[:\)]\s*|\.\s+)", "", cleaned).strip()
 
     @staticmethod
     def _is_likely_bootstrap_task(task_description: str) -> bool:
@@ -328,27 +318,12 @@ class ClarifierAgent(BaseAgent):
         if FrameworkBootstrapClarifier.detect_framework(task_description):
             return True
         desc_l = (task_description or "").lower()
-        # General greenfield project intent (language/framework agnostic)
         if re.search(
             r"\b(?:bootstrap|scaffold|initialize|init|start|setup|set up|create|build)\s+(?:a\s+|an\s+)?(?:new\s+)?[a-z0-9.#+\-\s]{0,40}\b(?:app|application|project|service|microservice|api|backend|frontend|portal|site|website|server|cli)\b",
             desc_l,
         ):
             return True
-        bootstrap_signals = (
-            "bootstrap",
-            "scaffold",
-            "initialize",
-            "new project",
-            "new app",
-            "new service",
-            "microservice",
-            "web app",
-            "rest api",
-            "graphql api",
-            "backend",
-            "frontend",
-        )
-        return any(sig in desc_l for sig in bootstrap_signals)
+        return any(sig in desc_l for sig in _BOOTSTRAP_SIGNALS)
 
     def _gather_bootstrap_research(
         self,
@@ -369,18 +344,148 @@ class ClarifierAgent(BaseAgent):
                 )
             )
             peer = self._get_researcher_peer()
-            if hasattr(peer, "research_for_bootstrap"):
-                res = peer.research_for_bootstrap(
-                    task_description=task_description,
-                    task_name=task_name,
-                    caller_agent=self.name,
-                    web_enabled=False if is_mock_client else None,
-                    interactive=False if not interactive else None,
-                )
-                return res if isinstance(res, dict) else None
+            if not hasattr(peer, "research_for_bootstrap"):
+                return None
+            res = peer.research_for_bootstrap(
+                task_description=task_description,
+                task_name=task_name,
+                caller_agent=self.name,
+                web_enabled=False if is_mock_client else None,
+                interactive=False if not interactive else None,
+            )
+            return res if isinstance(res, dict) else None
         except Exception:
             return None
-        return None
+
+    def _reconcile_resolved_params(
+        self,
+        resolved_params: Dict[str, str],
+        framework: str,
+        task_description: str,
+        researched_knowledge: Optional[Dict[str, Any]],
+    ) -> None:
+        """Replace stale LLM-guessed versions with researched versions unless explicitly requested."""
+        for param_key in list(resolved_params.keys()):
+            rec_ver, _, _ = self._lookup_researched_version_for_key(
+                param_key, framework, researched_knowledge
+            )
+            if not rec_ver:
+                continue
+            current_val = self._clean_choice_value(resolved_params[param_key])
+            nums = re.findall(r"\d+(?:\.\d+)?", current_val)
+            explicitly_requested = any(
+                re.search(r"(?<![0-9.])" + re.escape(n) + r"(?![0-9.])", task_description)
+                for n in nums
+            )
+            if not explicitly_requested and rec_ver not in current_val:
+                resolved_params[param_key] = rec_ver
+
+    def _resolve_question_answer(
+        self,
+        question: Dict[str, Any],
+        key: str,
+        framework: str,
+        researched_knowledge: Optional[Dict[str, Any]],
+        *,
+        interactive: bool,
+        prompt_ask_fn: Optional[Callable[..., str]],
+    ) -> str:
+        q_text = str(question.get("question", key.replace("_", " ").title()))
+        raw_choices = [str(c) for c in question.get("choices", [])]
+        default_val = str(question.get("default", raw_choices[0] if raw_choices else ""))
+        raw_choices, default_val = self._reconcile_version_question_with_research(
+            key, framework, raw_choices, default_val, researched_knowledge
+        )
+        clean_default = self._clean_choice_value(default_val)
+        is_ver_q = self._is_version_key(key)
+
+        if not (interactive and prompt_ask_fn and raw_choices):
+            return (
+                self._normalize_user_version_input(key, clean_default)
+                if is_ver_q
+                else clean_default
+            )
+
+        formatted_choices = [
+            f"{i + 1}: {self._clean_choice_value(c)}" for i, c in enumerate(raw_choices)
+        ]
+        if is_ver_q:
+            prompt_label = (
+                f"\n[bold cyan]{q_text}[/bold cyan] "
+                f"({', '.join(formatted_choices)} — or enter a custom version)"
+            )
+            valid_choices: Optional[List[str]] = None
+        else:
+            prompt_label = f"\n[bold cyan]{q_text}[/bold cyan] ({', '.join(formatted_choices)})"
+            valid_choices = [str(i + 1) for i in range(len(raw_choices))] + raw_choices
+
+        try:
+            ans = prompt_ask_fn(
+                prompt_label,
+                choices=valid_choices,
+                default=clean_default if is_ver_q else raw_choices[0],
+            )
+            ans_str = str(ans or "").strip()
+            if ans_str in [str(i + 1) for i in range(len(raw_choices))]:
+                chosen = raw_choices[int(ans_str) - 1]
+            elif is_ver_q and ans_str.lower() == "custom":
+                custom_ans = prompt_ask_fn(
+                    f"[bold cyan]Enter custom {q_text}[/bold cyan]",
+                    choices=None,
+                    default=clean_default,
+                )
+                chosen = str(custom_ans or "").strip() or default_val
+            else:
+                chosen = ans_str or default_val
+
+            cleaned_val = (
+                self._normalize_user_version_input(key, chosen)
+                if is_ver_q
+                else self._clean_choice_value(chosen)
+            )
+            return cleaned_val or clean_default
+        except Exception:
+            return clean_default
+
+    def _build_llm_bootstrap_config(
+        self,
+        llm_data: Dict[str, Any],
+        task_description: str,
+        researched_knowledge: Optional[Dict[str, Any]],
+        *,
+        interactive: bool,
+        prompt_ask_fn: Optional[Callable[..., str]],
+    ) -> Dict[str, str]:
+        framework = str(llm_data.get("framework") or "Unknown Framework")
+        resolved_params: Dict[str, str] = {
+            self._normalize_key(str(k), framework): str(v)
+            for k, v in llm_data.get("resolved_params", {}).items()
+        }
+        self._reconcile_resolved_params(
+            resolved_params, framework, task_description, researched_knowledge
+        )
+
+        bootstrap_config: Dict[str, str] = {"framework": framework, **resolved_params}
+        for q in llm_data.get("questions", []):
+            key = self._normalize_key(str(q.get("key", "")), framework)
+            if not key or key in bootstrap_config:
+                continue
+            bootstrap_config[key] = self._resolve_question_answer(
+                q,
+                key,
+                framework,
+                researched_knowledge,
+                interactive=interactive,
+                prompt_ask_fn=prompt_ask_fn,
+            )
+
+        build_tool_l = bootstrap_config.get("build_tool", "").lower()
+        if "build_wrapper" not in bootstrap_config:
+            if "gradle" in build_tool_l:
+                bootstrap_config["build_wrapper"] = "gradlew / gradlew.bat"
+            elif "maven" in build_tool_l:
+                bootstrap_config["build_wrapper"] = "mvnw / mvnw.cmd"
+        return bootstrap_config
 
     def clarify(
         self,
@@ -391,135 +496,40 @@ class ClarifierAgent(BaseAgent):
         researched_knowledge: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, str]]:
         """Clarify architectural choices using global knowledge + ResearcherAgent + LLM fallback."""
-        effective_research = researched_knowledge
-        if effective_research is None:
-            effective_research = self._gather_bootstrap_research(
+        effective_research = (
+            researched_knowledge
+            if researched_knowledge is not None
+            else self._gather_bootstrap_research(
                 task_description=task_description,
                 task_name=task_name,
                 interactive=interactive,
             )
+        )
         self.last_bootstrap_research = effective_research
 
         llm_data: Optional[Dict[str, Any]] = None
-
-        # 1. Attempt LLM generation grounded in researched global knowledge
         try:
             raw_response = self.run(task_description, researched_knowledge=effective_research)
             llm_data = self._parse_llm_json(raw_response)
         except Exception:
             llm_data = None
 
-        # 2. If LLM provided valid structured output
         if llm_data is not None:
             if not llm_data.get("is_bootstrap"):
                 return None
-
-            framework = str(llm_data.get("framework") or "Unknown Framework")
-            resolved_params: Dict[str, str] = {
-                self._normalize_key(str(k), framework): str(v)
-                for k, v in llm_data.get("resolved_params", {}).items()
-            }
-            # Reconcile stale LLM-hallucinated versions in resolved_params when the user did NOT
-            # explicitly mention that version in the prompt and fresh research exists.
-            for param_key in list(resolved_params.keys()):
-                rec_ver, _, _ = self._lookup_researched_version_for_key(
-                    param_key, framework, effective_research
-                )
-                if rec_ver:
-                    current_val = self._clean_choice_value(resolved_params[param_key])
-                    nums = re.findall(r"\d+(?:\.\d+)?", current_val)
-                    explicitly_requested = any(
-                        re.search(r"(?<![0-9.])" + re.escape(n) + r"(?![0-9.])", task_description)
-                        for n in nums
-                    )
-                    if not explicitly_requested and rec_ver not in current_val:
-                        resolved_params[param_key] = rec_ver
-
-            questions: List[Dict[str, Any]] = llm_data.get("questions", [])
-
-            bootstrap_config: Dict[str, str] = {"framework": framework}
-            bootstrap_config.update(resolved_params)
-
-            for q in questions:
-                raw_key = str(q.get("key", ""))
-                key = self._normalize_key(raw_key, framework)
-                if not key or key in bootstrap_config:
-                    continue
-
-                q_text = str(q.get("question", key.replace("_", " ").title()))
-                raw_choices = [str(c) for c in q.get("choices", [])]
-                default_val = str(q.get("default", raw_choices[0] if raw_choices else ""))
-                raw_choices, default_val = self._reconcile_version_question_with_research(
-                    key, framework, raw_choices, default_val, effective_research
-                )
-                clean_default = self._clean_choice_value(default_val)
-
-                if interactive and prompt_ask_fn and raw_choices:
-                    is_ver_q = self._is_version_key(key)
-                    formatted_choices = [
-                        f"{i + 1}: {self._clean_choice_value(c)}" for i, c in enumerate(raw_choices)
-                    ]
-                    if is_ver_q:
-                        prompt_label = (
-                            f"\n[bold cyan]{q_text}[/bold cyan] "
-                            f"({', '.join(formatted_choices)} — or enter a custom version)"
-                        )
-                        valid_choices: Optional[List[str]] = None
-                    else:
-                        prompt_label = (
-                            f"\n[bold cyan]{q_text}[/bold cyan] ({', '.join(formatted_choices)})"
-                        )
-                        valid_choices = [str(i + 1) for i in range(len(raw_choices))] + raw_choices
-
-                    try:
-                        ans = prompt_ask_fn(
-                            prompt_label,
-                            choices=valid_choices,
-                            default=clean_default if is_ver_q else raw_choices[0],
-                        )
-                        ans_str = str(ans or "").strip()
-                        if ans_str in [str(i + 1) for i in range(len(raw_choices))]:
-                            chosen = raw_choices[int(ans_str) - 1]
-                        elif is_ver_q and ans_str.lower() == "custom":
-                            custom_ans = prompt_ask_fn(
-                                f"[bold cyan]Enter custom {q_text}[/bold cyan]",
-                                choices=None,
-                                default=clean_default,
-                            )
-                            chosen = str(custom_ans or "").strip() or default_val
-                        elif ans_str:
-                            chosen = ans_str
-                        else:
-                            chosen = default_val
-
-                        cleaned_val = (
-                            self._normalize_user_version_input(key, chosen)
-                            if is_ver_q
-                            else self._clean_choice_value(chosen)
-                        )
-                        bootstrap_config[key] = cleaned_val or clean_default
-                    except Exception:
-                        bootstrap_config[key] = clean_default
-                else:
-                    bootstrap_config[key] = (
-                        self._normalize_user_version_input(key, clean_default)
-                        if self._is_version_key(key)
-                        else clean_default
-                    )
-
-            # Ensure build wrapper metadata is recorded when build tool is resolved
-            build_tool_l = bootstrap_config.get("build_tool", "").lower()
-            if "gradle" in build_tool_l and "build_wrapper" not in bootstrap_config:
-                bootstrap_config["build_wrapper"] = "gradlew / gradlew.bat"
-            elif "maven" in build_tool_l and "build_wrapper" not in bootstrap_config:
-                bootstrap_config["build_wrapper"] = "mvnw / mvnw.cmd"
-
+            bootstrap_config = self._build_llm_bootstrap_config(
+                llm_data,
+                task_description,
+                effective_research,
+                interactive=interactive,
+                prompt_ask_fn=prompt_ask_fn,
+            )
             if task_name:
-                self._record_todo(task_name, framework, bootstrap_config)
-
+                self._record_todo(
+                    task_name, bootstrap_config.get("framework", "Framework"), bootstrap_config
+                )
             return bootstrap_config
 
-        # 3. Fallback: Use deterministic FrameworkBootstrapClarifier fed with researched knowledge
         fallback_config = FrameworkBootstrapClarifier.clarify(
             task_description=task_description,
             prompt_ask_fn=prompt_ask_fn,
@@ -543,41 +553,3 @@ class ClarifierAgent(BaseAgent):
             f"{items}\n"
         )
         write_todo_file(self.repo_path, task_name, "clarifier", todo_text)
-
-
-if __name__ == "__main__":
-    import sys
-
-    from maca.models.factory import get_model_client
-
-    payload = json.loads(sys.stdin.read())
-    args = payload.get("args", {})
-    context = args.get("context", {})
-    client = get_model_client(
-        args.get("model_name"), complexity=args.get("complexity") or context.get("complexity")
-    )
-    repo_path = args.get("repo_path") or context.get("repo_path", ".")
-    task_name = args.get("task_name") or context.get("task_name", "")
-    task_desc = args.get("task_description") or context.get("task", "")
-    allowed_dir = args.get("allowed_directory") or context.get("allowed_directory") or "."
-    interactive = args.get("interactive", False)
-
-    agent = ClarifierAgent(client, repo_path=repo_path, allowed_directory=allowed_dir)
-    result = agent.clarify(
-        task_description=task_desc,
-        prompt_ask_fn=None,
-        interactive=interactive,
-        task_name=task_name,
-    )
-    json.dump(
-        {
-            "result": result,
-            "agent": "clarifier",
-            "completed": True,
-            "update": {
-                "bootstrap_config": result,
-                "bootstrap_research": agent.last_bootstrap_research,
-            },
-        },
-        sys.stdout,
-    )
