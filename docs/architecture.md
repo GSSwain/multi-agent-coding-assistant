@@ -47,17 +47,18 @@ C4Container
 
     Person(dev, "Developer", "Terminal / TTY")
 
-    Container_Boundary(maca_app, "MACA Application (Local)") {
+    Boundary(local_machine, "Local Machine (Default)") {
         Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>interactive TTY")
         Container(runner, "Workflow Runner", "Python / SQLite", "Stages 0-3, HITL<br/>& OTel spans")
         ContainerDb(storage, "Workspace & .maca/", "FS / SQLite", "Repo, staging,<br/>DBs & ~/.maca/")
         Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
+        System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
         Container(router, "Router & Research", "Python / httpx", "Local-first routing<br/>& A2A web lookup")
     }
 
-    Boundary(backends, "Local vs Optional Cloud Backends") {
-        System_Ext(ollama, "Local LLM", "HTTP (Local)", "Ollama Gemma 4<br/>default & fallback")
-        System_Ext(cloud, "Cloud LLMs & Docs", "HTTPS (Cloud)", "Gemini 4, Claude &<br/>official registries")
+    Boundary(cloud_remote, "Optional Cloud & Web") {
+        System_Ext(cloud, "Cloud LLMs", "Gemini 4 & Claude<br/>complex tasks")
+        System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
     Rel(dev, cli, "TTY")
@@ -68,15 +69,17 @@ C4Container
     BiRel(stages, router, "Route")
     Rel(router, ollama, "Local")
     Rel(router, cloud, "Cloud")
+    Rel(router, docs_api, "Docs")
 
-    UpdateRelStyle(dev, cli, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(dev, cli, $offsetX="-28", $offsetY="0")
     UpdateRelStyle(cli, runner, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(runner, storage, $offsetX="-22", $offsetY="-10")
-    UpdateRelStyle(runner, stages, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(runner, storage, $offsetX="-20", $offsetY="-12")
+    UpdateRelStyle(runner, stages, $offsetX="28", $offsetY="0")
     UpdateRelStyle(stages, storage, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(stages, router, $offsetX="20", $offsetY="-10")
-    UpdateRelStyle(router, ollama, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(router, cloud, $offsetX="20", $offsetY="-10")
+    UpdateRelStyle(stages, router, $offsetX="28", $offsetY="0")
+    UpdateRelStyle(router, ollama, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(router, cloud, $offsetX="-22", $offsetY="-12")
+    UpdateRelStyle(router, docs_api, $offsetX="24", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
