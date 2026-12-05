@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
-from maca.todo import format_compact_todo, init_todo_file, read_todo_file, update_todo_progress
+from maca.todo import format_compact_todo, init_todo_file, update_todo_progress
 
 
 class BaseCoderAgent(BaseAgent):
@@ -323,73 +323,3 @@ class SpecCoderAgent(BaseCoderAgent):
             allowed_directory=allowed_directory,
             fallback_allowed_files=kwargs.get("allowed_files"),
         )
-
-
-if __name__ == "__main__":
-    import json
-    import sys
-
-    from maca.models.factory import get_model_client
-
-    payload = json.loads(sys.stdin.read())
-    args = payload.get("args", {})
-    context = args.get("context", {})
-    client = get_model_client(
-        args.get("model_name"), complexity=args.get("complexity") or context.get("complexity")
-    )
-    repo_path = args.get("repo_path") or context.get("repo_path", ".")
-    coder_type = args.get("coder_type", "SIMPLE")
-    task_name = args.get("task_name") or context.get("task_name", "")
-    task_desc = args.get("task_description") or context.get("task", "")
-    plan = args.get("plan") or context.get("plan", "")
-    spec = args.get("spec") or context.get("spec", "")
-    allowed_dir = args.get("allowed_directory") or context.get("allowed_directory") or "."
-    nudge = args.get("nudge", "")
-
-    agent: BaseCoderAgent
-    if coder_type == "SIMPLE":
-        agent = SimpleCoderAgent(
-            "SimpleCoder", client, repo_path=repo_path, allowed_directory=allowed_dir
-        )
-        result = agent.run(
-            task_description=task_desc,
-            plan=plan,
-            repo_files_content=args.get("repo_files_content"),
-            history=args.get("history"),
-            task_name=task_name,
-            nudge=nudge,
-            allowed_directory=allowed_dir,
-        )
-    else:
-        agent = SpecCoderAgent(
-            "SpecCoder", client, repo_path=repo_path, allowed_directory=allowed_dir
-        )
-        result = agent.run(
-            task_description=task_desc,
-            spec=spec,
-            repo_files_content=args.get("repo_files_content"),
-            history=args.get("history"),
-            task_name=task_name,
-            nudge=nudge,
-            allowed_directory=allowed_dir,
-        )
-
-    parsed_files = agent.parse_files(result)
-    file_blocks = agent.compute_file_blocks(parsed_files, args.get("repo_files_content"))
-    todo_content = read_todo_file(repo_path, task_name, "coder") if task_name else None
-    json.dump(
-        {
-            "result": result,
-            "files": parsed_files,
-            "file_blocks": file_blocks,
-            "todo": todo_content,
-            "agent": "coder",
-            "completed": bool(parsed_files),
-            "update": {
-                "files_count": len(parsed_files),
-                "files": list(parsed_files.keys()),
-                "file_blocks": file_blocks,
-            },
-        },
-        sys.stdout,
-    )

@@ -1,47 +1,20 @@
 # Contributing to MACA
 
-Thanks for your interest in contributing to this project.
-
-## Ways to contribute
-- Report bugs and suggest improvements through issues.
-- Improve tests, docs, or CLI behavior.
-- Submit pull requests with focused changes.
-
 ## Prerequisites
-- **[`uv`](https://docs.astral.sh/uv/getting-started/installation/)**:
-  - **macOS / Linux**: `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`)
-  - **Windows (PowerShell)**: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` (or `winget install --id=astral-sh.uv -e`)
-- **Python 3.11+** (required by `google-adk` 2.x; install via `uv python install 3.11`)
-- **Git**
+- **[`uv`](https://docs.astral.sh/uv/getting-started/installation/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux; `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` on Windows)
+- **Python 3.11+** (`uv python install 3.11`) and **Git**
 
-## Development setup
-1. Clone the repository.
-2. Sync the virtual environment and dev dependencies from `pyproject.toml` and `uv.lock`:
-   ```sh
-   uv sync --locked
-   uv run pre-commit install
-   ```
-   *(If you add or update dependencies in `pyproject.toml`, run `uv lock` and commit the updated `uv.lock`.)*
-3. Run tests:
-   ```sh
-   uv run python -m unittest discover -s tests -v
-   ```
+## Setup
+```sh
+uv sync --locked
+uv run pre-commit install
+```
+*(After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`.)*
 
-## Pull request expectations
-- Keep changes small and reviewable.
-- Include tests for behavior changes when possible.
-- **ALWAYS keep documentation updated**: Any changes affecting architecture, agents, stages, model routing, CLI flags, configuration, or file outputs must be reflected in `README.md` and `docs/architecture.md`.
-- Ensure the full validation suite passes (or run `./local/scripts/build.sh` on Linux/macOS or `.\local\scripts\build.ps1` on Windows):
-  - **Linux / Unix / macOS**:
-    ```sh
-    uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/
-    ```
-  - **Windows (PowerShell)**:
-    ```powershell
-    uv run python -m unittest discover -s tests -v
-    uv run ruff check .
-    uv run ruff format --check .
-    uv run mypy src
-    uv run bandit -c pyproject.toml -r src/
-    ```
-    *(In PowerShell 7+, you can chain these with `&&`: `uv run python -m unittest discover -s tests -v && uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run bandit -c pyproject.toml -r src/`.)*
+## Pull Request Expectations
+- Keep changes small, focused, and covered by tests.
+- Sync `README.md` and `docs/architecture.md` in the same PR whenever architecture, agents, stages, CLI flags, config, or file outputs change.
+- Verify the full validation suite passes before submitting (identical on Linux, macOS, and Windows via `poethepoet` in `pyproject.toml`):
+  - **Full CI-parity build:** `uv run poe build` (or `./local/scripts/build.sh` / `.\local\scripts\build.ps1`)
+  - **Fast loop (no E2E):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
+  - **Individual tasks:** `uv run poe lint`, `format-check`, `typecheck`, `audit`, `test`, `eval`, `e2e`

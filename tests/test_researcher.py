@@ -286,7 +286,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 self.assertIn("Researcher Agent Feedback", last_prompt)
                 self.assertIn(spec_agent_always.research_traces[0].trace_id, last_prompt)
 
-    def test_search_authoritative_sources_respects_website_permission(self):
+    def test_search_authoritative_sources_fetches_official_docs_without_prompt(self):
         import httpx
 
         from maca.tools.web_access import WebAccessTool
@@ -294,41 +294,36 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             perm_file = Path(tmp) / "permissions.json"
             requests_seen = []
+            prompts_seen = []
 
             def handler(request: httpx.Request) -> httpx.Response:
                 requests_seen.append(str(request.url))
                 return httpx.Response(200, json={"info": {"version": "0.115.0"}})
 
+            def fail_if_prompted(question: str) -> str:
+                prompts_seen.append(question)
+                return "n"
+
             mock_client = httpx.Client(transport=httpx.MockTransport(handler))
             try:
-                # Denied website -> no HTTP call made
-                denied_tool = WebAccessTool(
+                tool = WebAccessTool(
                     permissions_file=str(perm_file),
-                    prompt_fn=lambda _q: "n",
-                    http_client=mock_client,
-                )
-                sources_denied = search_authoritative_sources(
-                    "Build a FastAPI app",
-                    web_enabled=True,
-                    web_tool=denied_tool,
-                )
-                self.assertEqual(requests_seen, [])
-                self.assertTrue(any("fastapi.tiangolo.com" in s["url"] for s in sources_denied))
-
-                # Approved website -> HTTP call succeeds and caches approval
-                approved_tool = WebAccessTool(
-                    permissions_file=str(perm_file),
-                    prompt_fn=lambda _q: "y",
+                    prompt_fn=fail_if_prompted,
+                    interactive=False,
                     http_client=mock_client,
                 )
                 sources_ok = search_authoritative_sources(
                     "Build a FastAPI app",
                     web_enabled=True,
-                    web_tool=approved_tool,
+                    web_tool=tool,
                 )
+                self.assertEqual(prompts_seen, [])
                 self.assertEqual(len(requests_seen), 1)
                 self.assertTrue(any(s.get("version") == "0.115.0" for s in sources_ok))
-                self.assertTrue(has_website_permission("pypi.org", str(perm_file)))
+
+                # Non-authoritative URLs remain strictly blocked
+                with self.assertRaises(ValueError):
+                    tool.fetch_markdown("https://medium.com/unofficial-post")
             finally:
                 mock_client.close()
 

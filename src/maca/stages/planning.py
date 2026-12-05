@@ -45,6 +45,124 @@ class PlanningStage:
         self.orch.display.show_complexity(complexity)
         return str(complexity)
 
+    def _resolve_clarifier_client(self, client: Any) -> Any:
+        clarifier_client = client or getattr(
+            getattr(self.orch, "evaluator", None), "gemma_client", None
+        )
+        if clarifier_client and hasattr(clarifier_client, "generate"):
+            return clarifier_client
+        from maca.models.local_gemma import LocalGemmaClient
+
+        return LocalGemmaClient()
+
+    def _apply_compatibility_report(
+        self,
+        bootstrap_config: Dict[str, str],
+        bootstrap_research: Optional[Dict[str, Any]],
+        tech_context: Dict[str, Any],
+        compat_report: Dict[str, Any],
+        *,
+        interactive: bool,
+        prompt_ask_fn: Any,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        compat_build_ver = str(compat_report.get("compatible_build_tool_version") or "").strip()
+        if compat_build_ver:
+            tech_context["build_tool_version"] = compat_build_ver
+            bt_lower = str(bootstrap_config.get("build_tool") or "").lower()
+            if "gradle" in bt_lower:
+                bootstrap_config["gradle_version"] = compat_build_ver
+            elif "maven" in bt_lower:
+                bootstrap_config["maven_version"] = compat_build_ver
+
+        issues = compat_report.get("issues") or []
+        adjustments = compat_report.get("recommended_adjustments") or {}
+        if issues and adjustments and interactive and prompt_ask_fn:
+            adj_desc = ", ".join(f"{k}={v}" for k, v in adjustments.items())
+            issue_desc = "; ".join(str(i) for i in issues)
+            try:
+                apply_ans = prompt_ask_fn(
+                    f"\n[bold yellow]Compatibility warning:[/bold yellow] {issue_desc}\n"
+                    f"[cyan]Apply recommended compatible adjustment ({adj_desc})? (y/n)[/cyan]",
+                    choices=["y", "n"],
+                    default="y",
+                )
+                if str(apply_ans or "").strip().lower() in ("y", "yes"):
+                    bootstrap_config.update({str(k): str(v) for k, v in adjustments.items()})
+                    compat_report["compatible"] = True
+                    compat_report["applied_adjustments"] = dict(adjustments)
+            except Exception:
+                pass
+
+        merged_research = dict(bootstrap_research or {})
+        if compat_report.get("chosen_versions"):
+            merged_research["versions"] = compat_report["chosen_versions"]
+        updated_tech_context = build_tech_context_from_bootstrap(
+            bootstrap_config, bootstrap_research=merged_research
+        )
+        if compat_build_ver and not updated_tech_context.get("build_tool_version"):
+            updated_tech_context["build_tool_version"] = compat_build_ver
+        updated_tech_context["compatibility"] = {
+            "compatible": compat_report.get("compatible", True),
+            "checked_via": compat_report.get("checked_via", "model"),
+            "compatible_build_tool_version": compat_build_ver,
+            "issues": list(issues),
+            "recommended_adjustments": dict(adjustments),
+            "notes": list(compat_report.get("notes") or []),
+        }
+        return updated_tech_context, dict(compat_report.get("model_coverage") or {})
+
+    def _inject_cutoff_examples(
+        self,
+        researcher: Any,
+        target_client: Any,
+        tech_context: Dict[str, Any],
+        coverage_dict: Dict[str, Any],
+        task_context: TaskContext,
+        *,
+        interactive: bool,
+    ) -> None:
+        techs_needing_examples = list(
+            dict.fromkeys(
+                list(coverage_dict.get("post_cutoff_technologies") or [])
+                + list(coverage_dict.get("uncertain_technologies") or [])
+            )
+        )
+        target_versions_map = {
+            k: str(v.get("version", ""))
+            for k, v in (tech_context.get("versions") or {}).items()
+            if isinstance(v, dict) and v.get("version")
+        }
+        try:
+            examples = researcher.get_version_examples(
+                techs_needing_examples,
+                interactive=False if not interactive else None,
+                target_versions=target_versions_map,
+            )
+            if not examples:
+                return
+            task_context.version_examples = examples
+            coverage_dict["examples_injected"] = True
+            _, _, is_local_flag = get_client_model_info(target_client)
+            record_research_trace(
+                self.orch.repo_path,
+                task_context.task_name,
+                A2AResearchTrace.create(
+                    caller_agent="PlanningStage",
+                    stage="cutoff_example_injection",
+                    model_backend="local" if is_local_flag else "cloud",
+                    query=(
+                        f"Model cutoff gap check ({coverage_dict.get('model_id')}, "
+                        f"cutoff={coverage_dict.get('model_knowledge_cutoff')}) for: "
+                        f"{', '.join(techs_needing_examples)}"
+                    ),
+                    tech_stack=target_versions_map,
+                    sources=list(tech_context.get("official_sources") or []),
+                    feedback=str(coverage_dict.get("reason") or ""),
+                ),
+            )
+        except Exception:
+            pass
+
     def clarify_task(
         self,
         task_description: str,
@@ -55,14 +173,7 @@ class PlanningStage:
     ) -> Optional[Dict[str, str]]:
         prompt_cls = _get_orch_attr("Prompt", Prompt)
         prompt_ask_fn = getattr(prompt_cls, "ask", None) if interactive else None
-
-        clarifier_client = client or getattr(
-            getattr(self.orch, "evaluator", None), "gemma_client", None
-        )
-        if not clarifier_client or not hasattr(clarifier_client, "generate"):
-            from maca.models.local_gemma import LocalGemmaClient
-
-            clarifier_client = LocalGemmaClient()
+        clarifier_client = self._resolve_clarifier_client(client)
 
         clarifier_cls = _get_orch_attr("ClarifierAgent", ClarifierAgent)
         clarifier_agent = clarifier_cls(clarifier_client, repo_path=self.orch.repo_path)
@@ -73,177 +184,92 @@ class PlanningStage:
             interactive=interactive,
             task_name=task_context.task_name,
         )
+        if not bootstrap_config:
+            return None
 
-        if bootstrap_config:
-            framework = bootstrap_config.get("framework", "Framework")
-            self.orch.display.show_step_header(
-                "Step 0.5: Framework Bootstrap Clarification",
-                f"Configuring architectural choices for {framework}",
+        framework = bootstrap_config.get("framework", "Framework")
+        self.orch.display.show_step_header(
+            "Step 0.5: Framework Bootstrap Clarification",
+            f"Configuring architectural choices for {framework}",
+        )
+        task_context.bootstrap_config = bootstrap_config
+
+        raw_research = getattr(clarifier_agent, "last_bootstrap_research", None)
+        bootstrap_research = raw_research if isinstance(raw_research, dict) else None
+        tech_context = build_tech_context_from_bootstrap(
+            bootstrap_config, bootstrap_research=bootstrap_research
+        )
+        task_context.tech_context = tech_context
+
+        target_client = client or clarifier_client
+        clarifier_is_mocked = _is_mock(clarifier_cls) or _is_mock(clarifier_agent)
+        researcher = (
+            getattr(clarifier_agent, "_researcher_agent", None) if not clarifier_is_mocked else None
+        )
+        if researcher is None or not hasattr(researcher, "validate_bootstrap_compatibility"):
+            researcher = ResearcherAgent(
+                target_client,
+                repo_path=self.orch.repo_path,
+                allowed_directory=self.orch.allowed_directory,
+            )
+
+        compat_report: Optional[Dict[str, Any]] = None
+        if not clarifier_is_mocked:
+            try:
+                compat_report = researcher.validate_bootstrap_compatibility(
+                    bootstrap_config=bootstrap_config,
+                    tech_context=tech_context,
+                    model_client=target_client,
+                    task_name=task_context.task_name,
+                    interactive=False if not interactive else None,
+                )
+            except Exception:
+                compat_report = None
+
+        if isinstance(compat_report, dict):
+            tech_context, coverage_dict = self._apply_compatibility_report(
+                bootstrap_config,
+                bootstrap_research,
+                tech_context,
+                compat_report,
+                interactive=interactive,
+                prompt_ask_fn=prompt_ask_fn,
             )
             task_context.bootstrap_config = bootstrap_config
-
-            bootstrap_research = getattr(clarifier_agent, "last_bootstrap_research", None)
-            if not isinstance(bootstrap_research, dict):
-                bootstrap_research = None
-            tech_context = build_tech_context_from_bootstrap(
-                bootstrap_config, bootstrap_research=bootstrap_research
-            )
             task_context.tech_context = tech_context
-
-            # Feed user-selected versions & prior choices back to ResearcherAgent to:
-            # 1) Check whether the active model was trained on the chosen version(s)
-            # 2) Verify compatibility across all choices and determine compatible build tool versions
-            #    (via the model directly if trained on those versions, or via official web research if post-cutoff)
-            target_client = client or clarifier_client
-            clarifier_is_mocked = _is_mock(clarifier_cls) or _is_mock(clarifier_agent)
-            researcher = (
-                getattr(clarifier_agent, "_researcher_agent", None)
-                if not clarifier_is_mocked
-                else None
+        else:
+            model_id, model_cutoff, is_local = get_client_model_info(target_client)
+            coverage = evaluate_model_tech_coverage(
+                model_id=model_id,
+                model_cutoff=model_cutoff,
+                tech_versions=tech_context.get("versions") or {},
+                is_local_model=is_local,
             )
-            if researcher is None or not hasattr(researcher, "validate_bootstrap_compatibility"):
-                researcher = ResearcherAgent(
-                    target_client,
-                    repo_path=self.orch.repo_path,
-                    allowed_directory=self.orch.allowed_directory,
-                )
+            coverage_dict = coverage.to_dict()
 
-            compat_report: Optional[Dict[str, Any]] = None
-            if not clarifier_is_mocked:
-                try:
-                    compat_report = researcher.validate_bootstrap_compatibility(
-                        bootstrap_config=bootstrap_config,
-                        tech_context=tech_context,
-                        model_client=target_client,
-                        task_name=task_context.task_name,
-                        interactive=False if not interactive else None,
-                    )
-                except Exception:
-                    compat_report = None
-
-            if isinstance(compat_report, dict):
-                compat_build_ver = str(
-                    compat_report.get("compatible_build_tool_version") or ""
-                ).strip()
-                if compat_build_ver:
-                    tech_context["build_tool_version"] = compat_build_ver
-                    bt_l = str(bootstrap_config.get("build_tool") or "").lower()
-                    if "gradle" in bt_l:
-                        bootstrap_config["gradle_version"] = compat_build_ver
-                    elif "maven" in bt_l:
-                        bootstrap_config["maven_version"] = compat_build_ver
-
-                issues = compat_report.get("issues") or []
-                adjustments = compat_report.get("recommended_adjustments") or {}
-                if issues and adjustments and interactive and prompt_ask_fn:
-                    adj_desc = ", ".join(f"{k}={v}" for k, v in adjustments.items())
-                    issue_desc = "; ".join(str(i) for i in issues)
-                    try:
-                        apply_ans = prompt_ask_fn(
-                            f"\n[bold yellow]Compatibility warning:[/bold yellow] {issue_desc}\n"
-                            f"[cyan]Apply recommended compatible adjustment ({adj_desc})? (y/n)[/cyan]",
-                            choices=["y", "n"],
-                            default="y",
-                        )
-                        if str(apply_ans or "").strip().lower() in ("y", "yes"):
-                            bootstrap_config.update(
-                                {str(k): str(v) for k, v in adjustments.items()}
-                            )
-                            compat_report["compatible"] = True
-                            compat_report["applied_adjustments"] = dict(adjustments)
-                    except Exception:
-                        pass
-
-                merged_research = dict(bootstrap_research or {})
-                if compat_report.get("chosen_versions"):
-                    merged_research["versions"] = compat_report["chosen_versions"]
-                tech_context = build_tech_context_from_bootstrap(
-                    bootstrap_config, bootstrap_research=merged_research
-                )
-                if compat_build_ver and not tech_context.get("build_tool_version"):
-                    tech_context["build_tool_version"] = compat_build_ver
-                tech_context["compatibility"] = {
-                    "compatible": compat_report.get("compatible", True),
-                    "checked_via": compat_report.get("checked_via", "model"),
-                    "compatible_build_tool_version": compat_build_ver,
-                    "issues": list(issues),
-                    "recommended_adjustments": dict(adjustments),
-                    "notes": list(compat_report.get("notes") or []),
-                }
-                task_context.bootstrap_config = bootstrap_config
-                task_context.tech_context = tech_context
-                coverage_dict = dict(compat_report.get("model_coverage") or {})
-            else:
-                model_id, model_cutoff, is_local = get_client_model_info(target_client)
-                versions_map = tech_context.get("versions") or {}
-                coverage = evaluate_model_tech_coverage(
-                    model_id=model_id,
-                    model_cutoff=model_cutoff,
-                    tech_versions=versions_map,
-                    is_local_model=is_local,
-                )
-                coverage_dict = coverage.to_dict()
-
-            coverage_dict["examples_injected"] = False
-
-            if coverage_dict.get("needs_examples") and not clarifier_is_mocked:
-                techs_needing_examples = list(
-                    dict.fromkeys(
-                        list(coverage_dict.get("post_cutoff_technologies") or [])
-                        + list(coverage_dict.get("uncertain_technologies") or [])
-                    )
-                )
-                target_versions_map = {
-                    k: str(v.get("version", ""))
-                    for k, v in (tech_context.get("versions") or {}).items()
-                    if isinstance(v, dict) and v.get("version")
-                }
-                try:
-                    examples = researcher.get_version_examples(
-                        techs_needing_examples,
-                        interactive=False if not interactive else None,
-                        target_versions=target_versions_map,
-                    )
-                    if examples:
-                        task_context.version_examples = examples
-                        coverage_dict["examples_injected"] = True
-                        _, _, is_local_flag = get_client_model_info(target_client)
-                        record_research_trace(
-                            self.orch.repo_path,
-                            task_context.task_name,
-                            A2AResearchTrace.create(
-                                caller_agent="PlanningStage",
-                                stage="cutoff_example_injection",
-                                model_backend="local" if is_local_flag else "cloud",
-                                query=(
-                                    f"Model cutoff gap check ({coverage_dict.get('model_id')}, "
-                                    f"cutoff={coverage_dict.get('model_knowledge_cutoff')}) for: "
-                                    f"{', '.join(techs_needing_examples)}"
-                                ),
-                                tech_stack=target_versions_map,
-                                sources=list(tech_context.get("official_sources") or []),
-                                feedback=str(coverage_dict.get("reason") or ""),
-                            ),
-                        )
-                except Exception:
-                    pass
-
-            task_context.model_coverage = coverage_dict
-
-            record_step_progress(
-                self.orch,
+        coverage_dict["examples_injected"] = False
+        if coverage_dict.get("needs_examples") and not clarifier_is_mocked:
+            self._inject_cutoff_examples(
+                researcher,
+                target_client,
+                tech_context,
+                coverage_dict,
                 task_context,
-                "clarifier",
-                "clarification",
-                "COMPLETED",
-                f"Resolved {framework} bootstrap configuration",
-                details={
-                    **bootstrap_config,
-                    "model_coverage": coverage_dict,
-                },
+                interactive=interactive,
             )
-            if hasattr(self.orch.display, "show_bootstrap_config"):
-                self.orch.display.show_bootstrap_config(bootstrap_config)
+
+        task_context.model_coverage = coverage_dict
+        record_step_progress(
+            self.orch,
+            task_context,
+            "clarifier",
+            "clarification",
+            "COMPLETED",
+            f"Resolved {framework} bootstrap configuration",
+            details={**bootstrap_config, "model_coverage": coverage_dict},
+        )
+        if hasattr(self.orch.display, "show_bootstrap_config"):
+            self.orch.display.show_bootstrap_config(bootstrap_config)
 
         return cast(Optional[Dict[str, str]], bootstrap_config)
 

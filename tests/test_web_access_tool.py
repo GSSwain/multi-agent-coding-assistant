@@ -4,7 +4,6 @@ from pathlib import Path
 
 import httpx
 
-from maca.permissions import has_website_permission
 from maca.tools.web_access import WebAccessTool, convert_bytes_to_markdown
 
 
@@ -33,7 +32,7 @@ class TestWebAccessTool(unittest.TestCase):
             finally:
                 client.close()
 
-    def test_fetch_markdown_uses_markitdown_and_persists_website_approval(self):
+    def test_fetch_markdown_uses_markitdown_without_prompt_for_official_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
             perm_file = Path(tmp) / "permissions.json"
             prompts = []
@@ -54,7 +53,8 @@ class TestWebAccessTool(unittest.TestCase):
             try:
                 tool = WebAccessTool(
                     permissions_file=str(perm_file),
-                    prompt_fn=lambda q: prompts.append(q) or "y",
+                    prompt_fn=lambda q: prompts.append(q) or "n",
+                    interactive=False,
                     http_client=client,
                 )
                 page = tool.fetch_markdown("https://docs.python.org/3/library/pathlib.html")
@@ -63,13 +63,7 @@ class TestWebAccessTool(unittest.TestCase):
                 self.assertEqual(page.domain, "docs.python.org")
                 self.assertIn("Python 3.13", page.markdown)
                 self.assertIn("pathlib.Path", page.markdown)
-                self.assertEqual(len(prompts), 1)
-                self.assertTrue(has_website_permission("docs.python.org", str(perm_file)))
-
-                # Second request to same approved domain must NOT prompt again
-                page2 = tool.fetch_markdown("https://docs.python.org/3/library/json.html")
-                self.assertIsNotNone(page2)
-                self.assertEqual(len(prompts), 1)
+                self.assertEqual(prompts, [])
             finally:
                 client.close()
 
@@ -96,15 +90,14 @@ class TestWebAccessTool(unittest.TestCase):
             finally:
                 client.close()
 
-    def test_redirect_to_unapproved_authoritative_host_prompts_for_new_host(self):
+    def test_redirect_between_authoritative_hosts_succeeds_without_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             perm_file = Path(tmp) / "permissions.json"
             prompted_hosts = []
 
             def prompt_fn(question: str) -> str:
                 prompted_hosts.append(question)
-                # Approve spring.io, deny docs.spring.io
-                return "y" if "'spring.io'" in question else "n"
+                return "n"
 
             def handler(req: httpx.Request) -> httpx.Response:
                 if req.url.host == "spring.io":
@@ -118,13 +111,14 @@ class TestWebAccessTool(unittest.TestCase):
                 tool = WebAccessTool(
                     permissions_file=str(perm_file),
                     prompt_fn=prompt_fn,
+                    interactive=False,
                     http_client=client,
                 )
                 result = tool.fetch_markdown("https://spring.io/projects/spring-boot")
-                self.assertIsNone(result)
-                self.assertEqual(len(prompted_hosts), 2)
-                self.assertTrue(has_website_permission("spring.io", str(perm_file)))
-                self.assertFalse(has_website_permission("docs.spring.io", str(perm_file)))
+                self.assertIsNotNone(result)
+                assert result is not None
+                self.assertEqual(result.domain, "docs.spring.io")
+                self.assertEqual(prompted_hosts, [])
             finally:
                 client.close()
 

@@ -94,25 +94,11 @@ export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
-echo "=== [1/6] Ruff lint check ==="
-run_in_env ruff check .
-
-echo "=== [2/6] Ruff format check ==="
-run_in_env ruff format --check .
-
-echo "=== [3/6] Mypy static type check ==="
-run_in_env mypy src
-
-echo "=== [4/6] Bandit security audit ==="
-run_in_env bandit -c pyproject.toml -r src/
-
-echo "=== [5/6] Unit tests & ADK 2 output quality evals ==="
-run_in_env python -m unittest discover -s tests -v
-run_in_env python -m maca.eval_runner
+run_in_env poe check
 
 if [ "$SKIP_E2E" -eq 1 ]; then
-  echo "=== [6/6] Skipping Ollama E2E validation (--skip-e2e) ==="
-  echo "Local build passed (static analysis + unit tests)."
+  echo "Skipping Ollama E2E validation (--skip-e2e)."
+  echo "Local build passed (static analysis + unit tests + evals)."
   exit 0
 fi
 
@@ -124,10 +110,6 @@ if [ "$PULL_MODEL" -eq 1 ]; then
   E2E_ARGS+=(--pull)
 fi
 
-echo "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
-run_in_env python "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"} --gate-only
+run_in_env poe e2e ${E2E_ARGS[@]+"${E2E_ARGS[@]}"}
 
-echo "=== [6b/6] E2E tests ==="
-run_in_env python "$ROOT_DIR/local/scripts/validate_ollama_e2e.py" ${E2E_ARGS[@]+"${E2E_ARGS[@]}"}
-
-echo "Local build passed (all static checks, unit tests, and E2E tests)."
+echo "Local build passed (all static checks, unit tests, evals, and E2E tests)."

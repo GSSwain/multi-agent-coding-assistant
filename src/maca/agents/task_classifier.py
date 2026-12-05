@@ -25,26 +25,3 @@ class TaskClassifierAgent:
     @property
     def gemma_client(self):
         return getattr(self.evaluator, "gemma_client", None)
-
-
-if __name__ == "__main__":
-    import json
-    import sys
-
-    payload = json.loads(sys.stdin.read())
-    args = payload.get("args", {})
-    context = args.get("context")
-    task_description = args.get("task_description", "")
-    if context and not task_description:
-        task_description = context.get("task", "")
-    agent = TaskClassifierAgent()
-    complexity = agent.classify(task_description)
-    json.dump(
-        {
-            "result": complexity,
-            "agent": "task_classifier",
-            "completed": True,
-            "update": {"complexity": complexity},
-        },
-        sys.stdout,
-    )

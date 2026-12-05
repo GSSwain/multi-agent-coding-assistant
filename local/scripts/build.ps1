@@ -102,44 +102,25 @@ try {
     $env:PYTHONUTF8 = "1"
     $env:PYTHONIOENCODING = "utf-8"
 
-    Write-Host "=== [1/6] Ruff lint check ==="
-    Invoke-InEnv -Command "ruff" -Arguments @("check", ".") -ErrorMessage "Build failed: Ruff linting errors found."
-
-    Write-Host "=== [2/6] Ruff format check ==="
-    Invoke-InEnv -Command "ruff" -Arguments @("format", "--check", ".") -ErrorMessage "Build failed: Ruff formatting differences found."
-
-    Write-Host "=== [3/6] Mypy static type check ==="
-    Invoke-InEnv -Command "mypy" -Arguments @("src") -ErrorMessage "Build failed: Mypy type-checking errors found."
-
-    Write-Host "=== [4/6] Bandit security audit ==="
-    Invoke-InEnv -Command "bandit" -Arguments @("-c", "pyproject.toml", "-r", "src/") -ErrorMessage "Build failed: Bandit security issues found."
-
-    Write-Host "=== [5/6] Unit tests & ADK 2 output quality evals ==="
-    Invoke-InEnv -Command "python" -Arguments @("-m", "unittest", "discover", "-s", "tests", "-v") -ErrorMessage "Build failed: Unit tests failed."
-    Invoke-InEnv -Command "python" -Arguments @("-m", "maca.eval_runner") -ErrorMessage "Build failed: ADK 2 output quality evals failed."
+    Invoke-InEnv -Command "poe" -Arguments @("check") -ErrorMessage "Build failed: static checks, unit tests, or quality evals failed."
 
     if ($SkipE2E) {
-        Write-Host "=== [6/6] Skipping Ollama E2E validation (-SkipE2E) ==="
-        Write-Host "Local build passed (static analysis + unit tests)."
+        Write-Host "Skipping Ollama E2E validation (-SkipE2E)."
+        Write-Host "Local build passed (static analysis + unit tests + evals)."
         exit 0
     }
 
-    $E2EScript = Join-Path $RootDir "local\scripts\validate_ollama_e2e.py"
-    $E2EBaseArgs = @($E2EScript)
+    $E2EArgs = @("e2e")
     if ($Model) {
-        $E2EBaseArgs += @("--model", $Model)
+        $E2EArgs += @("--model", $Model)
     }
     if ($Pull) {
-        $E2EBaseArgs += @("--pull")
+        $E2EArgs += @("--pull")
     }
 
-    Write-Host "=== [6a/6] Gate - Ensure Ollama is up and model is warmed up ==="
-    Invoke-InEnv -Command "python" -Arguments ($E2EBaseArgs + @("--gate-only")) -ErrorMessage "Build failed: Ollama readiness gate failed."
+    Invoke-InEnv -Command "poe" -Arguments $E2EArgs -ErrorMessage "Build failed: Ollama readiness gate or E2E tests failed."
 
-    Write-Host "=== [6b/6] E2E tests ==="
-    Invoke-InEnv -Command "python" -Arguments $E2EBaseArgs -ErrorMessage "Build failed: E2E tests failed."
-
-    Write-Host "Local build passed (all static checks, unit tests, and E2E tests)."
+    Write-Host "Local build passed (all static checks, unit tests, evals, and E2E tests)."
 } finally {
     Pop-Location
 }

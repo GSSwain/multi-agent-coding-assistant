@@ -11,6 +11,8 @@ from maca.repo_summarizer import (
 from maca.rich_compat import Console
 from maca.stages.common import (
     _get_orch_attr,
+    build_missing_steps_nudge,
+    build_verify_task_description,
     format_bootstrap_task_description,
 )
 
@@ -144,6 +146,51 @@ class CodingStage:
         )
         return cast(Dict[str, Any], file_blocks)
 
+    def nudge_coder(
+        self,
+        *,
+        coder_type: str,
+        task_description: str,
+        plan: str,
+        spec: str,
+        generated_files: Dict[str, str],
+        file_blocks: Dict[str, Any],
+        repo_files_content: Dict[str, str],
+        feedback_text: str,
+        nudge_prompt: str,
+        client: Any,
+        model_name: str,
+        task_context: TaskContext,
+        banner: str,
+        spinner_text: str,
+        summary_label: str,
+    ) -> Dict[str, Any]:
+        """Run a delta-context coder follow-up pass and merge any updated files."""
+        delta_files = build_delta_file_context(repo_files_content, generated_files, feedback_text)
+        console.print(banner)
+        with console.status(spinner_text, spinner="dots"):
+            updated_files, _, _ = self.run_coder_step(
+                coder_type=coder_type,
+                task_description=task_description,
+                plan=plan,
+                spec=spec,
+                repo_files_content=delta_files,
+                client=client,
+                model_name=model_name,
+                task_context=task_context,
+                nudge=nudge_prompt,
+            )
+            if updated_files:
+                return self.apply_coder_update(
+                    updated_files=updated_files,
+                    generated_files=generated_files,
+                    repo_files_content=repo_files_content,
+                    task_context=task_context,
+                    summary_label=summary_label,
+                    persist_changes=False,
+                )
+        return file_blocks
+
     def completion_verification_loop(
         self,
         client: Any,
@@ -162,16 +209,7 @@ class CodingStage:
             console.print(
                 f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
             )
-            verify_task = (
-                format_bootstrap_task_description(
-                    task_context.task,
-                    task_context.bootstrap_config,
-                    task_context=task_context,
-                    role="verify",
-                )
-                if (task_context.tech_context or task_context.version_examples)
-                else task_description
-            )
+            verify_task = build_verify_task_description(task_context, task_description)
             is_done, feedback = self.orch._is_coder_done(
                 client,
                 verify_task,
@@ -204,37 +242,23 @@ class CodingStage:
                 )
                 break
 
-            nudge_prompt = (
-                f"You have not completed all the steps in the plan. Here is the feedback on what is missing:\n\n"
-                f"{feedback}\n\n"
-                f"Please continue implementing the missing parts and output the complete updated files."
+            file_blocks = self.nudge_coder(
+                coder_type=coder_type,
+                task_description=task_description,
+                plan=plan,
+                spec=spec,
+                generated_files=generated_files,
+                file_blocks=file_blocks,
+                repo_files_content=repo_files_content,
+                feedback_text=feedback,
+                nudge_prompt=build_missing_steps_nudge(feedback),
+                client=client,
+                model_name=model_name,
+                task_context=task_context,
+                banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
+                spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
+                summary_label="finish the task",
             )
-            delta_files = build_delta_file_context(repo_files_content, generated_files, feedback)
-            console.print("[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]")
-            with console.status(
-                "[bold yellow]Coder Agent is continuing implementation based on todo list...",
-                spinner="dots",
-            ):
-                updated_files, _, _ = self.run_coder_step(
-                    coder_type=coder_type,
-                    task_description=task_description,
-                    plan=plan,
-                    spec=spec,
-                    repo_files_content=delta_files,
-                    client=client,
-                    model_name=model_name,
-                    task_context=task_context,
-                    nudge=nudge_prompt,
-                )
-                if updated_files:
-                    file_blocks = self.apply_coder_update(
-                        updated_files=updated_files,
-                        generated_files=generated_files,
-                        repo_files_content=repo_files_content,
-                        task_context=task_context,
-                        summary_label="finish the task",
-                        persist_changes=False,
-                    )
 
         return generated_files, file_blocks
 
