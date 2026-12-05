@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.knowledge_store import normalize_tech_key
-from maca.tech_discovery import discover_brownfield_tech_stack, to_flat_tech_stack
+from maca.tech_discovery import load_or_discover_repo_tech_stack, to_flat_tech_stack
 from maca.tools.web_access import (
     AUTHORITATIVE_DOMAINS,
     WebAccessTool,
@@ -368,8 +368,8 @@ _PRERELEASE_RE = re.compile(
 def detect_repo_tech_stack(
     repo_path: str, allowed_directory: Optional[str] = None
 ) -> Dict[str, str]:
-    """Inspect workspace manifests to detect existing languages, frameworks, and versions."""
-    tech_context = discover_brownfield_tech_stack(repo_path, allowed_directory=allowed_directory)
+    """Inspect workspace manifests (reusing ``.maca/repo-tech.md`` when fresh) to detect tech stack."""
+    tech_context = load_or_discover_repo_tech_stack(repo_path, allowed_directory=allowed_directory)
     return to_flat_tech_stack(tech_context)
 
 

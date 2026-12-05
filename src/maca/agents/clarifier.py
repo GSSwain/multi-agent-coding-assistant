@@ -62,24 +62,52 @@ _BOOTSTRAP_SIGNALS = (
     "frontend",
 )
 
-_EXPLICIT_NEW_PROJECT_SIGNALS = (
-    "bootstrap",
-    "scaffold",
-    "initialize a new",
-    "init a new",
-    "new project",
-    "new app",
-    "new service",
-    "new microservice",
-    "new sub-project",
-    "new subproject",
-    "create a new ",
+_EXPLICIT_NEW_PROJECT_RE = re.compile(
+    r"\b(?:bootstrap|scaffold)\b"
+    r"|\b(?:initialize|init)\s+(?:a\s+|an\s+)?new\s+(?:[a-z0-9.#+\-]+\s+){0,3}"
+    r"(?:project|app|application|microservice|sub-?project|repo|repository)\b"
+    r"|\bnew\s+(?:[a-z0-9.#+\-]+\s+){0,2}(?:sub-?project|microservice|project)\b",
+    re.IGNORECASE,
+)
+
+_CODE_ARTIFACT_RE = re.compile(
+    r"\b(?:class|function|method|endpoint|route|controller|handler|script|module|file|"
+    r"component|hook|model|schema|migration|middleware|util|utility|helper|tests?|"
+    r"unit\s+tests?|service\s+class|api\s+endpoint|api\s+route|rest\s+endpoint)\b",
+    re.IGNORECASE,
+)
+
+_AMBIGUOUS_NEW_PROJECT_RE = re.compile(
+    r"\b(?:create|build|start|setup|set\s+up|add)\s+(?:a\s+|an\s+)?new\s+"
+    r"(?:[a-z0-9.#+\-]+\s+){0,3}(?:app|application|service|api|backend|frontend|portal|website|webapp|cli)\b"
+    r"|\bnew\s+(?:[a-z0-9.#+\-]+\s+){0,2}(?:app|application|service|rest\s+api|graphql\s+api|api|backend|frontend)\b",
+    re.IGNORECASE,
 )
 
 
+def classify_brownfield_prompt_intent(task_description: str) -> str:
+    """Classify a prompt inside a non-empty (brownfield) repository.
+
+    Returns:
+    - ``"new_project"``: unambiguously requesting a new project/sub-project scaffold.
+    - ``"ambiguous"``: could mean adding to the existing project OR creating a new project/app/API.
+    - ``"existing_project"``: clearly adding/modifying code (class, endpoint, script, bugfix, etc.)
+      inside the existing repository.
+    """
+    text = (task_description or "").strip()
+    if not text:
+        return "existing_project"
+    if _EXPLICIT_NEW_PROJECT_RE.search(text):
+        return "new_project"
+    if _CODE_ARTIFACT_RE.search(text):
+        return "existing_project"
+    if _AMBIGUOUS_NEW_PROJECT_RE.search(text):
+        return "ambiguous"
+    return "existing_project"
+
+
 def _is_explicit_new_project_scaffold(task_description: str) -> bool:
-    lowered = (task_description or "").strip().lower()
-    return any(sig in lowered for sig in _EXPLICIT_NEW_PROJECT_SIGNALS)
+    return classify_brownfield_prompt_intent(task_description) == "new_project"
 
 
 class ClarifierAgent(BaseAgent):
@@ -516,13 +544,34 @@ class ClarifierAgent(BaseAgent):
         existing_tech_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, str]]:
         """Clarify architectural choices using global knowledge + ResearcherAgent + LLM fallback."""
-        if (
-            existing_tech_context
-            and existing_tech_context.get("is_greenfield") is False
-            and not _is_explicit_new_project_scaffold(task_description)
-        ):
-            self.last_bootstrap_research = None
-            return None
+        if existing_tech_context and existing_tech_context.get("is_greenfield") is False:
+            intent = classify_brownfield_prompt_intent(task_description)
+            if intent == "existing_project":
+                self.last_bootstrap_research = None
+                return None
+            if intent == "ambiguous":
+                if not (interactive and prompt_ask_fn):
+                    self.last_bootstrap_research = None
+                    return None
+                stack_label = (
+                    existing_tech_context.get("framework")
+                    or existing_tech_context.get("language")
+                    or "existing"
+                )
+                try:
+                    ans = prompt_ask_fn(
+                        f"\n[bold yellow]Existing {stack_label} project detected in this directory.[/bold yellow]\n"
+                        "[cyan]Are you adding to this existing project or creating a new project? "
+                        "(1: Existing project (Recommended), 2: New project)[/cyan]",
+                        choices=["1", "2", "existing", "new"],
+                        default="1",
+                    )
+                    if str(ans or "").strip().lower() not in ("2", "new"):
+                        self.last_bootstrap_research = None
+                        return None
+                except Exception:
+                    self.last_bootstrap_research = None
+                    return None
 
         effective_research = (
             researched_knowledge

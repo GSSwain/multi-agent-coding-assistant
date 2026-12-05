@@ -7,7 +7,7 @@
 - Keep all tests and static checks passing before submitting changes.
 - **Keep documentation synced in real time**: whenever features, architecture, agent protocols, CLI flags, directory structures, or configurations change, update `README.md`, `docs/architecture.md`, and any relevant guides in the same change.
   - Keep `docs/architecture.md` as the single source of truth for system/stage architecture diagrams, component responsibilities, and invariants; keep `README.md` aligned on the System Context and stage links.
-  - Accurately document workspace metadata (`.maca/<task>/`, `.maca/adk_sessions.db`, `.maca/traces.db`, `.maca/tasks.json`), global user settings (`~/.maca/permissions.json`, `~/.maca/local_model.env`, `~/.maca/knowledge/`), brownfield/greenfield `TaskContext` discovery (`src/maca/tech_discovery.py`), eval files (`eval/maca_quality.evalset.json`, `eval/test_config.json`), and task artifacts (`plan.md`, `spec.md`, `<agent>.todo`, `progress.md`, `task.json`, `research_trace.json`).
+  - Accurately document workspace metadata (`.maca/<task>/`, `.maca/adk_sessions.db`, `.maca/traces.db`, `.maca/tasks.json`, `.maca/repo-tech.md`), global user settings (`~/.maca/permissions.json`, `~/.maca/local_model.env`, `~/.maca/knowledge/`), brownfield/greenfield `TaskContext` discovery (`src/maca/tech_discovery.py`), eval files (`eval/maca_quality.evalset.json`, `eval/test_config.json`), and task artifacts (`plan.md`, `spec.md`, `<agent>.todo`, `progress.md`, `task.json`, `research_trace.json`).
 
 ## Validation
 Dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv`; if `pyproject.toml` changes, run `uv lock` and commit `uv.lock`.

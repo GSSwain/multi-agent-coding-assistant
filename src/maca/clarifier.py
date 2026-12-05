@@ -177,9 +177,33 @@ class FrameworkBootstrapClarifier:
     """
 
     @staticmethod
+    def _is_code_level_artifact_without_project(desc_lower: str) -> bool:
+        """Return True when the prompt targets a code artifact (class/endpoint/script) rather than a project."""
+        has_code_artifact = bool(
+            re.search(
+                r"\b(?:class|function|method|endpoint|route|controller|handler|script|module|"
+                r"component|hook|model|schema|migration|middleware|tests?|service\s+class|"
+                r"api\s+endpoint|api\s+route)\b",
+                desc_lower,
+            )
+        )
+        if not has_code_artifact:
+            return False
+        has_project_noun = bool(
+            re.search(
+                r"\b(?:bootstrap|scaffold|initialize|project|app|application|microservice|"
+                r"portal|starter|sub-?project|create-react-app|create-next-app)\b",
+                desc_lower,
+            )
+        )
+        return not has_project_noun
+
+    @staticmethod
     def detect_framework(task_description: str) -> Optional[str]:
         """Detect if the task describes bootstrapping a known framework project."""
         desc_lower = task_description.lower()
+        if FrameworkBootstrapClarifier._is_code_level_artifact_without_project(desc_lower):
+            return None
         if any(
             kw in desc_lower
             for kw in ("spring boot", "springboot", "spring-boot", "spring microservice")

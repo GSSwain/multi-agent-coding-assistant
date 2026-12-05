@@ -12,11 +12,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from maca import maca_config as config
 from maca.knowledge_store import normalize_tech_key
+
+REPO_TECH_FILENAME = "repo-tech.md"
+_REPO_TECH_JSON_MARKER = "<!-- maca-repo-tech-json"
+_REPO_TECH_JSON_END = "-->"
 
 _MAX_MANIFEST_BYTES = 64 * 1024
 _MAX_LOCKFILE_BYTES = 512 * 1024
@@ -50,9 +56,7 @@ _PYTHON_FRAMEWORKS: Tuple[Tuple[str, str, str], ...] = (
     ("django", "Django", "django"),
     ("flask", "Flask", "flask"),
     ("litestar", "Litestar", "litestar"),
-    ("starlette", "Starlette", "starlette"),
     ("tornado", "Tornado", "tornado"),
-    ("pydantic", "Pydantic", "pydantic"),
 )
 
 _PYTHON_TEST_TOOLS: Tuple[Tuple[str, str], ...] = (
@@ -114,7 +118,6 @@ _RUST_FRAMEWORKS: Tuple[Tuple[str, str, str], ...] = (
     ("axum", "Axum", "axum"),
     ("actix-web", "Actix Web", "actix-web"),
     ("rocket", "Rocket", "rocket"),
-    ("tokio", "Tokio", "tokio"),
 )
 
 _EXT_TO_LANGUAGE: Dict[str, str] = {
@@ -1261,8 +1264,75 @@ def _collect_monorepo_matches(scan_root: Path, pattern: str, target: List[str]) 
         _append_unique(target, clean)
 
 
-def _discover_source_extension_fallback(scan_root: Path, state: Dict[str, Any]) -> None:
-    """Bounded depth scan for source files when no manifests are present."""
+_LANGUAGE_BY_FRAMEWORK: Dict[str, Tuple[str, ...]] = {
+    "FastAPI": ("Python",),
+    "Django": ("Python",),
+    "Flask": ("Python",),
+    "Litestar": ("Python",),
+    "Tornado": ("Python",),
+    "Next.js": ("TypeScript", "JavaScript"),
+    "React": ("TypeScript", "JavaScript"),
+    "Nuxt": ("TypeScript", "JavaScript"),
+    "Vue": ("TypeScript", "JavaScript"),
+    "Angular": ("TypeScript", "JavaScript"),
+    "SvelteKit": ("TypeScript", "JavaScript"),
+    "Svelte": ("TypeScript", "JavaScript"),
+    "Astro": ("TypeScript", "JavaScript"),
+    "NestJS": ("TypeScript", "JavaScript"),
+    "Fastify": ("TypeScript", "JavaScript"),
+    "Express": ("TypeScript", "JavaScript"),
+    "Hono": ("TypeScript", "JavaScript"),
+    "Spring Boot": ("Java", "Kotlin"),
+    "Spring Framework": ("Java", "Kotlin"),
+    "Quarkus": ("Java", "Kotlin"),
+    "Micronaut": ("Java", "Kotlin"),
+    "Ktor": ("Kotlin", "Java"),
+    "Gin": ("Go",),
+    "Echo": ("Go",),
+    "Fiber": ("Go",),
+    "Chi": ("Go",),
+    "Axum": ("Rust",),
+    "Actix Web": ("Rust",),
+    "Rocket": ("Rust",),
+    "ASP.NET Core": ("C#",),
+    "Ruby on Rails": ("Ruby",),
+    "Laravel": ("PHP",),
+    "Symfony": ("PHP",),
+}
+
+_PRIMARY_MANIFESTS_BY_LANG: Dict[str, Tuple[str, ...]] = {
+    "Python": ("pyproject.toml",),
+    "TypeScript": ("package.json", "tsconfig.json", "deno.json"),
+    "JavaScript": ("package.json",),
+    "Java": ("pom.xml", "build.gradle", "build.gradle.kts"),
+    "Kotlin": ("build.gradle.kts", "pom.xml"),
+    "Go": ("go.mod",),
+    "Rust": ("Cargo.toml",),
+    "C#": ("global.json",),
+    "Ruby": ("Gemfile",),
+    "PHP": ("composer.json",),
+    "Elixir": ("mix.exs",),
+    "Dart": ("pubspec.yaml",),
+    "Swift": ("Package.swift",),
+}
+
+_LOCK_OR_WRAPPER_BY_LANG: Dict[str, Tuple[str, ...]] = {
+    "Python": ("uv.lock", "poetry.lock"),
+    "TypeScript": ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"),
+    "JavaScript": ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"),
+    "Java": (
+        "gradle/libs.versions.toml",
+        "gradle/wrapper/gradle-wrapper.properties",
+        ".mvn/wrapper/maven-wrapper.properties",
+    ),
+    "Kotlin": ("gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.properties"),
+    "Go": ("go.work",),
+    "Rust": ("Cargo.lock", "rust-toolchain.toml"),
+}
+
+
+def _count_source_files_by_language(scan_root: Path) -> Dict[str, int]:
+    """Bounded depth scan counting source files per language for primary-tech tie-breaking."""
     ext_counts: Dict[str, int] = {}
     scanned = 0
     for root, dirs, files in os.walk(scan_root):
@@ -1290,9 +1360,60 @@ def _discover_source_extension_fallback(scan_root: Path, state: Dict[str, Any]) 
                 ext_counts[lang] = ext_counts.get(lang, 0) + 1
         if scanned > _MAX_FALLBACK_FILES:
             break
+    return ext_counts
 
+
+def _discover_source_extension_fallback(scan_root: Path, state: Dict[str, Any]) -> None:
+    """Bounded depth scan for source files when no manifests are present."""
+    ext_counts = _count_source_files_by_language(scan_root)
     for lang, _count in sorted(ext_counts.items(), key=lambda item: (-item[1], item[0])):
         _append_unique(state["languages"], lang)
+
+
+def _rank_primary_languages_and_frameworks(scan_root: Path, state: Dict[str, Any]) -> None:
+    """Rank detected languages and frameworks so primary project tech comes first.
+
+    Avoids arbitrary manifest-order bias in polyglot repos (e.g. a Spring Boot or
+    Next.js repo that also includes a small helper ``requirements.txt``).
+    """
+    languages: List[str] = state["languages"]
+    frameworks: List[str] = state["frameworks"]
+    if len(languages) <= 1:
+        return
+
+    manifests = set(state["source_manifests"])
+    file_counts = _count_source_files_by_language(scan_root)
+
+    def _lang_score(lang: str) -> Tuple[int, int]:
+        score = 0
+        if any(lang in _LANGUAGE_BY_FRAMEWORK.get(fw, ()) for fw in frameworks):
+            score += 5
+        if any(m in manifests for m in _PRIMARY_MANIFESTS_BY_LANG.get(lang, ())):
+            score += 3
+        elif lang == "C#" and any(m.endswith(".csproj") for m in manifests):
+            score += 3
+        if any(m in manifests for m in _LOCK_OR_WRAPPER_BY_LANG.get(lang, ())):
+            score += 2
+        if lang in ("Java", "Kotlin") and state.get("build_wrapper") in ("gradlew", "mvnw"):
+            score += 1
+        src_count = file_counts.get(lang, 0)
+        score += min(4, src_count)
+        return (score, src_count)
+
+    orig_index = {lang: idx for idx, lang in enumerate(languages)}
+    languages.sort(
+        key=lambda lang: (-_lang_score(lang)[0], -_lang_score(lang)[1], orig_index[lang])
+    )
+
+    if len(frameworks) > 1:
+        primary_lang = languages[0]
+        fw_index = {fw: idx for idx, fw in enumerate(frameworks)}
+        frameworks.sort(
+            key=lambda fw: (
+                0 if primary_lang in _LANGUAGE_BY_FRAMEWORK.get(fw, ()) else 1,
+                fw_index[fw],
+            )
+        )
 
 
 def discover_brownfield_tech_stack(
@@ -1338,6 +1459,8 @@ def discover_brownfield_tech_stack(
     if not state["source_manifests"] and not state["languages"]:
         return {}
 
+    _rank_primary_languages_and_frameworks(scan_root, state)
+
     primary_language = state["languages"][0] if state["languages"] else ""
     primary_framework = state["frameworks"][0] if state["frameworks"] else ""
     primary_build_tool = state["build_tools"][0] if state["build_tools"] else ""
@@ -1364,10 +1487,10 @@ def discover_brownfield_tech_stack(
     tech_ctx: Dict[str, Any] = {
         "is_greenfield": False,
         "language": primary_language,
-        "languages": list(state["languages"]),
+        "languages": list(state["languages"][:3]),
         "language_version": language_version,
         "framework": primary_framework,
-        "frameworks": list(state["frameworks"]),
+        "frameworks": list(state["frameworks"][:3]),
         "framework_version": framework_version,
         "build_tool": primary_build_tool,
         "build_tool_version": state["build_tool_version"],
@@ -1375,9 +1498,9 @@ def discover_brownfield_tech_stack(
         "package_manager": primary_pkg_mgr,
         "bundler": primary_bundler,
         "test_framework": primary_test_fw,
-        "test_frameworks": list(state["test_frameworks"]),
-        "linters": list(state["linters"]),
-        "conventions": list(state["conventions"]),
+        "test_frameworks": list(state["test_frameworks"][:3]),
+        "linters": list(state["linters"][:5]),
+        "conventions": list(state["conventions"][:5]),
         "source_manifests": list(state["source_manifests"]),
         "versions": versions,
     }
@@ -1441,3 +1564,204 @@ def to_flat_tech_stack(tech_context: Dict[str, Any]) -> Dict[str, str]:
     if not flat:
         flat["project_type"] = "greenfield"
     return flat
+
+
+def get_repo_tech_path(repo_path: str) -> Path:
+    """Return the workspace metadata path ``<repo>/.maca/repo-tech.md``."""
+    return Path(os.path.realpath(os.path.abspath(repo_path))) / ".maca" / REPO_TECH_FILENAME
+
+
+def _compute_manifest_mtimes(scan_root: Path, source_manifests: Iterable[str]) -> Dict[str, int]:
+    mtimes: Dict[str, int] = {}
+    for rel in source_manifests:
+        candidate = scan_root / rel
+        if not _is_contained(scan_root, candidate):
+            continue
+        try:
+            real_candidate = candidate.resolve()
+            if real_candidate.is_file():
+                mtimes[rel] = real_candidate.stat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
+
+
+def render_repo_tech_markdown(
+    tech_context: Dict[str, Any],
+    manifest_mtimes: Optional[Dict[str, int]] = None,
+) -> str:
+    """Render human-readable ``.maca/repo-tech.md`` with an embedded machine-readable JSON block."""
+    lines: List[str] = ["# Repository Tech Stack", ""]
+    mode = "greenfield" if tech_context.get("is_greenfield") else "existing repository (brownfield)"
+    lines.append(f"- **Project Mode:** {mode}")
+    for label, key in (
+        ("Language", "language"),
+        ("Language Version", "language_version"),
+        ("Framework", "framework"),
+        ("Framework Version", "framework_version"),
+        ("Build Tool", "build_tool"),
+        ("Build Tool Version", "build_tool_version"),
+        ("Build Wrapper", "build_wrapper"),
+        ("Package Manager", "package_manager"),
+        ("Bundler", "bundler"),
+        ("Test Framework", "test_framework"),
+    ):
+        val = tech_context.get(key)
+        if isinstance(val, str) and val.strip():
+            lines.append(f"- **{label}:** {val.strip()}")
+
+    for label, key in (
+        ("Languages", "languages"),
+        ("Frameworks", "frameworks"),
+        ("Test Frameworks", "test_frameworks"),
+        ("Linters / Type-Checkers", "linters"),
+        ("Conventions", "conventions"),
+        ("Monorepo Packages", "monorepo_packages"),
+        ("Source Manifests", "source_manifests"),
+    ):
+        vals = tech_context.get(key)
+        if isinstance(vals, list) and vals:
+            lines.append(f"- **{label}:** " + ", ".join(str(v) for v in vals))
+
+    versions = tech_context.get("versions")
+    if isinstance(versions, dict) and versions:
+        lines.extend(["", "## Detected & Pinned Versions", ""])
+        for slug, meta in sorted(versions.items()):
+            if not isinstance(meta, dict):
+                continue
+            ver = str(meta.get("version") or meta.get("declared") or "").strip()
+            src = str(meta.get("source") or "").strip()
+            pinned = " (pinned)" if meta.get("pinned") == "true" else ""
+            if ver:
+                src_note = f" — `{src}`" if src else ""
+                lines.append(f"- `{slug}`: `{ver}`{pinned}{src_note}")
+
+    payload = {
+        "tech_context": tech_context,
+        "manifest_mtimes": manifest_mtimes or {},
+    }
+    lines.extend(
+        [
+            "",
+            _REPO_TECH_JSON_MARKER,
+            json.dumps(payload, indent=2, sort_keys=True),
+            _REPO_TECH_JSON_END,
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _parse_repo_tech_markdown(content: str) -> Optional[Dict[str, Any]]:
+    start = content.find(_REPO_TECH_JSON_MARKER)
+    if start == -1:
+        return None
+    body_start = start + len(_REPO_TECH_JSON_MARKER)
+    end = content.find(_REPO_TECH_JSON_END, body_start)
+    if end == -1:
+        return None
+    raw_json = content[body_start:end].strip()
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("tech_context"), dict):
+        return parsed
+    return None
+
+
+def load_cached_repo_tech(repo_path: str) -> Optional[Dict[str, Any]]:
+    """Load cached ``tech_context`` from ``.maca/repo-tech.md`` if manifests are still unchanged."""
+    scan_root = _resolve_scan_root(repo_path)
+    if scan_root is None:
+        return None
+    target = scan_root / ".maca" / REPO_TECH_FILENAME
+    if not target.is_file():
+        return None
+    try:
+        content = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    parsed = _parse_repo_tech_markdown(content)
+    if parsed is None:
+        return None
+    tech_context = parsed.get("tech_context")
+    saved_mtimes = parsed.get("manifest_mtimes")
+    if not isinstance(tech_context, dict) or not tech_context:
+        return None
+
+    if isinstance(saved_mtimes, dict) and saved_mtimes:
+        for rel, expected_mtime in saved_mtimes.items():
+            candidate = scan_root / str(rel)
+            if not _is_contained(scan_root, candidate):
+                return None
+            try:
+                real_candidate = candidate.resolve()
+                if not real_candidate.is_file():
+                    return None
+                if real_candidate.stat().st_mtime_ns != int(expected_mtime):
+                    return None
+            except (OSError, ValueError, TypeError):
+                return None
+
+    return dict(tech_context)
+
+
+def save_repo_tech_metadata(
+    repo_path: str,
+    tech_context: Dict[str, Any],
+) -> Optional[Path]:
+    """Atomically persist discovered ``tech_context`` to ``<repo>/.maca/repo-tech.md``."""
+    if config.SANDBOX_READ_ONLY or not tech_context:
+        return None
+    scan_root = _resolve_scan_root(repo_path)
+    if scan_root is None:
+        return None
+
+    target = scan_root / ".maca" / REPO_TECH_FILENAME
+    mtimes = _compute_manifest_mtimes(scan_root, tech_context.get("source_manifests") or [])
+    markdown = render_repo_tech_markdown(tech_context, manifest_mtimes=mtimes)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".repo-tech-",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(markdown)
+            os.replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return target
+    except OSError:
+        return None
+
+
+def load_or_discover_repo_tech_stack(
+    repo_path: str,
+    allowed_directory: Optional[str] = None,
+    *,
+    refresh: bool = False,
+) -> Dict[str, Any]:
+    """Return cached ``.maca/repo-tech.md`` tech stack or discover and persist it.
+
+    Scoped subdirectory scans (``allowed_directory`` != ``"."``) run live without
+    reading or overwriting the root workspace's ``.maca/repo-tech.md``.
+    """
+    is_root_scope = not allowed_directory or allowed_directory.strip() in ("", ".")
+    if is_root_scope and not refresh:
+        cached = load_cached_repo_tech(repo_path)
+        if cached is not None:
+            return cached
+
+    discovered = discover_brownfield_tech_stack(repo_path, allowed_directory=allowed_directory)
+    if discovered and is_root_scope:
+        save_repo_tech_metadata(repo_path, discovered)
+    return discovered

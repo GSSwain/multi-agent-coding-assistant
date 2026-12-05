@@ -17,7 +17,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Complex / Very Complex:** Anthropic Claude (`claude-opus-5-5`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
 - **8-Agent autonomous workflow with point-to-point research:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
-  - **Clarifier & Brownfield Discovery** (automatic sandboxed manifest/lockfile tech-stack discovery for existing repos with strict version fidelity; greenfield framework Q&A using 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
+  - **Clarifier & Brownfield Discovery** (automatic sandboxed manifest/lockfile tech-stack discovery cached in `.maca/repo-tech.md` with strict version fidelity and user confirmation on ambiguous prompts; greenfield framework Q&A using 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
   - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries via `httpx` + `markitdown` without permission prompts, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
   - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + human approval gate for `MEDIUM`+)
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)

@@ -17,7 +17,7 @@ from maca.stages.common import (
     format_bootstrap_task_description,
     record_step_progress,
 )
-from maca.tech_discovery import discover_brownfield_tech_stack
+from maca.tech_discovery import load_or_discover_repo_tech_stack
 
 console = Console()
 
@@ -177,7 +177,7 @@ class PlanningStage:
         tech_context = (
             dict(discovered)
             if isinstance(discovered, dict) and discovered
-            else discover_brownfield_tech_stack(
+            else load_or_discover_repo_tech_stack(
                 self.orch.repo_path, allowed_directory=self.orch.allowed_directory
             )
         )
@@ -274,9 +274,11 @@ class PlanningStage:
 
         discovered_brownfield: Dict[str, Any] = {}
         if not clarifier_is_mocked:
-            discovered_brownfield = discover_brownfield_tech_stack(
+            discovered_brownfield = load_or_discover_repo_tech_stack(
                 self.orch.repo_path, allowed_directory=self.orch.allowed_directory
             )
+            if discovered_brownfield:
+                task_context.tech_context = dict(discovered_brownfield)
 
         clarify_kwargs: Dict[str, Any] = {
             "task_description": task_description,

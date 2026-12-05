@@ -17,6 +17,7 @@ from maca.permissions import (  # noqa: E402
     has_workspace_permission,
 )
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
+from maca.tech_discovery import load_or_discover_repo_tech_stack  # noqa: E402
 
 console = Console()
 
@@ -410,9 +411,13 @@ def _execute_task_prompt(
         return
 
     active_orch = orch
-    if not contains_filename_or_project(task_description):
+    existing_stack = load_or_discover_repo_tech_stack(
+        orch.repo_path, allowed_directory=orch.allowed_directory
+    )
+    if not existing_stack and not contains_filename_or_project(task_description):
         target = Prompt.ask(
-            "[bold yellow]No file name or project specified. Target file/folder name:[/bold yellow]"
+            "[bold yellow]Current directory is empty and no file or directory was specified. "
+            "Target file/folder name (or path to an existing project directory):[/bold yellow]"
         )
         active_orch, task_description = _apply_target_input(orch, task_description, target)
 

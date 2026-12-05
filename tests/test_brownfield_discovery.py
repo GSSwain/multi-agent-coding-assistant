@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -6,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from maca import maca_config as config
-from maca.agents.clarifier import ClarifierAgent
+from maca.agents.clarifier import ClarifierAgent, classify_brownfield_prompt_intent
 from maca.agents.researcher import ResearcherAgent
 from maca.context import TaskContext
 from maca.knowledge_store import KnowledgeEntry, save_knowledge
@@ -14,7 +15,13 @@ from maca.orchestrator import Orchestrator
 from maca.research_trace import load_research_traces
 from maca.stages.common import build_agent_payload, format_tech_context_block
 from maca.stages.planning import PlanningStage
-from maca.tech_discovery import discover_brownfield_tech_stack, to_flat_tech_stack
+from maca.tech_discovery import (
+    discover_brownfield_tech_stack,
+    get_repo_tech_path,
+    load_cached_repo_tech,
+    load_or_discover_repo_tech_stack,
+    to_flat_tech_stack,
+)
 from maca.token_budget import enforce_token_budget, estimate_tokens
 
 
@@ -351,14 +358,215 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             "framework": "FastAPI",
             "framework_version": "0.115.6",
         }
-        # Regular brownfield task -> short-circuits immediately (zero LLM calls)
-        res = clarifier.clarify(
+        # Code-level "create a new ..." prompts MUST stay brownfield (zero LLM/prompt calls)
+        for prompt in (
             "Add a /health endpoint to the FastAPI app",
+            "Create a new class UserService",
+            "Create a new API endpoint /users in FastAPI",
+            "Create a new script to migrate data",
+            "Create a new service class OrderService",
+            "Create a new Spring Boot controller class",
+        ):
+            self.assertEqual(classify_brownfield_prompt_intent(prompt), "existing_project", prompt)
+            res = clarifier.clarify(
+                prompt,
+                interactive=True,
+                prompt_ask_fn=lambda *_a, **_kw: self.fail(f"Should not prompt for: {prompt}"),
+                existing_tech_context=brownfield_ctx,
+            )
+            self.assertIsNone(res, prompt)
+        self.assertEqual(len(client.calls), 0)
+
+    def test_clarifier_confirms_ambiguous_brownfield_prompts_with_user(self):
+        brownfield_ctx = {
+            "is_greenfield": False,
+            "language": "Python",
+            "framework": "FastAPI",
+            "framework_version": "0.115.6",
+        }
+        for ambiguous in (
+            "Create a new REST API",
+            "Create a new FastAPI service",
+            "Create a new React app",
+        ):
+            self.assertEqual(classify_brownfield_prompt_intent(ambiguous), "ambiguous", ambiguous)
+
+        # Interactive user confirms "1" (existing project) -> short-circuits cleanly
+        prompts_seen = []
+        client = _StaticClient()
+        clarifier = ClarifierAgent(client)
+        res_existing = clarifier.clarify(
+            "Create a new REST API",
+            interactive=True,
+            prompt_ask_fn=lambda q, **_kw: prompts_seen.append(q) or "1",
+            existing_tech_context=brownfield_ctx,
+        )
+        self.assertIsNone(res_existing)
+        self.assertEqual(len(prompts_seen), 1)
+        self.assertIn("Existing FastAPI project detected", prompts_seen[0])
+        self.assertEqual(len(client.calls), 0)
+
+        # Non-interactive ambiguous prompt defaults safely to existing project
+        res_non_interactive = clarifier.clarify(
+            "Create a new REST API",
             interactive=False,
             existing_tech_context=brownfield_ctx,
         )
-        self.assertIsNone(res)
-        self.assertEqual(len(client.calls), 0)
+        self.assertIsNone(res_non_interactive)
+
+        # Interactive user chooses "2" (new project) -> proceeds into Clarifier
+        prompts_new = []
+        res_new = clarifier.clarify(
+            "Create a new FastAPI app",
+            interactive=True,
+            prompt_ask_fn=lambda q, **_kw: prompts_new.append(q) or "2",
+            existing_tech_context=brownfield_ctx,
+        )
+        self.assertEqual(len(prompts_new), 1)
+        self.assertGreaterEqual(len(client.calls), 1)
+        # _StaticClient returns is_bootstrap=false, so clarifier ran and evaluated it
+        self.assertIsNone(res_new)
+
+        # Unambiguous scaffold still classified as new_project
+        self.assertEqual(
+            classify_brownfield_prompt_intent("Bootstrap a new FastAPI microservice"),
+            "new_project",
+        )
+        self.assertEqual(
+            classify_brownfield_prompt_intent("Scaffold a new Next.js sub-project"),
+            "new_project",
+        )
+
+    def test_cli_execute_task_prompt_is_cwd_aware_for_empty_vs_brownfield(self):
+        from maca import main as maca_main
+        from maca.intent import IntentClassifier
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            brownfield_repo = root / "existing_app"
+            empty_dir = root / "empty_dir"
+            brownfield_repo.mkdir()
+            empty_dir.mkdir()
+            (brownfield_repo / "pyproject.toml").write_text(
+                '[project]\nname = "existing"\nrequires-python = ">=3.11"\n',
+                encoding="utf-8",
+            )
+
+            # 1) Non-empty brownfield CWD + "Create a new UserService class" (no filename)
+            #    -> MUST NOT prompt for target file/folder; runs directly on existing repo.
+            orch_bf = Orchestrator(str(brownfield_repo))
+            with (
+                mock.patch.object(orch_bf, "run_task") as run_mock,
+                mock.patch.object(maca_main.Prompt, "ask") as ask_mock,
+            ):
+                maca_main._execute_task_prompt(
+                    orch_bf, IntentClassifier(), "Create a new UserService class", None
+                )
+                ask_mock.assert_not_called()
+                run_mock.assert_called_once_with(
+                    "Create a new UserService class", model_override=None
+                )
+
+            # 2) Empty CWD + "Create a new UserService class" (no filename/dir)
+            #    -> prompts clearly, and pointing to an existing project redirects Orchestrator
+            #    so brownfield discovery runs on that existing repo.
+            orch_empty = Orchestrator(str(empty_dir))
+            captured_orch = []
+
+            def fake_run_task(self_orch, desc, model_override=None):
+                captured_orch.append((self_orch.repo_path, desc))
+
+            with (
+                mock.patch.object(
+                    maca_main.Prompt, "ask", return_value=str(brownfield_repo)
+                ) as ask_empty,
+                mock.patch.object(Orchestrator, "run_task", fake_run_task),
+            ):
+                maca_main._execute_task_prompt(
+                    orch_empty, IntentClassifier(), "Create a new UserService class", None
+                )
+                ask_empty.assert_called_once()
+                self.assertIn("Current directory is empty", ask_empty.call_args[0][0])
+                self.assertEqual(len(captured_orch), 1)
+                self.assertEqual(
+                    os.path.realpath(captured_orch[0][0]),
+                    os.path.realpath(str(brownfield_repo)),
+                )
+                # Verify brownfield discovery succeeds on the redirected target repo
+                discovered = discover_brownfield_tech_stack(captured_orch[0][0])
+                self.assertIs(discovered["is_greenfield"], False)
+                self.assertEqual(discovered["language"], "Python")
+
+    def test_repo_tech_md_caches_and_invalidates_on_manifest_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Empty dir -> greenfield, does not write .maca/repo-tech.md
+            self.assertEqual(load_or_discover_repo_tech_stack(str(root)), {})
+            self.assertFalse(get_repo_tech_path(str(root)).exists())
+
+            # Add manifests -> first call discovers & writes .maca/repo-tech.md
+            pyproject = root / "pyproject.toml"
+            pyproject.write_text(
+                '[project]\nname = "cached-svc"\nrequires-python = ">=3.11"\n'
+                'dependencies = ["fastapi==0.115.0"]\n',
+                encoding="utf-8",
+            )
+            first = load_or_discover_repo_tech_stack(str(root))
+            self.assertEqual(first["framework"], "FastAPI")
+            self.assertEqual(first["framework_version"], "0.115.0")
+
+            repo_tech_file = get_repo_tech_path(str(root))
+            self.assertTrue(repo_tech_file.is_file())
+            md_text = repo_tech_file.read_text(encoding="utf-8")
+            self.assertIn("# Repository Tech Stack", md_text)
+            self.assertIn("FastAPI", md_text)
+
+            # Second call reuses .maca/repo-tech.md without re-running full discovery
+            with mock.patch(
+                "maca.tech_discovery.discover_brownfield_tech_stack",
+                side_effect=AssertionError("Should have served from .maca/repo-tech.md cache"),
+            ):
+                cached = load_or_discover_repo_tech_stack(str(root))
+            self.assertEqual(cached["framework"], "FastAPI")
+            self.assertEqual(cached["framework_version"], "0.115.0")
+
+            # Touch/update manifest with newer mtime -> cache invalidates and refreshes
+            pyproject.write_text(
+                '[project]\nname = "cached-svc"\nrequires-python = ">=3.12"\n'
+                'dependencies = ["fastapi==0.120.0"]\n',
+                encoding="utf-8",
+            )
+            st = pyproject.stat()
+            os.utime(pyproject, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            self.assertIsNone(load_cached_repo_tech(str(root)))
+
+            refreshed = load_or_discover_repo_tech_stack(str(root))
+            self.assertEqual(refreshed["framework_version"], "0.120.0")
+            self.assertIn("0.120.0", repo_tech_file.read_text(encoding="utf-8"))
+
+    def test_polyglot_repo_ranks_primary_language_and_framework_over_helper_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Helper Python requirements.txt alongside a full Java Spring Boot Maven app
+            (root / "requirements.txt").write_text("requests==2.32.0\n", encoding="utf-8")
+            (root / "mvnw").write_text("#!/bin/sh\n", encoding="utf-8")
+            (root / "pom.xml").write_text(
+                "<project><parent><artifactId>spring-boot-starter-parent</artifactId>"
+                "<version>3.4.2</version></parent>"
+                "<properties><java.version>21</java.version></properties></project>",
+                encoding="utf-8",
+            )
+            src_java = root / "src" / "main"
+            src_java.mkdir(parents=True)
+            (src_java / "App.java").write_text("class App {}\n", encoding="utf-8")
+            (src_java / "Controller.java").write_text("class Controller {}\n", encoding="utf-8")
+
+            ctx = discover_brownfield_tech_stack(str(root))
+            self.assertEqual(ctx["language"], "Java")
+            self.assertEqual(ctx["language_version"], "21")
+            self.assertEqual(ctx["framework"], "Spring Boot")
+            self.assertEqual(ctx["framework_version"], "3.4.2")
+            self.assertEqual(ctx["build_tool"], "Maven")
 
     def test_brownfield_preserves_pinned_versions_and_evaluates_pre_vs_post_cutoff(self):
         with tempfile.TemporaryDirectory() as tmp:
