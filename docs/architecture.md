@@ -131,7 +131,7 @@ C4Component
 
 ### Stage 1: Planning and Specification (`PlanningStage`)
 
-Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) produces `spec.md` gated by human approval.
+Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` gated by human approval.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -144,8 +144,8 @@ C4Component
         Component(clarify_n, "Clarifier", "Workflow Step", "Stack Q&A &<br/>cutoff check")
         Component(researcher, "Researcher", "A2A / Registry", "24h knowledge &<br/>cutoff examples")
         Component(plan_n, "Planner", "Workflow Step", "Drafts structured<br/>plan.md")
-        Component(summarizer, "Repo Summarizer", "AST / Regex", "Compact symbol<br/>repo map")
         Component(spec_n, "Spec & Approval", "HITL Gate", "Drafts spec.md &<br/>pauses for review")
+        Component(summarizer, "Repo Summarizer", "AST / Regex", "Compact symbol<br/>repo map")
         ComponentDb(artifacts, "Task Artifacts", ".maca/<task>/", "plan.md, spec.md,<br/>*.todo, trace")
     }
 
@@ -154,14 +154,16 @@ C4Component
     Rel(clarify_n, plan_n, "Context")
     Rel(plan_n, summarizer, "Map")
     Rel(plan_n, spec_n, "Spec")
+    Rel(spec_n, researcher, "Lookup")
     Rel(spec_n, artifacts, "Save")
 
-    UpdateRelStyle(dev, clarify_n, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(dev, clarify_n, $offsetX="-24", $offsetY="0")
     UpdateRelStyle(clarify_n, researcher, $offsetX="0", $offsetY="-16")
     UpdateRelStyle(clarify_n, plan_n, $offsetX="-32", $offsetY="0")
-    UpdateRelStyle(plan_n, summarizer, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(plan_n, spec_n, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(spec_n, artifacts, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(plan_n, summarizer, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(plan_n, spec_n, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(spec_n, researcher, $offsetX="30", $offsetY="0")
+    UpdateRelStyle(spec_n, artifacts, $offsetX="24", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -172,7 +174,7 @@ C4Component
 
 ### Stage 2: Coding and Completion Verification (`CodingStage`)
 
-Collects target and summarized reference files, generates `[FILE: path]` implementations into staging, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
+Collects target and summarized reference files, consults `ResearcherAgent` point-to-point for API/version idioms, generates `[FILE: path]` implementations into staging, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -180,19 +182,22 @@ C4Component
     title Stage 2 — Coding & Verification
 
     Container_Boundary(s2, "Stage 2: Coding & Verification") {
+        Component(researcher_2, "Researcher", "A2A / Registry", "Official APIs &<br/>coding idioms")
+        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/*, *.todo<br/>& research_trace")
         Component(coder_n, "Coder", "Workflow Step", "SimpleCoder or<br/>SpecCoder")
-        Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
         Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>compact coder.todo")
-        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/* &<br/>*.todo checklists")
+        Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
     }
 
+    Rel(coder_n, researcher_2, "Lookup")
     BiRel(coder_n, verify_n, "Nudge")
     Rel(coder_n, coding_svc, "Delta")
     Rel(coding_svc, staging, "Flush")
 
-    UpdateRelStyle(coder_n, verify_n, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(coder_n, coding_svc, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(coding_svc, staging, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(coder_n, researcher_2, $offsetX="-30", $offsetY="0")
+    UpdateRelStyle(coder_n, verify_n, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(coder_n, coding_svc, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(coding_svc, staging, $offsetX="26", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -200,7 +205,7 @@ C4Component
 
 ### Stage 3: Pre-Review Staging, Audit, and Workspace Promotion (`ReviewStage`)
 
-Checkpoints all staged changes while keeping the active repository clean, audits line-level diff blocks in a revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
+Checkpoints all staged changes while keeping the active repository clean, consults `ResearcherAgent` for official review standards, audits line-level diff blocks in a revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -209,24 +214,27 @@ C4Component
 
     Container_Boundary(s3, "Stage 3: Review & Atomic Promotion") {
         Component(pre_n, "Pre-Review Staging", "Workflow Step", "Checkpoints staging<br/>& progress.md")
-        Component(rev_n, "Reviewer", "Workflow Step", "Audits staged files<br/>& line blocks")
-        Component(prom_n, "Workspace Promoter", "Workflow Step", "Finalizes task &<br/>triggers promotion")
+        Component(researcher_3, "Researcher", "A2A / Registry", "Official APIs &<br/>review standards")
         Component(fix_n, "Coder Revision", "Workflow Step", "Applies fixes via<br/>nudge_coder()")
+        Component(rev_n, "Reviewer", "Workflow Step", "Audits staged files<br/>& line blocks")
         Component(ws_mgr, "Workspace Mgr", "Python", "Sandbox checks &<br/>atomic promotion")
+        Component(prom_n, "Workspace Promoter", "Workflow Step", "Finalizes task &<br/>triggers promotion")
         ComponentDb(repo, "Target Repo", "Filesystem", "Updated only when<br/>APPROVED")
     }
 
     Rel(pre_n, rev_n, "Staged")
+    Rel(rev_n, researcher_3, "Lookup")
     BiRel(rev_n, fix_n, "Revise")
     Rel(rev_n, prom_n, "Done")
     Rel(prom_n, ws_mgr, "Promote")
     Rel(ws_mgr, repo, "Write")
 
-    UpdateRelStyle(pre_n, rev_n, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(rev_n, fix_n, $offsetX="30", $offsetY="0")
-    UpdateRelStyle(rev_n, prom_n, $offsetX="-18", $offsetY="-12")
-    UpdateRelStyle(prom_n, ws_mgr, $offsetX="-32", $offsetY="0")
-    UpdateRelStyle(ws_mgr, repo, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(pre_n, rev_n, $offsetX="-18", $offsetY="-10")
+    UpdateRelStyle(rev_n, researcher_3, $offsetX="30", $offsetY="0")
+    UpdateRelStyle(rev_n, fix_n, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(rev_n, prom_n, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(prom_n, ws_mgr, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(ws_mgr, repo, $offsetX="-26", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
