@@ -961,6 +961,8 @@ class ResearcherAgent(BaseAgent):
                         sources=entry.official_sources,
                         build_requirements=entry.build_requirements,
                     )
+                    if not ex:
+                        ex = entry.examples or {}
                 else:
                     ex = entry.examples or {}
 
@@ -987,6 +989,121 @@ class ResearcherAgent(BaseAgent):
 
             return {role: "\n".join(parts) for role, parts in merged_roles.items() if parts}
 
+    def evaluate_brownfield_coverage(
+        self,
+        tech_context: Dict[str, Any],
+        *,
+        model_client: Any = None,
+        task_name: Optional[str] = None,
+        web_enabled: Optional[bool] = None,
+        ttl_hours: Optional[float] = None,
+        interactive: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate active model training cutoff against detected brownfield versions.
+
+        Strictly preserves every detected/pinned version in ``tech_context`` (never
+        overriding with newer latest versions) while resolving release dates from
+        ``~/.maca/knowledge/`` (with lazy 24h refresh when enabled) and official APIs.
+        """
+        start = time.monotonic()
+        use_web = _should_use_web(web_enabled)
+        active_client = model_client or self.model_client
+        model_id, model_cutoff, is_local = get_client_model_info(active_client)
+
+        enriched_versions: Dict[str, Dict[str, str]] = {}
+        raw_versions = tech_context.get("versions") or {}
+        if isinstance(raw_versions, dict):
+            for slug, meta in raw_versions.items():
+                if isinstance(meta, dict):
+                    enriched_versions[normalize_tech_key(str(slug))] = dict(meta)
+
+        sources: List[Dict[str, str]] = list(tech_context.get("official_sources") or [])
+        seen_urls = {str(s.get("url", "")) for s in sources if isinstance(s, dict)}
+        cache_hits: List[str] = []
+        refreshed: List[str] = []
+
+        with self._scoped_web_interactive(interactive):
+            for slug, meta in list(enriched_versions.items()):
+                detected_ver = str(meta.get("version") or "").strip()
+                if not slug:
+                    continue
+
+                entry, was_cached = self.get_or_refresh_knowledge(
+                    slug,
+                    ttl_hours=ttl_hours,
+                    web_enabled=use_web,
+                    include_examples=False,
+                )
+                if was_cached:
+                    cache_hits.append(slug)
+                elif entry.latest_version or entry.lts_version or entry.release_date:
+                    refreshed.append(slug)
+
+                for src in entry.official_sources:
+                    url = str(src.get("url") or "")
+                    if url and url not in seen_urls:
+                        seen_urls.add(url)
+                        sources.append(dict(src))
+
+                if not meta.get("release_date"):
+                    cached_latest = (entry.latest_version or "").strip()
+                    cached_lts = (entry.lts_version or "").strip()
+                    if detected_ver and (
+                        detected_ver == cached_latest or detected_ver == cached_lts
+                    ):
+                        if entry.release_date:
+                            meta["release_date"] = entry.release_date
+                    elif detected_ver and use_web:
+                        cat = _catalog_entry_for_tech(slug)
+                        reg_spec = cat[0] if (cat and cat[0]) else ("endoflife", slug)
+                        try:
+                            rel_date = _lookup_specific_version_release_date(
+                                reg_spec[0], reg_spec[1], detected_ver, web_tool=self.web_tool
+                            )
+                        except Exception:
+                            rel_date = ""
+                        if rel_date:
+                            meta["release_date"] = rel_date
+
+                enriched_versions[slug] = meta
+
+            coverage = evaluate_model_tech_coverage(
+                model_id=model_id,
+                model_cutoff=model_cutoff,
+                tech_versions=enriched_versions,
+                is_local_model=is_local,
+            )
+
+            trace = A2AResearchTrace.create(
+                caller_agent="PlanningStage",
+                stage="brownfield_discovery",
+                model_backend="local" if is_local else "cloud",
+                query=(
+                    "Brownfield tech-stack discovery & model cutoff check: "
+                    + ", ".join(
+                        f"{k}={v.get('version') or v.get('declared') or ''}"
+                        for k, v in sorted(enriched_versions.items())
+                    )
+                ),
+                tech_stack={
+                    k: str(v.get("version") or v.get("declared") or "")
+                    for k, v in enriched_versions.items()
+                },
+                sources=sources,
+                feedback=coverage.reason,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+            record_research_trace(self.repo_path, task_name, trace)
+
+            return {
+                "versions": enriched_versions,
+                "model_coverage": coverage.to_dict(),
+                "official_sources": sources,
+                "cache_hits": cache_hits,
+                "refreshed": refreshed,
+                "trace_id": trace.trace_id,
+            }
+
     def research(
         self,
         query: str,
@@ -1000,7 +1117,9 @@ class ResearcherAgent(BaseAgent):
     ) -> A2AResearchTrace:
         """Execute authoritative research, persist A2A trace, and return structured trace."""
         start = time.monotonic()
-        tech_stack = detect_repo_tech_stack(self.repo_path)
+        tech_stack = detect_repo_tech_stack(
+            self.repo_path, allowed_directory=self.allowed_directory
+        )
         sources = search_authoritative_sources(
             query=query,
             tech_stack=tech_stack,
