@@ -184,7 +184,7 @@ def _safe_read_file(
     try:
         with open(real_candidate, "rb") as handle:
             raw = handle.read(max_bytes)
-        return raw.decode("utf-8", errors="replace")
+        return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     except OSError:
         return None
 

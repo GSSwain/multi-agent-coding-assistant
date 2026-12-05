@@ -192,9 +192,8 @@ class TestBrownfieldTechDiscovery(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            (root / "yarn.lock").write_text(
-                '"express@^4.19.0":\n  version "4.21.1"\n\n"jest@^29.7.0":\n  version "29.7.0"\n',
-                encoding="utf-8",
+            (root / "yarn.lock").write_bytes(
+                b'"express@^4.19.0":\r\n  version "4.21.1"\r\n\r\n"jest@^29.7.0":\r\n  version "29.7.0"\r\n'
             )
             ctx_yarn = discover_brownfield_tech_stack(tmp)
             self.assertEqual(ctx_yarn["package_manager"], "yarn")
