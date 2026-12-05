@@ -253,6 +253,7 @@ def format_tech_context_block(
             ("Linters / Type-Checkers", "linters", 6),
             ("Repo Conventions", "conventions", 6),
             ("Monorepo Packages", "monorepo_packages", 8),
+            ("Run / Test Commands", "run_commands", 6),
             ("Source Manifests", "source_manifests", 8),
         ):
             vals = tech_context.get(list_key)

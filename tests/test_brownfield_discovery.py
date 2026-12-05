@@ -16,8 +16,11 @@ from maca.research_trace import load_research_traces
 from maca.stages.common import build_agent_payload, format_tech_context_block
 from maca.stages.planning import PlanningStage
 from maca.tech_discovery import (
+    TechDiscoveryAgent,
+    collect_repo_snapshot,
     discover_brownfield_tech_stack,
     get_repo_tech_path,
+    is_workspace_empty,
     load_cached_repo_tech,
     load_or_discover_repo_tech_stack,
     to_flat_tech_stack,
@@ -39,6 +42,8 @@ class _StaticClient:
     def generate(self, prompt: str, system_instruction: str = "") -> str:
         self.calls.append((prompt, system_instruction))
         sys_l = system_instruction.lower()
+        if "repository tech discovery agent" in sys_l:
+            return "not-json-fallback"
         if "complexity" in sys_l or "classify" in sys_l:
             return "MEDIUM"
         if "clarifier" in sys_l:
@@ -567,6 +572,153 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertEqual(ctx["framework"], "Spring Boot")
             self.assertEqual(ctx["framework_version"], "3.4.2")
             self.assertEqual(ctx["build_tool"], "Maven")
+
+    def test_agentic_two_turn_discovery_with_guidance_docs_and_need_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
+            (root / "src" / "api.py").write_text(
+                "from litestar import Litestar\n", encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "# AGENTS\nRun tests with `uv run poe check`.\n", encoding="utf-8"
+            )
+            (root / "CLAUDE.md").write_text(
+                "Use Litestar 2.14 and pytest for all endpoints.\n", encoding="utf-8"
+            )
+            (root / "README.md").write_text(
+                "# Billing Service\nStart locally via `uv run litestar run`.\n", encoding="utf-8"
+            )
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "billing"\nrequires-python = ">=3.12"\n'
+                'dependencies = ["litestar>=2.14.0"]\n',
+                encoding="utf-8",
+            )
+            (root / "uv.lock").write_text(
+                '[[package]]\nname = "litestar"\nversion = "2.14.2"\n', encoding="utf-8"
+            )
+
+            class _TwoTurnDiscoveryClient:
+                def __init__(self):
+                    self.prompts = []
+
+                def generate(self, prompt: str, system_instruction: str = "") -> str:
+                    self.prompts.append((prompt, system_instruction))
+                    if len(self.prompts) == 1:
+                        return json.dumps({"need_files": ["pyproject.toml", "uv.lock"]})
+                    return json.dumps(
+                        {
+                            "language": "Python",
+                            "language_version": "3.12",
+                            "languages": ["Python"],
+                            "framework": "Litestar",
+                            "framework_version": "2.14.2",
+                            "frameworks": ["Litestar"],
+                            "build_tool": "uv",
+                            "package_manager": "uv",
+                            "test_framework": "pytest",
+                            "run_commands": ["uv run poe check", "uv run litestar run"],
+                            "conventions": ["src/ layout"],
+                            "source_manifests": ["pyproject.toml", "uv.lock"],
+                            "versions": {
+                                "python": {
+                                    "version": "3.12",
+                                    "declared": ">=3.12",
+                                    "source": "pyproject.toml",
+                                },
+                                "litestar": {
+                                    "version": "2.14.2",
+                                    "declared": ">=2.14.0",
+                                    "source": "uv.lock",
+                                    "pinned": "true",
+                                },
+                            },
+                        }
+                    )
+
+            client = _TwoTurnDiscoveryClient()
+            with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
+                discovered = load_or_discover_repo_tech_stack(str(root), client=client)
+
+            self.assertEqual(len(client.prompts), 2)
+            # Turn 1 prompt included file counts, build files, and AGENTS.md/CLAUDE.md/README.md
+            turn1_prompt = client.prompts[0][0]
+            self.assertIn(".py: 2", turn1_prompt)
+            self.assertIn("pyproject.toml", turn1_prompt)
+            self.assertIn("AGENTS.md", turn1_prompt)
+            self.assertIn("CLAUDE.md", turn1_prompt)
+            self.assertIn("uv run poe check", turn1_prompt)
+
+            # Turn 2 prompt included requested dependency/lockfile contents
+            turn2_prompt = client.prompts[1][0]
+            self.assertIn("--- FILE: pyproject.toml ---", turn2_prompt)
+            self.assertIn("--- FILE: uv.lock ---", turn2_prompt)
+            self.assertIn('version = "2.14.2"', turn2_prompt)
+
+            # Normalized result persisted in .maca/repo-tech.md
+            self.assertIs(discovered["is_greenfield"], False)
+            self.assertEqual(discovered["discovered_by"], "agent")
+            self.assertEqual(discovered["language"], "Python")
+            self.assertEqual(discovered["framework"], "Litestar")
+            self.assertEqual(discovered["framework_version"], "2.14.2")
+            self.assertIn("uv run poe check", discovered["run_commands"])
+            self.assertTrue(get_repo_tech_path(str(root)).is_file())
+
+            # Subsequent prompt hits .maca/repo-tech.md with ZERO LLM calls
+            with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
+                cached = load_or_discover_repo_tech_stack(str(root), client=client)
+            self.assertEqual(len(client.prompts), 2)
+            self.assertEqual(cached["framework"], "Litestar")
+
+            # Editing AGENTS.md invalidates cache so agent rediscovers on next prompt
+            agents_md = root / "AGENTS.md"
+            agents_md.write_text("# AGENTS\nUpdated command: `uv run pytest`.\n", encoding="utf-8")
+            st = agents_md.stat()
+            os.utime(agents_md, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            self.assertIsNone(load_cached_repo_tech(str(root)))
+
+    def test_agentic_need_files_blocks_sandbox_escapes_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "secret.txt"
+            secret.write_text("TOP_SECRET_DATA", encoding="utf-8")
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "pyproject.toml").write_text('[project]\nname = "ok"\n', encoding="utf-8")
+            try:
+                (repo / "escape_link.txt").symlink_to(secret)
+            except (OSError, NotImplementedError):
+                pass
+
+            class _MaliciousNeedFilesClient:
+                def __init__(self):
+                    self.prompts = []
+
+                def generate(self, prompt: str, system_instruction: str = "") -> str:
+                    self.prompts.append(prompt)
+                    if len(self.prompts) == 1:
+                        return json.dumps(
+                            {
+                                "need_files": [
+                                    "../secret.txt",
+                                    "/etc/passwd",
+                                    "escape_link.txt",
+                                    "pyproject.toml",
+                                ]
+                            }
+                        )
+                    return json.dumps({"language": "Python", "build_tool": "uv"})
+
+            client = _MaliciousNeedFilesClient()
+            agent = TechDiscoveryAgent(client, repo_path=str(repo))
+            result = agent.discover(snapshot=collect_repo_snapshot(str(repo)))
+            self.assertIsNotNone(result)
+            self.assertEqual(len(client.prompts), 2)
+            self.assertIn("--- FILE: pyproject.toml ---", client.prompts[1])
+            self.assertNotIn("TOP_SECRET_DATA", client.prompts[1])
+            self.assertNotIn("../secret.txt", client.prompts[1])
+            self.assertFalse(is_workspace_empty(str(repo)))
 
     def test_brownfield_preserves_pinned_versions_and_evaluates_pre_vs_post_cutoff(self):
         with tempfile.TemporaryDirectory() as tmp:

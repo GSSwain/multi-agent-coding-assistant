@@ -17,7 +17,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Complex / Very Complex:** Anthropic Claude (`claude-opus-5-5`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
 - **8-Agent autonomous workflow with point-to-point research:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
-  - **Clarifier & Brownfield Discovery** (automatic sandboxed manifest/lockfile tech-stack discovery cached in `.maca/repo-tech.md` with strict version fidelity and user confirmation on ambiguous prompts; greenfield framework Q&A using 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
+  - **Clarifier & Agentic Brownfield Discovery** (`TechDiscoveryAgent` analyzes file-type counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles to identify primary tech & frameworks, cached in `.maca/repo-tech.md` with strict version fidelity and user confirmation on ambiguous prompts; greenfield framework Q&A uses 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
   - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries via `httpx` + `markitdown` without permission prompts, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
   - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + human approval gate for `MEDIUM`+)
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
@@ -70,7 +70,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 | Stage | Key Agents & Services | Deep-Dive |
 | :--- | :--- | :--- |
 | **Stage 0: Intake, Resume & Routing** | Workspace Permission Gate, `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
-| **Stage 1: Planning & Specification** | `discover_brownfield_tech_stack`, `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
+| **Stage 1: Planning & Specification** | `TechDiscoveryAgent`, `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
 | **Stage 2: Coding & Verification** | `SimpleCoderAgent` / `SpecCoderAgent`, `ResearcherAgent`, `CodeCompletionVerifierAgent`, `DeltaContext`, `format_compact_todo` | [Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
 | **Stage 3: Review & Promotion** | Pre-Review Staging, `ReviewerAgent`, `ResearcherAgent`, Coder Revision Loop, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
 

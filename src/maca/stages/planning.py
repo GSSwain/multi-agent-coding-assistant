@@ -174,18 +174,20 @@ class PlanningStage:
         researcher: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Populate brownfield ``TaskContext.tech_context`` and evaluate model training coverage."""
+        target_client = client or self._resolve_clarifier_client(client)
         tech_context = (
             dict(discovered)
             if isinstance(discovered, dict) and discovered
             else load_or_discover_repo_tech_stack(
-                self.orch.repo_path, allowed_directory=self.orch.allowed_directory
+                self.orch.repo_path,
+                allowed_directory=self.orch.allowed_directory,
+                client=target_client,
             )
         )
         if not tech_context:
             return {}
 
         task_context.tech_context = tech_context
-        target_client = client or self._resolve_clarifier_client(client)
         active_researcher = researcher or ResearcherAgent(
             target_client,
             repo_path=self.orch.repo_path,
@@ -275,7 +277,9 @@ class PlanningStage:
         discovered_brownfield: Dict[str, Any] = {}
         if not clarifier_is_mocked:
             discovered_brownfield = load_or_discover_repo_tech_stack(
-                self.orch.repo_path, allowed_directory=self.orch.allowed_directory
+                self.orch.repo_path,
+                allowed_directory=self.orch.allowed_directory,
+                client=client or clarifier_client,
             )
             if discovered_brownfield:
                 task_context.tech_context = dict(discovered_brownfield)
