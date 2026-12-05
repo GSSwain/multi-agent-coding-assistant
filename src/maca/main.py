@@ -72,7 +72,6 @@ def print_backends_status(orch, run_handshakes=False):
 
     console.print(table)
 
-    # Print full error details for any failed connections
     for name, stat in status_dict.items():
         if "CONNECTION FAILED" in stat:
             console.print(f"[bold red]Full Error for {name}:[/bold red]\n{stat}\n")
@@ -81,7 +80,6 @@ def print_backends_status(orch, run_handshakes=False):
 def contains_filename_or_project(prompt):
     prompt_lower = prompt.lower()
 
-    # Check for common extensions
     extensions = [
         ".py",
         ".js",
@@ -104,7 +102,6 @@ def contains_filename_or_project(prompt):
     if any(ext in prompt_lower for ext in extensions):
         return True
 
-    # Clean up punctuation and split
     clean_prompt = (
         prompt_lower.replace(",", " ").replace(".", " ").replace("?", " ").replace("!", " ")
     )
@@ -156,7 +153,6 @@ def parse_interactive_command(prompt, parser):
 
     prompt_stripped = prompt.strip()
 
-    # Check if the prompt starts with a command invocation prefix
     prefixes = (
         "maca ",
         "./maca ",
@@ -188,7 +184,6 @@ def parse_interactive_command(prompt, parser):
     if not tokens:
         return None, None, False
 
-    # Determine where the arguments start
     start_idx = 0
     cmd_lower = tokens[0].lower()
     if cmd_lower in ("python", "python3", "python.exe", "python3.exe", "py"):
@@ -213,7 +208,6 @@ def parse_interactive_command(prompt, parser):
 
     try:
         sub_args, unknown = parser.parse_known_args(tokens[start_idx:])
-        # If mock flag is specified, apply it globally
         if getattr(sub_args, "mock", False):
             config.MOCK_GEMMA_FALLBACK = True
         return sub_args.task, sub_args.model, True
