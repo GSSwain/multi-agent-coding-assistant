@@ -12,26 +12,29 @@ C4Context
     title MACA — System Context
 
     Person(dev, "Developer", "Submits tasks and<br/>approves changes")
+    System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
 
-    Boundary(core, "Core & Authoritative Docs") {
-        System(maca, "MACA", "Multi-agent coding<br/>CLI & local Web UI")
-        System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
+    Boundary(local, "Local Machine (Default)") {
+        System(maca, "MACA", "Local-first coding<br/>CLI & Web UI")
+        System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
     }
 
-    Boundary(io, "Models & Local Storage") {
-        System_Ext(llms, "LLM Backends", "Ollama Gemma 4,<br/>Gemini 4, Claude")
+    Boundary(ext, "Workspace & Optional Cloud") {
         System_Ext(fs, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
+        System_Ext(cloud, "Cloud LLMs", "Gemini 4 & Claude<br/>complex tasks")
     }
 
     Rel(dev, maca, "CLI / UI")
     Rel(maca, docs_api, "Docs")
-    Rel(maca, llms, "Prompts")
+    Rel(maca, ollama, "Local")
     Rel(maca, fs, "Stage &<br/>promote")
+    Rel(maca, cloud, "Cloud")
 
-    UpdateRelStyle(dev, maca, $offsetX="28", $offsetY="0")
-    UpdateRelStyle(maca, docs_api, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(maca, llms, $offsetX="-36", $offsetY="0")
-    UpdateRelStyle(maca, fs, $offsetX="24", $offsetY="-8")
+    UpdateRelStyle(dev, maca, $offsetX="-28", $offsetY="0")
+    UpdateRelStyle(maca, docs_api, $offsetX="18", $offsetY="-10")
+    UpdateRelStyle(maca, ollama, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(maca, fs, $offsetX="-36", $offsetY="0")
+    UpdateRelStyle(maca, cloud, $offsetX="20", $offsetY="-8")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -44,39 +47,41 @@ C4Container
 
     Person(dev, "Developer", "CLI or browser")
 
-    Container_Boundary(maca_app, "MACA Application (Python 3.11+)") {
+    Container_Boundary(maca_app, "MACA Application (Local)") {
         Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>--ui launcher")
         Container(webui, "Local Dev Web UI", "Web UI", "Graph, sessions<br/>& traces (:8000)")
-        Container(runner, "Session Runner", "Python / SQLite", "HITL loop, sessions<br/>& OTel spans")
-        Container(workflow, "Workflow Engine", "Graph Engine", "Stages 0-3 &<br/>cyclic loops")
-        Container(researcher, "Research & Router", "httpx / Router", "A2A web research<br/>& model routing")
+        Container(runner, "Workflow Runner", "Python / SQLite", "Stages 0-3, HITL<br/>& OTel spans")
+        ContainerDb(storage, "Workspace & .maca/", "FS / SQLite", "Repo, staging,<br/>DBs & ~/.maca/")
         Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
+        Container(router, "Router & Research", "Python / httpx", "Local-first routing<br/>& A2A web lookup")
     }
 
-    Boundary(io, "External & Storage") {
-        System_Ext(external, "LLMs & Docs", "HTTP / HTTPS", "Ollama, Gemini,<br/>Claude, registries")
-        ContainerDb(storage, "Workspace & .maca/", "FS / SQLite", "Repo, staging,<br/>DBs & ~/.maca/")
+    Boundary(backends, "Local vs Optional Cloud Backends") {
+        System_Ext(ollama, "Local LLM", "HTTP (Local)", "Ollama Gemma 4<br/>default & fallback")
+        System_Ext(cloud, "Cloud LLMs & Docs", "HTTPS (Cloud)", "Gemini 4, Claude &<br/>official registries")
     }
 
     Rel(dev, cli, "TTY")
     Rel(dev, webui, "HTTP")
     Rel(cli, runner, "Run")
     Rel(webui, runner, "Load")
-    Rel(runner, workflow, "Graph")
-    Rel(workflow, stages, "Stages")
-    BiRel(stages, researcher, "A2A")
-    Rel(researcher, external, "APIs")
+    Rel(runner, storage, "State")
+    Rel(runner, stages, "Stages")
     Rel(stages, storage, "I/O")
+    BiRel(stages, router, "Route")
+    Rel(router, ollama, "Local")
+    Rel(router, cloud, "Cloud")
 
     UpdateRelStyle(dev, cli, $offsetX="-24", $offsetY="0")
     UpdateRelStyle(dev, webui, $offsetX="16", $offsetY="-12")
     UpdateRelStyle(cli, runner, $offsetX="-24", $offsetY="0")
     UpdateRelStyle(webui, runner, $offsetX="18", $offsetY="-10")
-    UpdateRelStyle(runner, workflow, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(workflow, stages, $offsetX="30", $offsetY="0")
-    UpdateRelStyle(stages, researcher, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(researcher, external, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(stages, storage, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(runner, storage, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(runner, stages, $offsetX="-28", $offsetY="0")
+    UpdateRelStyle(stages, storage, $offsetX="16", $offsetY="-10")
+    UpdateRelStyle(stages, router, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(router, ollama, $offsetX="-20", $offsetY="-10")
+    UpdateRelStyle(router, cloud, $offsetX="26", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -100,7 +105,7 @@ C4Component
         Component(intent, "Intent Classifier", "Python", "CONTINUE vs<br/>NEW_TASK")
         Component(classify, "Task Classifier", "Workflow Step", "Classifies task or<br/>restores context")
         ComponentDb(store, "Task Store", "tasks.json", "Recent tasks &<br/>resume metadata")
-        Component(router, "Model Router", "Python", "Gemma, Gemini,<br/>or Claude")
+        Component(router, "Model Router", "Python", "Local Gemma 4 first;<br/>cloud on complex")
         Component(health, "Health & RAM", "Python", "Probes APIs &<br/>selects Gemma 4")
     }
 
