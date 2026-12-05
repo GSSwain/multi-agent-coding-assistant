@@ -7,77 +7,70 @@
 ### Level 1: System Context
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Context
     title MACA — System Context (C4 Level 1)
 
-    Person(dev, "Developer", "Submits tasks, approves HITL prompts, inspects traces")
+    Person(dev, "Developer", "Submits tasks and<br/>HITL approvals")
 
-    System_Boundary(maca_sys, "MACA Runtime") {
-        System(maca, "MACA", "Google ADK 2 resumable multi-agent coding assistant (CLI + Dev Web UI)")
+    Boundary(core, "Core & Authoritative Docs") {
+        System(maca, "MACA", "ADK 2 multi-agent<br/>CLI & Dev Web UI")
+        System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
-    Boundary(ext, "LLM Backends, Registries & Local Storage") {
-        System_Ext(ollama, "Local Ollama", "Local Gemma 4 inference server")
-        System_Ext(gemini, "Google Gemini API", "Gemini 4 Hydrogen / Neon")
-        System_Ext(claude, "Anthropic Claude API", "Claude Opus backend")
-        System_Ext(docs_api, "Official Registries & Docs", "PyPI, npm, Maven, Adoptium, endoflife.date")
-        System_Ext(fs, "Workspace & ~/.maca/", "Git repo, .maca/ SQLite/staging, knowledge cache")
+    Boundary(io, "Models & Local Storage") {
+        System_Ext(llms, "LLM Backends", "Ollama Gemma 4,<br/>Gemini 4, Claude")
+        System_Ext(fs, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
     }
 
-    Rel(dev, maca, "CLI / REPL / ADK Web UI")
-    Rel(maca, ollama, "SIMPLE / local fallback", "HTTP")
-    Rel(maca, gemini, "MEDIUM / COMPLEX fallback", "HTTPS")
-    Rel(maca, claude, "COMPLEX / VERY_COMPLEX", "HTTPS")
-    Rel(maca, docs_api, "Versions & docs", "HTTPS allowlist")
-    Rel(maca, fs, "Sandbox I/O & SQLite")
+    Rel(dev, maca, "CLI / UI")
+    Rel(maca, docs_api, "Docs")
+    Rel(maca, llms, "Prompts")
+    Rel(maca, fs, "Stage &<br/>promote")
 
-    UpdateLayoutConfig($c4ShapeInRow="5", $c4BoundaryInRow="1")
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 ### Level 2: Container Architecture
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Container
     title MACA — Containers (C4 Level 2)
 
-    Person(dev, "Developer", "Terminal CLI or local browser")
+    Person(dev, "Developer", "CLI or browser")
 
     Container_Boundary(entry, "Entrypoints") {
-        Container(cli, "CLI & REPL", "maca.main / Rich", "Flags, slash commands, resume, --ui launcher")
-        Container(webui, "ADK 2 Web UI", "google-adk web", "Graph viewer, sessions & OTel traces (:8000)")
+        Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>--ui launcher")
+        Container(webui, "ADK 2 Web UI", "adk web", "Graph, sessions<br/>& traces (:8000)")
     }
 
-    Container_Boundary(core, "ADK 2 Orchestration Core") {
-        Container(runner, "MacaAdkRunner & App", "maca.adk_runner / agent", "Resumable App & console HITL pause/resume loop")
-        Container(workflow, "ADK 2 Workflow", "maca.adk_workflow", "12 module-scoped @node stages & cyclic edges")
-        Container(stages, "Stages & Coding Agents", "maca.stages / agents", "Clarifier, Planner, Spec, Coder, Verifier, Reviewer")
+    Container_Boundary(core, "ADK 2 Core") {
+        Container(runner, "MacaAdkRunner", "ADK 2 / SQLite", "HITL loop, sessions<br/>& OTel spans")
+        Container(workflow, "ADK 2 Workflow", "12 @nodes", "Stages 0-3 &<br/>cyclic edges")
     }
 
-    Container_Boundary(support, "Services & Persistence") {
-        Container(router, "Model Router & Guardrails", "models / token_budget", "Complexity routing, health probes, token budgeting")
-        ContainerDb(storage, "SQLite & Workspace Stores", "SQLite / FS / JSON", ".maca/adk_sessions.db, traces.db, staging/, ~/.maca/")
-        Container(researcher, "Researcher & Registry", "researcher / research_registry", "Point-to-point A2A web research & registry lookups")
+    Container_Boundary(exec, "Agents & Routing") {
+        Container(researcher, "Research & Router", "httpx / Router", "A2A web research<br/>& model routing")
+        Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
     }
 
-    Boundary(external, "External Systems") {
-        System_Ext(llms, "LLM Backends", "Local Ollama (Gemma 4), Google Gemini API, Anthropic Claude API")
-        System_Ext(web, "Official Docs & Registries", "Allowlisted authoritative domains (httpx + markitdown)")
+    Boundary(io, "External & Storage") {
+        System_Ext(external, "LLMs & Docs", "HTTP / HTTPS", "Ollama, Gemini,<br/>Claude, registries")
+        ContainerDb(storage, "Workspace & .maca/", "FS / SQLite", "Repo, staging,<br/>DBs & ~/.maca/")
     }
 
     Rel(dev, cli, "TTY")
     Rel(dev, webui, "HTTP")
-    Rel(cli, runner, "Orchestrator")
-    Rel(webui, runner, "AgentLoader")
-    Rel(runner, workflow, "ADK Runner")
-    Rel(workflow, stages, "Delegates stages")
-    Rel(runner, storage, "Sessions & spans")
-    Rel(stages, storage, "Staging & state")
-    Rel(stages, researcher, "Direct A2A")
-    Rel(workflow, router, "Selects model")
-    Rel(router, llms, "HTTP / HTTPS")
-    Rel(researcher, web, "HTTPS allowlist")
+    Rel(cli, runner, "Run")
+    Rel(webui, runner, "Load")
+    Rel(runner, workflow, "Graph")
+    Rel(workflow, stages, "Stages")
+    BiRel(stages, researcher, "A2A")
+    Rel(researcher, external, "APIs")
+    Rel(stages, storage, "I/O")
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 ---
@@ -89,32 +82,36 @@ C4Container
 Resolves `CONTINUE` vs `NEW_TASK` intent, enforces workspace permission via ADK 2 `RequestInput` HITL, classifies complexity, and routes to the optimal healthy model backend.
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 0 — Intake, Resume & Model Routing (C4 Level 3)
+    title Stage 0 — Intake & Routing (C4 Level 3)
 
-    Person(dev, "Developer", "Prompt & workspace consent")
+    Person(dev, "Developer", "Prompt & consent")
 
-    Container_Boundary(s0_in, "Intake & Classification") {
-        Component(intake, "intake_permission_node", "ADK @node (HITL)", "Checks ~/.maca/permissions.json or pauses via RequestInput")
-        Component(classify, "classify_and_route_node", "ADK @node", "Runs TaskClassifierAgent or restores saved TaskContext")
-        Component(intent, "IntentClassifier", "maca.intent", "Detects CONTINUE vs NEW_TASK")
+    Container_Boundary(s0_in, "Intake") {
+        Component(intake, "Permission HITL", "ADK @node", "Checks permissions<br/>or pauses")
+        Component(intent, "Intent Classifier", "Python", "CONTINUE vs<br/>NEW_TASK")
     }
 
-    Container_Boundary(s0_rt, "Routing & State") {
-        Component(health, "Health & LocalModelSelector", "health / local_model_selector", "Probes backends & reads ~/.maca/local_model.env")
-        Component(router, "ModelRouter", "maca.models.router", "Routes SIMPLE->Gemma, MEDIUM->Gemini, COMPLEX->Claude/Gemini")
-        ComponentDb(store, "TaskStore", ".maca/tasks.json", "Persists task records & continuation candidates")
+    Container_Boundary(s0_cls, "Classification & State") {
+        Component(classify, "Classify & Route", "ADK @node", "Classifies task or<br/>restores context")
+        ComponentDb(store, "Task Store", "tasks.json", "Recent tasks &<br/>resume metadata")
     }
 
-    Rel(dev, intake, "HITL consent")
-    Rel(dev, intent, "Prompt / continue")
-    Rel(intake, classify, "route='approved'")
-    Rel(classify, router, "Select model client")
-    Rel(health, router, "Availability & RAM tier")
-    Rel(classify, store, "Create / update record")
-    Rel(intent, store, "Lookup recent tasks")
+    Container_Boundary(s0_rt, "Model Selection") {
+        Component(router, "Model Router", "Python", "Gemma, Gemini,<br/>or Claude")
+        Component(health, "Health & RAM", "Python", "Probes APIs &<br/>selects Gemma 4")
+    }
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    Rel(dev, intake, "HITL")
+    Rel(dev, intent, "Prompt")
+    Rel(intake, classify, "ok")
+    Rel(intent, store, "Lookup")
+    Rel(classify, store, "Save")
+    Rel(classify, router, "Route")
+    Rel(health, router, "Status")
+
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 - **Routing policy:** `SIMPLE` → local Gemma 4; `MEDIUM` → Google Gemini 4 Hydrogen (`gemini-4-hydrogen`, fallback Claude → Gemma); `COMPLEX` / `VERY_COMPLEX` → Anthropic Claude (`claude-opus-4-8`, fallback Gemini 4 Neon `gemini-4-neon` → Gemma).
@@ -126,33 +123,35 @@ C4Component
 Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) produces `spec.md` gated by ADK 2 `RequestInput` HITL approval.
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 1 — Planning & Specification (C4 Level 3)
+    title Stage 1 — Planning & Spec (C4 Level 3)
 
-    Person(dev, "Developer", "Answers bootstrap Q&A and approves or edits spec.md")
+    Person(dev, "Developer", "Q&A & spec sign-off")
 
-    Container_Boundary(s1_nodes, "ADK 2 Planning Nodes") {
-        Component(clarify_n, "clarify_node", "ADK @node", "ClarifierAgent + compatibility & cutoff check")
-        Component(plan_n, "plan_node", "ADK @node", "RepoSummarizer map + PlannerAgent -> plan.md")
-        Component(spec_n, "spec_node & spec_approval_hitl", "ADK @nodes (HITL)", "SpecAgent -> spec.md + RequestInput sign-off (MEDIUM+)")
+    Container_Boundary(s1_c, "Clarification") {
+        Component(clarify_n, "Clarify Node", "ADK @node", "ClarifierAgent &<br/>cutoff check")
+        Component(researcher, "Researcher", "A2A / Registry", "24h knowledge &<br/>cutoff examples")
     }
 
-    Container_Boundary(s1_deps, "Research & Artifacts") {
-        Component(researcher, "ResearcherAgent + ResearchRegistry", "researcher / research_registry", "24h global knowledge refresh, compatibility & cutoff examples")
-        Component(summarizer, "RepoSummarizer", "maca.repo_summarizer", "Compact AST/regex structural symbol map")
-        ComponentDb(artifacts, "Planning Artifacts", ".maca/<task>/", "plan.md, spec.md, *.todo, research_trace.json")
+    Container_Boundary(s1_p, "Planning") {
+        Component(plan_n, "Plan Node", "ADK @node", "PlannerAgent<br/>writes plan.md")
+        Component(summarizer, "Repo Summarizer", "AST / Regex", "Compact symbol<br/>repo map")
     }
 
-    Rel(dev, clarify_n, "Bootstrap answers")
-    Rel(dev, spec_n, "Enter / /cancel", "RequestInput")
-    Rel(clarify_n, plan_n, "Enriched TaskContext")
-    Rel(plan_n, spec_n, "route='needs_spec'")
-    Rel(clarify_n, researcher, "Knowledge & cutoff check")
-    Rel(plan_n, summarizer, "Build repo map")
-    Rel(plan_n, artifacts, "Write plan.md")
-    Rel(spec_n, artifacts, "Write spec.md")
+    Container_Boundary(s1_s, "Specification & Artifacts") {
+        Component(spec_n, "Spec & HITL", "ADK @nodes", "SpecAgent +<br/>RequestInput gate")
+        ComponentDb(artifacts, "Task Artifacts", ".maca/<task>/", "plan.md, spec.md,<br/>*.todo, trace")
+    }
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    Rel(dev, clarify_n, "Q&A")
+    Rel(clarify_n, researcher, "Lookup")
+    Rel(clarify_n, plan_n, "Context")
+    Rel(plan_n, summarizer, "Map")
+    Rel(plan_n, spec_n, "Spec")
+    Rel(spec_n, artifacts, "Save")
+
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 - **Artifacts:** `.maca/<task>/clarifier.todo`, `plan.md`, `planner.todo`, `spec.md`, `spec.todo`, `research_trace.json`.
@@ -165,23 +164,23 @@ C4Component
 Collects target and summarized reference files, generates `[FILE: path]` implementations into staging, and iterates via ADK 2's cyclic `nudge` edge until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 2 — Coding & Verification Loop (C4 Level 3)
+    title Stage 2 — Coding & Verification (C4 Level 3)
 
-    Container_Boundary(s2_loop, "ADK 2 Cyclic Coding Loop") {
-        Component(coder_n, "coder_node", "ADK @node", "SimpleCoderAgent (SIMPLE) or SpecCoderAgent (MEDIUM+)")
-        Component(verify_n, "verify_completion_node", "ADK @node", "CodeCompletionVerifierAgent (YES / NO + missing steps)")
+    Container_Boundary(s2_loop, "ADK 2 Cyclic Loop") {
+        Component(coder_n, "Coder Node", "ADK @node", "SimpleCoder or<br/>SpecCoder")
+        Component(verify_n, "Verify Node", "ADK @node", "Completion check<br/>(max 10 nudges)")
     }
 
-    Container_Boundary(s2_support, "Context Compaction & Staging") {
-        Component(coding_svc, "CodingStage & DeltaContext", "stages/coding / delta_context", "File context, nudge_coder(), compact coder.todo")
-        ComponentDb(staging, "Staging & Todos", ".maca/<task>/", "staging/*, coder.todo, code_completion_verifier.todo")
+    Container_Boundary(s2_support, "Context & Staging") {
+        Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>compact coder.todo")
+        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/* &<br/>*.todo checklists")
     }
 
-    Rel(coder_n, verify_n, "Generated files")
-    Rel(verify_n, coder_n, "Cyclic Edge: route='nudge'")
-    Rel(coder_n, coding_svc, "Run coder / delta nudge")
-    Rel(coding_svc, staging, "Flush incremental checkpoints")
+    BiRel(coder_n, verify_n, "Nudge")
+    Rel(coder_n, coding_svc, "Delta")
+    Rel(coding_svc, staging, "Flush")
 
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
@@ -193,33 +192,32 @@ C4Component
 Checkpoints all staged changes while keeping the active repository clean, audits line-level diff blocks in a cyclic revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 3 — Review & Atomic Promotion (C4 Level 3)
+    title Stage 3 — Review & Promotion (C4 Level 3)
 
-    Container_Boundary(s3_nodes, "ADK 2 Review Nodes") {
-        Component(pre_n, "stage_pre_review_node", "ADK @node", "Checkpoints staging/, progress.md & task.json")
-        Component(rev_n, "reviewer_node", "ADK @node", "ReviewerAgent audits staged files & modified line blocks")
-        Component(fix_n, "coder_revision_node", "ADK @node", "Applies Reviewer fixes via CodingStage.nudge_coder()")
+    Container_Boundary(s3_top, "Staging & Audit") {
+        Component(pre_n, "Pre-Review Node", "ADK @node", "Checkpoints staging<br/>& progress.md")
+        Component(rev_n, "Reviewer Node", "ADK @node", "Audits staged files<br/>& line blocks")
     }
 
-    Container_Boundary(s3_prom, "Promotion") {
-        Component(ws_mgr, "WorkspaceManager", "maca.workspace", "Sandbox checks, flush_to_staging(), promote_staging_files()")
-        Component(prom_n, "promote_and_finalize_node", "ADK @node", "Promotes approved files & records final status")
+    Container_Boundary(s3_mid, "Promotion & Revision") {
+        Component(prom_n, "Promote Node", "ADK @node", "Finalizes task &<br/>triggers promotion")
+        Component(fix_n, "Revision Node", "ADK @node", "Applies fixes via<br/>nudge_coder()")
     }
 
-    Boundary(s3_fs, "Storage") {
-        ComponentDb(repo, "Target Repository & .maca/", "Filesystem", "Workspace updated only on APPROVED (unless Dry-Run)")
+    Container_Boundary(s3_bot, "Workspace Persistence") {
+        Component(ws_mgr, "Workspace Mgr", "Python", "Sandbox checks &<br/>atomic promotion")
+        ComponentDb(repo, "Target Repo", "Filesystem", "Updated only when<br/>APPROVED")
     }
 
-    Rel(pre_n, rev_n, "Staged snapshot")
-    Rel(rev_n, fix_n, "Cyclic Edge: route='revise'")
-    Rel(fix_n, rev_n, "Revised staged files")
-    Rel(pre_n, ws_mgr, "Flush & record progress")
-    Rel(rev_n, prom_n, "route='done'")
-    Rel(prom_n, ws_mgr, "Promote approved files")
-    Rel(ws_mgr, repo, "Atomic write & metadata")
+    Rel(pre_n, rev_n, "Staged")
+    BiRel(rev_n, fix_n, "Revise")
+    Rel(rev_n, prom_n, "Done")
+    Rel(prom_n, ws_mgr, "Promote")
+    Rel(ws_mgr, repo, "Write")
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 ---

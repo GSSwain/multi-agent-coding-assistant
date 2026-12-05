@@ -32,31 +32,28 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 MACA runs on a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** ([adk_workflow.py](src/maca/adk_workflow.py), [agent.py](src/maca/agent.py)) via **`MacaAdkRunner`** ([adk_runner.py](src/maca/adk_runner.py)) with native `RequestInput` HITL gates, `SqliteSessionService` (`.maca/adk_sessions.db`), and OpenTelemetry `SqliteSpanExporter` (`.maca/traces.db`).
 
 ```mermaid
+%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
 C4Context
     title MACA — System Context (C4 Level 1)
 
-    Person(dev, "Developer", "Submits tasks, approves HITL prompts, inspects traces")
+    Person(dev, "Developer", "Submits tasks and<br/>HITL approvals")
 
-    System_Boundary(maca_sys, "MACA Runtime") {
-        System(maca, "MACA", "Google ADK 2 resumable multi-agent workflow (CLI + Dev Web UI)")
+    Boundary(core, "Core & Authoritative Docs") {
+        System(maca, "MACA", "ADK 2 multi-agent<br/>CLI & Dev Web UI")
+        System_Ext(registries, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
-    Boundary(ext, "LLM Backends, Registries & Local Storage") {
-        System_Ext(ollama, "Local Ollama", "Local Gemma 4 models")
-        System_Ext(gemini, "Google Gemini API", "Gemini 4 Hydrogen / Neon")
-        System_Ext(claude, "Anthropic Claude API", "Claude Opus")
-        System_Ext(registries, "Official Docs & Registries", "PyPI, npm, Maven, endoflife.date")
-        System_Ext(workspace, "Workspace & ~/.maca/", "Repo, .maca/ SQLite/staging, knowledge cache")
+    Boundary(io, "Models & Local Storage") {
+        System_Ext(llms, "LLM Backends", "Ollama Gemma 4,<br/>Gemini 4, Claude")
+        System_Ext(workspace, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
     }
 
-    Rel(dev, maca, "CLI / ADK Web UI")
-    Rel(maca, ollama, "SIMPLE / fallback", "HTTP")
-    Rel(maca, gemini, "MEDIUM / fallback", "HTTPS")
-    Rel(maca, claude, "COMPLEX+", "HTTPS")
-    Rel(maca, registries, "Versions & docs", "HTTPS allowlist")
-    Rel(maca, workspace, "Stage, audit, promote", "File I/O & SQLite")
+    Rel(dev, maca, "CLI / UI")
+    Rel(maca, registries, "Docs")
+    Rel(maca, llms, "Prompts")
+    Rel(maca, workspace, "Stage &<br/>promote")
 
-    UpdateLayoutConfig($c4ShapeInRow="5", $c4BoundaryInRow="1")
+    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
 ### Pipeline Stages
