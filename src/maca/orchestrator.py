@@ -1,7 +1,7 @@
 import os
 from typing import Any, Dict, List, Optional
 
-from maca.a2a_call_helper import call_agent
+from maca.adk_runner import HitlHandler, WorkflowRunResult
 from maca.agents.clarifier import ClarifierAgent
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
@@ -31,6 +31,7 @@ __all__ = [
     "TaskClassifierAgent",
     "TaskStore",
     "WorkflowPipeline",
+    "WorkflowRunResult",
     "WorkspaceManager",
 ]
 
@@ -38,10 +39,7 @@ console = Console()
 
 
 class Orchestrator:
-    """Central coordinator agent responsible for routing tasks, managing agent-to-agent
-
-    interactions, and maintaining conversational context.
-    """
+    """Central facade coordinating MACA's ADK 2 workflow, workspace, and model health."""
 
     def __init__(self, repo_path: str = ".", allowed_directory: Optional[str] = None):
         self.repo_path = os.path.abspath(repo_path)
@@ -51,7 +49,6 @@ class Orchestrator:
         self.classifier = TaskClassifierAgent()
         self.evaluator = self.classifier  # Backward compatibility alias
         self.conversation_history: List[str] = []
-        self.call_agent = call_agent
         self.display = OrchestratorDisplay(console)
         self.pipeline = WorkflowPipeline(self)
 
@@ -79,12 +76,42 @@ class Orchestrator:
     def check_backends_status(self, run_handshakes: bool = False) -> Dict[str, str]:
         return BackendHealthService.check_backends_status(run_handshakes=run_handshakes)
 
-    def run_task(self, task_description: str, model_override: Optional[str] = None):
-        """Coordinates the multi-agent workflow pipeline for the given coding task."""
-        return self.pipeline.execute(task_description, model_override=model_override)
+    def run_task(
+        self,
+        task_description: str,
+        model_override: Optional[str] = None,
+        *,
+        skip_permission_gate: bool = True,
+        interactive: bool = True,
+        auto_approve_spec: bool = False,
+        hitl_handler: Optional[HitlHandler] = None,
+    ) -> WorkflowRunResult:
+        """Coordinates the ADK 2 multi-agent workflow for the given coding task."""
+        return self.pipeline.execute(
+            task_description,
+            model_override=model_override,
+            skip_permission_gate=skip_permission_gate,
+            interactive=interactive,
+            auto_approve_spec=auto_approve_spec,
+            hitl_handler=hitl_handler,
+        )
 
     def resume_task(
-        self, task_record: Dict[str, Any], model_override: Optional[str] = None
-    ) -> None:
+        self,
+        task_record: Dict[str, Any],
+        model_override: Optional[str] = None,
+        *,
+        skip_permission_gate: bool = True,
+        interactive: bool = True,
+        auto_approve_spec: bool = False,
+        hitl_handler: Optional[HitlHandler] = None,
+    ) -> WorkflowRunResult:
         """Resume a previously recorded task without classifying the 'continue' prompt."""
-        return self.pipeline.resume(task_record, model_override=model_override)
+        return self.pipeline.resume(
+            task_record,
+            model_override=model_override,
+            skip_permission_gate=skip_permission_gate,
+            interactive=interactive,
+            auto_approve_spec=auto_approve_spec,
+            hitl_handler=hitl_handler,
+        )

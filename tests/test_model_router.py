@@ -2,7 +2,6 @@ import unittest
 from unittest import mock
 
 from maca import maca_config as config
-from maca.jsonrpc.dispatcher import JsonRpcDispatcher
 from maca.models.claude import ClaudeClient
 from maca.models.factory import get_model_client
 from maca.models.gemini import GeminiClient
@@ -105,7 +104,7 @@ class TestModelRouter(unittest.TestCase):
         self.assertEqual(name, "GEMMA (LOCAL)")
         self.assertIsInstance(client, LocalGemmaClient)
 
-    def test_factory_and_dispatcher_respect_complexity_for_gemini(self):
+    def test_factory_respects_complexity_for_gemini(self):
         medium_client = get_model_client("GEMINI (REMOTE)", complexity="MEDIUM")
         self.assertIsInstance(medium_client, GeminiClient)
         self.assertEqual(medium_client.model, config.GEMINI_MODEL)
@@ -117,18 +116,6 @@ class TestModelRouter(unittest.TestCase):
         very_complex_client = get_model_client("GEMINI", complexity="VERY_COMPLEX")
         self.assertIsInstance(very_complex_client, GeminiClient)
         self.assertEqual(very_complex_client.model, config.GEMINI_COMPLEX_MODEL)
-
-        _, rpc_medium, *_ = JsonRpcDispatcher._extract_agent_context(
-            {"model_name": "GEMINI (REMOTE)", "context": {"complexity": "MEDIUM"}}
-        )
-        self.assertIsInstance(rpc_medium, GeminiClient)
-        self.assertEqual(rpc_medium.model, config.GEMINI_MODEL)
-
-        _, rpc_complex, *_ = JsonRpcDispatcher._extract_agent_context(
-            {"model_name": "GEMINI (REMOTE)", "context": {"complexity": "VERY_COMPLEX"}}
-        )
-        self.assertIsInstance(rpc_complex, GeminiClient)
-        self.assertEqual(rpc_complex.model, config.GEMINI_COMPLEX_MODEL)
 
 
 if __name__ == "__main__":

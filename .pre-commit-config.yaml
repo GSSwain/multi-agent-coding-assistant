@@ -1,7 +1,13 @@
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.4.5
+  - repo: local
     hooks:
       - id: ruff
-        args: [ --fix ]
+        name: ruff check (uv)
+        entry: uv run --no-sync ruff check --fix
+        language: system
+        types_or: [python, pyi]
       - id: ruff-format
+        name: ruff format (uv)
+        entry: uv run --no-sync ruff format
+        language: system
+        types_or: [python, pyi]

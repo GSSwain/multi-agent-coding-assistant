@@ -1,5 +1,6 @@
 import argparse
 import os
+import subprocess
 import sys
 from typing import Optional
 
@@ -321,6 +322,33 @@ def _ensure_workspace_permission(repo_path: str) -> bool:
     return True
 
 
+def launch_adk_web_ui(
+    repo_path: str,
+    allowed_directory: Optional[str] = None,
+    port: int = 8000,
+) -> int:
+    """Launch ADK 2's local Web UI for interactive tracing, graph inspection, and debugging."""
+    agents_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = os.environ.copy()
+    env["MACA_REPO_PATH"] = os.path.abspath(repo_path)
+    if allowed_directory:
+        env["MACA_ALLOWED_DIR"] = allowed_directory
+
+    console.print(
+        Panel(
+            f"[bold cyan]Starting Google ADK 2 Local Dev UI[/bold cyan]\n"
+            f"URL: [bold green]http://127.0.0.1:{port}[/bold green] (select agent [bold]maca[/bold])\n"
+            f"Target Workspace: {os.path.abspath(repo_path)}\n"
+            f"Trace DB: {os.path.join(os.path.abspath(repo_path), '.maca', 'traces.db')}",
+            title="[bold white]MACA ADK 2 Local UI[/bold white]",
+            border_style="cyan",
+        )
+    )
+    cmd = [sys.executable, "-m", "google.adk.cli", "web", "--port", str(port), agents_dir]
+    proc = subprocess.run(cmd, env=env, check=False)
+    return int(proc.returncode)
+
+
 def main():
     _configure_utf8_console()
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
@@ -343,7 +371,27 @@ def main():
         action="store_true",
         help="Clean up .maca/ staging and task metadata directories",
     )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Launch the ADK 2 local Web UI for interactive tracing, graph visualization, and debugging",
+    )
+    parser.add_argument(
+        "--ui-port",
+        type=int,
+        default=8000,
+        help="Port for the ADK 2 local Web UI when --ui is specified (default: 8000)",
+    )
     args = parser.parse_args()
+
+    if args.ui:
+        sys.exit(
+            launch_adk_web_ui(
+                repo_path=args.repo,
+                allowed_directory=args.allowed_dir,
+                port=args.ui_port,
+            )
+        )
 
     # 1. Print CWD
     repo_path = os.path.abspath(args.repo)

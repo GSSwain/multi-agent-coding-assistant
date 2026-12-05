@@ -8,12 +8,9 @@ from maca.delta_context import build_delta_file_context
 from maca.rich_compat import Console
 from maca.stages.common import (
     _get_orch_attr,
-    _is_mock,
-    build_agent_payload,
     format_bootstrap_task_description,
     record_step_progress,
 )
-from maca.stages.nudge import NudgeLoopRunner
 
 console = Console()
 
@@ -87,34 +84,19 @@ class ReviewStage:
             role="review",
         )
         reviewer_cls = _get_orch_attr("ReviewerAgent", ReviewerAgent)
-        if _is_mock(reviewer_cls):
-            reviewer = reviewer_cls(
-                client, repo_path=self.orch.repo_path, allowed_directory=self.orch.allowed_directory
-            )
-            reviewer_response = reviewer.run(
-                effective_task,
-                generated_files,
-                history=self.orch.conversation_history,
-                plan_or_spec=spec,
-                file_blocks=file_blocks,
-                task_name=task_context.task_name,
-            )
-            is_approved = reviewer.is_approved(reviewer_response)
-            reviewed_files = reviewer.parse_files(reviewer_response)
-        else:
-            payload = build_agent_payload(
-                self.orch,
-                task_context,
-                model_name,
-                task_description=effective_task,
-                generated_files=generated_files,
-                file_blocks=file_blocks,
-                plan_or_spec=spec,
-            )
-            reviewer_result = self.orch.call_agent("maca.agents.reviewer", payload)
-            reviewer_response = reviewer_result.get("result", "")
-            is_approved = reviewer_result.get("approved", False)
-            reviewed_files = reviewer_result.get("files", {})
+        reviewer = reviewer_cls(
+            client, repo_path=self.orch.repo_path, allowed_directory=self.orch.allowed_directory
+        )
+        reviewer_response = reviewer.run(
+            effective_task,
+            generated_files,
+            history=self.orch.conversation_history,
+            plan_or_spec=spec,
+            file_blocks=file_blocks,
+            task_name=task_context.task_name,
+        )
+        is_approved = reviewer.is_approved(reviewer_response)
+        reviewed_files = reviewer.parse_files(reviewer_response)
 
         return reviewer_response, is_approved, reviewed_files
 
@@ -209,32 +191,33 @@ class ReviewStage:
                     generated_files,
                     reviewer_response,
                 )
-                updated_blocks = NudgeLoopRunner.run_nudge_iteration(
-                    run_coder_fn=run_coder_fn,
-                    apply_update_fn=lambda updated_files, summary_label, persist_changes: (
-                        apply_coder_update_fn(
+                console.print(
+                    "[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]"
+                )
+                with console.status(
+                    "[bold yellow]Coder Agent is applying corrections...", spinner="dots"
+                ):
+                    updated_files, _, _ = run_coder_fn(
+                        coder_type=coder_type,
+                        task_description=task_description,
+                        plan=plan,
+                        spec=spec,
+                        repo_files_content=delta_files,
+                        client=client,
+                        model_name=model_name,
+                        task_context=task_context,
+                        nudge=nudge_prompt,
+                    )
+                    if updated_files:
+                        updated_blocks = apply_coder_update_fn(
                             updated_files=updated_files,
                             generated_files=generated_files,
                             repo_files_content=repo_files_content,
                             task_context=task_context,
-                            summary_label=summary_label,
-                            persist_changes=persist_changes,
+                            summary_label="address Reviewer concerns",
+                            persist_changes=False,
                         )
-                    ),
-                    nudge_prompt=nudge_prompt,
-                    nudge_label="address Reviewer concerns",
-                    spinner_message="Coder Agent is applying corrections...",
-                    persist_changes=False,
-                    coder_type=coder_type,
-                    task_description=task_description,
-                    plan=plan,
-                    spec=spec,
-                    repo_files_content=delta_files,
-                    client=client,
-                    model_name=model_name,
-                    task_context=task_context,
-                )
-                if updated_blocks:
-                    file_blocks = updated_blocks
+                        if updated_blocks:
+                            file_blocks = updated_blocks
 
         return is_approved, reviewed_files

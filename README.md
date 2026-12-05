@@ -43,17 +43,17 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 
 ## 🏗️ Architecture
 
-MACA is organized around a single **Orchestrator** (`WorkflowPipeline`) that coordinates four high-level stages. Sub-agents never call each other directly — every invocation flows through the Orchestrator over a persistent **JSON-RPC 2.0** stdio worker with pre-flight **TokenBudgeter** protection and **HistoryCompactor** rolling summaries.
+MACA is powered by a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** (`src/maca/adk_workflow.py`, `src/maca/agent.py`) executed via **`MacaAdkRunner`** (`src/maca/adk_runner.py`). All four coding stages, native **Human-in-the-Loop (`RequestInput`)** approval gates (workspace permissions and specification sign-off), and cyclic verification/review loops run as first-class ADK 2 workflow nodes with **`SqliteSessionService`** checkpointing (`.maca/adk_sessions.db`), **OpenTelemetry `SqliteSpanExporter`** tracing (`.maca/traces.db`), pre-flight **TokenBudgeter** protection, and **HistoryCompactor** rolling summaries.
 
 ```mermaid
 flowchart LR
-    User(["User Prompt"]) --> S0["Stage 0: Intake & Routing\n(Intent, Resume, Complexity, Model)"]
-    S0 --> S1["Stage 1: Planning & Spec\n(PlanningStage)"]
-    S1 --> S2["Stage 2: Coding & Verification\n(CodingStage)"]
-    S2 --> S3["Stage 3: Review & Promotion\n(ReviewStage)"]
+    User(["User Prompt\n(Console CLI or ADK Web UI)"]) --> S0["Stage 0: Intake & Routing\n(ADK HITL Permission, Intent, Complexity, Model)"]
+    S0 --> S1["Stage 1: Planning & Spec\n(Clarifier, Planner, Spec + ADK HITL Approval)"]
+    S1 --> S2["Stage 2: Coding & Verification\n(Coder <-> Verifier ADK Cyclic Edges)"]
+    S2 --> S3["Stage 3: Review & Promotion\n(Staging, Reviewer <-> Coder Revision, Promote)"]
     S3 --> Done(["Workspace Updated\n& Task Recorded"])
 
-    XC["Cross-Cutting Runtime\nJsonRpcService | TokenBudgeter | HistoryCompactor | WorkspaceManager"]
+    XC["ADK 2 Cross-Cutting Runtime\nWorkflow + App (ResumabilityConfig) | SqliteSessionService | SqliteSpanExporter | TokenBudgeter | WorkspaceManager"]
     S0 -.-> XC
     S1 -.-> XC
     S2 -.-> XC
@@ -66,10 +66,10 @@ Detailed per-stage Mermaid diagrams, artifacts, and architectural invariants liv
 
 | Stage | Agents & Workflows in Play | Deep-Dive Diagram |
 | :--- | :--- | :--- |
-| **Stage 0: Intake, Resume & Model Routing** | `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [View Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
-| **Stage 1: Planning & Specification** | `PlanningStage`, `ClarifierAgent` / `FrameworkBootstrapClarifier`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent` (+ human spec approval for `MEDIUM`+) | [View Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
-| **Stage 2: Coding & Completion Verification** | `CodingStage`, `RepoSummarizer`, `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `NudgeLoopRunner`, `DeltaContext`, `format_compact_todo` | [View Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
-| **Stage 3: Pre-Review Staging, Audit & Promotion** | `ReviewStage`, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `ReviewerAgent`, `NudgeLoopRunner`, `DeltaContext`, `TaskStore` | [View Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
+| **Stage 0: Intake, Resume & Model Routing** | `intake_permission` (ADK `RequestInput` HITL), `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [View Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
+| **Stage 1: Planning & Specification** | `clarify`, `plan`, `spec`, `spec_approval_hitl` (ADK `RequestInput` HITL for `MEDIUM`+), `ClarifierAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent` | [View Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
+| **Stage 2: Coding & Completion Verification** | `coder` ↔ `verify_completion` (ADK cyclic `nudge` edge), `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `DeltaContext`, `format_compact_todo` | [View Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
+| **Stage 3: Pre-Review Staging, Audit & Promotion** | `stage_pre_review`, `reviewer` ↔ `coder_revision` (ADK cyclic `revise` edge), `promote_and_finalize`, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [View Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
 
 
 ## 🛠️ Setup Instructions
@@ -81,7 +81,7 @@ Before setting up MACA locally, ensure you have the following prerequisites:
 | Prerequisite | Requirement | Notes |
 | :--- | :--- | :--- |
 | **[`uv`](https://docs.astral.sh/uv/)** | **Required** | Fast Python package & project manager (replaces `pip` and manages `.venv` + `uv.lock`). |
-| **Python** | **3.9+** (**3.10+** recommended) | Python `3.10+` enables `markitdown` HTML-to-Markdown conversion for `ResearcherAgent`. `uv` can automatically download and manage Python if you don't have one installed. |
+| **Python** | **3.11+** | Required by `google-adk` 2.x and `markitdown`. `uv` can automatically download and manage Python 3.11+ via `uv python install 3.11`. |
 | **Git** | **Required** | Used for cloning the repository and installing `pre-commit` hooks. |
 | **Ollama** | Optional (required for local LLM & E2E) | Runs local **Gemma 4** models; installed/configured automatically by `setup_gemma.sh` / `setup_gemma.ps1`. Not required for `--mock` or cloud-only runs. |
 | **Cloud API Keys** | Optional | `GEMINI_API_KEY` and/or `CLAUDE_API_KEY` for medium/complex task routing (see [step 4](#4-configure-api-keys-environment-or-os-secret-storage)). |
@@ -368,6 +368,27 @@ uv run maca --model claude "implement a custom tokenizer"
 Test the orchestrator workflow without local models or API keys:
 ```sh
 uv run maca --mock "create an event logging class in python"
+```
+
+### Local ADK 2 Web UI (Tracing, Graph Inspection & Debugging)
+MACA runs primarily as a console CLI (`uv run maca`), and also exports a standard ADK 2 `App` (`src/maca/agent.py`) so you can inspect workflow graphs, session state diffs, HITL pauses, and OpenTelemetry spans locally in the ADK 2 Dev UI:
+```sh
+# Launch ADK 2 local Web UI via MACA CLI (opens on http://127.0.0.1:8000)
+uv run maca --ui --repo .
+
+# Or invoke ADK CLI directly
+uv run adk web src
+```
+OpenTelemetry spans are also recorded locally to `.maca/traces.db` (configurable via `MACA_TRACE_DB`; disable with `MACA_TELEMETRY_ENABLED=false`), and resumable ADK sessions are persisted to `.maca/adk_sessions.db`.
+
+### Run Output Quality Evals (ADK 2 Eval Suite)
+Run MACA's ADK 2 output-quality evaluation suite (`eval/maca_quality.evalset.json` + `eval/test_config.json`) to validate routing, HITL safety compliance, Python AST syntax, and `.maca/` artifact integrity against explicit pass/fail thresholds:
+```sh
+# Deterministic fast eval suite (runs in CI)
+uv run maca-eval
+
+# Live eval suite against local Ollama or cloud models
+uv run maca-eval --live --model gemma
 ```
 
 ### Workspace & Website Permissions

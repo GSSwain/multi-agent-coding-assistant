@@ -7,17 +7,19 @@ name = "maca-ai"
 version = "1.0.0a0"
 description = "MACA: A Multi-Agent Coding Assistant utilizing local Gemma and remote Gemini"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 dependencies = [
     "rich>=13.0.0",
     "certifi>=2023.0.0",
     "httpx>=0.27.0",
-    "markitdown>=0.1.0; python_version >= '3.10'",
+    "markitdown>=0.1.0",
+    "google-adk>=2.16.0",
 ]
 
 [project.scripts]
 maca = "maca.main:main"
+maca-eval = "maca.eval_runner:main"
 
 [dependency-groups]
 dev = [
@@ -33,17 +35,20 @@ packages = ["src/maca"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
 ignore = ["E501"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["maca"]
+
 [tool.ruff.format]
 quote-style = "double"
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
