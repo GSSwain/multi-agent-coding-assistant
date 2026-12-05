@@ -231,7 +231,7 @@ The multi-agent workflow is structured into cohesive stages coordinated by `Work
 To prevent agents from relying on stale hardcoded defaults or generating incomplete single-file scaffolding when bootstrapping new projects:
 - **Global Knowledge Store (`~/.maca/knowledge/`) with 24h Lazy Refresh**:
   - `src/maca/knowledge_store.py` persists per-technology records atomically under `~/.maca/knowledge/<tech>.json` (overridable via `MACA_KNOWLEDGE_DIR`, TTL via `MACA_KNOWLEDGE_TTL_HOURS=24`), capturing `latest_version`, `lts_version`, `release_date`, `recommended_defaults`, `build_requirements`, `official_sources`, `examples`, and `refreshed_at`.
-  - As the **first step** during greenfield project bootstrapping, `ClarifierAgent` consults `~/.maca/knowledge/` via `ResearcherAgent.research_for_bootstrap(...)`. Fresh entries (`< 24h`) are reused immediately; missing or stale (`>= 24h`) entries are lazily refreshed from official registries/release APIs across **any** language or framework (`endoflife.date`, `repo1.maven.org`, `api.adoptium.net`, `services.gradle.org`, `pypi.org`, `registry.npmjs.org`, `nodejs.org`, `go.dev`, `proxy.golang.org`, `crates.io`, `rubygems.org`, `repo.packagist.org`, `api.nuget.org`, `hex.pm`, `pub.dev`, `api.github.com`) — plus dynamic LLM-guided registry discovery for unlisted stacks — with graceful stale-cache/offline fallback.
+  - As the **first step** during greenfield project bootstrapping, `ClarifierAgent` consults `~/.maca/knowledge/` via `ResearcherAgent.research_for_bootstrap(...)` (backed by the registry lookup dispatch in `src/maca/agents/research_registry.py`). Fresh entries (`< 24h`) are reused immediately; missing or stale (`>= 24h`) entries are lazily refreshed from official registries/release APIs across **any** language or framework (`endoflife.date`, `repo1.maven.org`, `api.adoptium.net`, `services.gradle.org`, `pypi.org`, `registry.npmjs.org`, `nodejs.org`, `go.dev`, `proxy.golang.org`, `crates.io`, `rubygems.org`, `repo.packagist.org`, `api.nuget.org`, `hex.pm`, `pub.dev`, `api.github.com`) — plus dynamic LLM-guided registry discovery for unlisted stacks — with graceful stale-cache/offline fallback.
 - **Zero Hardcoded Versions & Custom User Version Compatibility Check**:
   - Interactive clarifying prompts allow users to accept researched latest/LTS defaults OR type any **custom version** directly (`choices=None` on version prompts in `ClarifierAgent` and `FrameworkBootstrapClarifier`).
   - Selected/custom versions and all prior choices are fed back to `ResearcherAgent.validate_bootstrap_compatibility(...)` in `PlanningStage.clarify_task`:
@@ -246,26 +246,16 @@ To prevent agents from relying on stale hardcoded defaults or generating incompl
 - **Model Training-Cutoff Check & Role-Specific Example Injection**:
   - `LocalGemmaClient`, `GeminiClient`, and `ClaudeClient` expose `get_knowledge_cutoff()` (backed by `MACA_MODEL_KNOWLEDGE_CUTOFF`, Ollama `/api/show` metadata, or model-family metadata).
   - `PlanningStage.clarify_task` evaluates `evaluate_model_tech_coverage(...)` against the target versions' release dates. Whenever a target technology post-dates (or cannot be verified for) the active model's training cutoff, `ResearcherAgent.get_version_examples(...)` retrieves or refreshes concise official examples and injects role-appropriate blocks (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) into every stage within `TokenBudgeter` limits, tracing the check in `.maca/<task>/research_trace.json`.
-- **Universal Context Propagation**: Resolved selections (`bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`) are persisted in `TaskContext` (and preserved across `maca continue` / `resume_task()`) and formatted via `format_tech_context_block` (`src/maca/stages/common.py`) for **every agent** (`PlannerAgent`, `SpecAgent`, `SimpleCoderAgent`, `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `ReviewerAgent`, and JSON-RPC workers).
+- **Universal Context Propagation**: Resolved selections (`bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`) are persisted in `TaskContext` (and preserved across `maca continue` / `resume_task()`) and formatted via `format_tech_context_block` (`src/maca/stages/common.py`) for **every agent** (`PlannerAgent`, `SpecAgent`, `SimpleCoderAgent`, `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `ReviewerAgent`).
 
-## The A2A Call Helper & JSON-RPC 2.0 Integration
-- Implemented in **`src/maca/a2a_call_helper.py`** and **`src/maca/jsonrpc/`**.
-- Exposes `call_agent(agent_module: str, args: dict) -> dict`.
-- Backed by a persistent **JSON-RPC 2.0** worker process operating over standard I/O (`stdin`/`stdout`).
-- Full adherence to the JSON-RPC 2.0 specification:
-  - **Request**: `{"jsonrpc": "2.0", "id": 1, "method": "<method>", "params": {...}}`
-  - **Notification**: `{"jsonrpc": "2.0", "method": "progress.stream", "params": {...}}`
-  - **Response**: `{"jsonrpc": "2.0", "id": 1, "result": {...}}`
-  - **Error**: `{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "...", "data": ...}}`
-- **Key Architectural Advantages**:
-  - **Warm Runtime**: Eliminates the ~100ms Python startup penalty per step by executing calls across a persistent worker session.
-  - **Streaming Notifications & Timeouts**: A dedicated daemon reader thread processes incoming NDJSON lines, immediately dispatching `progress.stream` notifications via `on_notification` while enforcing configurable call timeouts (`default_timeout=120.0s`) via a response queue.
-  - **Process Isolation**: Faults or memory issues inside an agent do not crash the Orchestrator.
-  - **Automatic Recovery**: If the worker process terminates unexpectedly or times out, `JsonRpcClient` automatically respawns the worker on the next request.
-  - **Strict Boundaries**: Agents communicate solely via explicit JSON-RPC payloads, preventing implicit cross-agent state leakage.
+## Google ADK 2 Workflow Graph, Runner & Local Tracing
+- **Resumable Workflow Graph (`src/maca/adk_workflow.py`)**: Defines 12 module-scoped ADK 2 `@node` functions wired via `Edge` transitions inside `create_maca_workflow()`, including native `RequestInput` HITL pauses (`intake_permission`, `spec_approval_hitl`) and cyclic verification/review edges (`verify_completion -> coder [nudge]`, `reviewer -> coder_revision -> reviewer [revise]`).
+- **ADK App & Console Runner (`src/maca/agent.py`, `src/maca/adk_runner.py`)**: Exposes `app = App(name="maca", root_agent=root_agent, resumability_config=ResumabilityConfig(is_resumable=True))` for both `MacaAdkRunner` (console CLI) and `maca --ui` / `adk web src` (local Dev Web UI). Sessions persist in `.maca/adk_sessions.db` via `SqliteSessionService`.
+- **OpenTelemetry Local Tracing (`src/maca/telemetry.py`)**: Exports node spans to `.maca/traces.db` using ADK 2's `SqliteSpanExporter` wrapped in a switchable global exporter with explicit connection shutdown (`close_local_telemetry()`) for cross-OS file-handle safety.
+- **Registry Lookup & Tech Catalog (`src/maca/agents/research_registry.py`)**: Houses the ecosystem technology catalog, repository manifest detector (`detect_repo_tech_stack`), table-driven package registry lookup handlers (`_REGISTRY_HANDLERS`), and JSON extraction helpers shared by `ResearcherAgent` and `ClarifierAgent`.
 
 ## Architectural Enforcement
-A dedicated unit test (`tests/test_no_cross_agent_calls.py`) parses the AST of all source files to verify that **only `src/maca/orchestrator.py`** calls `call_agent`. This strictly enforces that sub-agents never communicate directly with each other.
+A dedicated unit test (`tests/test_no_cross_agent_calls.py`) parses the AST of all `src/maca/agents/*.py` source files to verify that agents never directly import or invoke peer coding agents — only `ResearcherAgent` may be consulted point-to-point via `BaseAgent.consult_researcher(...)` (and `ClarifierAgent` may use `FrameworkBootstrapClarifier` fallback). All multi-stage handoffs flow exclusively through the ADK 2 `Workflow` graph.
 
 ## Task Progress & Todo Checklists (.todo)
 To ensure reliable recovery and avoid re-executing already completed work during multi-round nudge cycles:
@@ -317,7 +307,7 @@ To prevent local runtimes (such as Ollama/Gemma) from silently truncating prompt
 
 ## Verification & Quality Gates
 
-Environment and dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked` to provision `.venv`). Before committing or submitting changes, run the cross-platform CI-parity local build script (`./local/scripts/build.sh` on Linux/Unix/macOS or `.\local\scripts\build.ps1` on Windows PowerShell) or validate each gate manually via `uv run`. GitHub Actions runs the same static analysis, unit tests, and E2E tests via `astral-sh/setup-uv` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`) via `reusable-test.yml`:
+Environment and dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked` to provision `.venv`). Before committing or submitting changes, run `make build` / `./local/scripts/build.sh` on Linux/Unix/macOS (or `make check` for fast local iteration without E2E), `.\local\scripts\build.ps1` on Windows PowerShell, or validate each gate manually via `uv run`. GitHub Actions runs the same static analysis, unit tests, and E2E tests via `astral-sh/setup-uv` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`) via `reusable-test.yml`:
 
 ### Linux / Unix
 ```sh

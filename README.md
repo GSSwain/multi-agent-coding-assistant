@@ -271,14 +271,21 @@ Run the full CI-parity build pipeline locally (lint, format check, `mypy`, `band
 
 **Linux / Unix (and macOS):**
 ```sh
-# Full CI-parity local build (static checks + unit tests + E2E tests)
-./local/scripts/build.sh
+# Full CI-parity local build (static checks + unit tests + ADK 2 evals + E2E tests)
+make build
+# or: ./local/scripts/build.sh
 
-# Fast iteration without E2E tests
-./local/scripts/build.sh --skip-e2e
+# Fast iteration without E2E tests (lint + format-check + mypy + bandit + test + eval)
+make check
+# or: ./local/scripts/build.sh --skip-e2e
+
+# Launch local ADK 2 Dev Web UI or list all Makefile targets
+make ui
+make help
 
 # Or run E2E tests standalone
-uv run python local/scripts/validate_ollama_e2e.py
+make e2e
+# or: uv run python local/scripts/validate_ollama_e2e.py
 ```
 
 **Windows (PowerShell):**

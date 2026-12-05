@@ -21,8 +21,20 @@ Environment and dependencies are managed with [`uv`](https://docs.astral.sh/uv/)
 Before submitting changes, run the full local CI-parity build script — which mirrors the cross-OS GitHub Actions CI workflows (`ci-linux.yml`, `ci-windows.yml`, `ci-macos.yml`): `ruff check`, `ruff format --check`, `mypy`, `bandit`, `unittest`, Ollama readiness gate, and E2E tests without `--mock`:
 
 ### Linux / Unix (and macOS)
+Use the root `Makefile` (backed by `uv run`) or `./local/scripts/build.sh`:
 ```sh
-./local/scripts/build.sh
+# Full CI-parity local build (static checks + unit tests + ADK 2 evals + live Ollama E2E)
+make build
+# or: ./local/scripts/build.sh
+
+# Fast iteration without E2E tests (lint + format-check + mypy + bandit + unittest + eval)
+make check
+# or: ./local/scripts/build.sh --skip-e2e
+
+# Auto-format code / launch ADK 2 local Web UI / list all targets
+make format
+make ui
+make help
 ```
 
 Or run individual steps manually via `uv run`:
@@ -37,13 +49,13 @@ uv run python -m maca.eval_runner
 uv run ruff check .
 uv run ruff format --check .
 
-# 3. Static type analysis
+# 4. Static type analysis
 uv run mypy src
 
-# 4. Security vulnerability audit
+# 5. Security vulnerability audit
 uv run bandit -c pyproject.toml -r src/
 
-# 5. E2E tests (gates on Ollama readiness, no --mock)
+# 6. E2E tests (gates on Ollama readiness, no --mock)
 uv run python local/scripts/validate_ollama_e2e.py
 ```
 
