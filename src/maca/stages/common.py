@@ -1,3 +1,4 @@
+import os
 import sys
 from typing import Any, Dict, List, Optional, Union
 
@@ -5,6 +6,64 @@ from maca.context import TaskContext
 from maca.history_compactor import compact_conversation_history
 from maca.knowledge_store import normalize_tech_key
 from maca.model_knowledge import get_build_system_requirements
+
+_ROOT_LAYOUT_INSTRUCTION = (
+    "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
+    "gradlew, package.json, pyproject.toml, src/...) directly at the root of the workspace "
+    "(do NOT nest inside existing unrelated subdirectories)."
+)
+
+
+def _format_bootstrap_config_section(
+    bootstrap_config: Dict[str, str], *, include_root_layout: bool = False
+) -> str:
+    """Format key/value bootstrap choices into a prompt section."""
+    config_lines = "\n".join(
+        f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items() if v
+    )
+    block = f"[Framework Bootstrap Configuration]:\n{config_lines}"
+    if include_root_layout:
+        block += _ROOT_LAYOUT_INSTRUCTION
+    return block
+
+
+def resolve_task_artifact_path(
+    task_record: Any, task_name: str, record_key: str, filename: str
+) -> str:
+    """Resolve a relative .maca/<task>/<filename> path, honoring an explicit task_record entry."""
+    if isinstance(task_record, dict) and task_record.get(record_key):
+        return str(task_record[record_key])
+    return os.path.join(".maca", task_name, filename)
+
+
+def build_verify_task_description(task_context: TaskContext, fallback_task: str) -> str:
+    """Build the verification task prompt, attaching tech/version context when present."""
+    if task_context.tech_context or task_context.version_examples:
+        return format_bootstrap_task_description(
+            task_context.task,
+            task_context.bootstrap_config,
+            task_context=task_context,
+            role="verify",
+        )
+    return fallback_task
+
+
+def build_missing_steps_nudge(feedback: str) -> str:
+    """Build the nudge prompt asking the Coder to finish missing planned steps."""
+    return (
+        "You have not completed all the steps in the plan. "
+        f"Here is the feedback on what is missing:\n\n{feedback}\n\n"
+        "Please continue implementing the missing parts and output the complete updated files."
+    )
+
+
+def build_review_revision_nudge(reviewer_response: str) -> str:
+    """Build the nudge prompt asking the Coder to address Reviewer findings."""
+    return (
+        "The Reviewer has audited your code and raised issues / corrections. "
+        f"Here is the Reviewer's report:\n\n{reviewer_response}\n\n"
+        "Please address all these issues and output the complete updated files."
+    )
 
 
 def _is_mock(obj: Any) -> bool:
@@ -159,17 +218,11 @@ def format_tech_context_block(
     sections: List[str] = []
 
     if bootstrap_config:
-        config_lines = "\n".join(
-            f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items() if v
-        )
-        block = f"[Framework Bootstrap Configuration]:\n{config_lines}"
-        if include_root_layout:
-            block += (
-                "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
-                "gradlew, package.json, pyproject.toml, src/...) directly at the root of the workspace "
-                "(do NOT nest inside existing unrelated subdirectories)."
+        sections.append(
+            _format_bootstrap_config_section(
+                bootstrap_config, include_root_layout=include_root_layout
             )
-        sections.append(block)
+        )
 
     if tech_context:
         tc_lines: List[str] = []
@@ -314,16 +367,10 @@ def format_bootstrap_task_description(
     if not bootstrap_config:
         return task_description
 
-    config_lines = "\n".join(
-        f"- {k.replace('_', ' ').title()}: {v}" for k, v in bootstrap_config.items() if v
+    bootstrap_block = _format_bootstrap_config_section(
+        bootstrap_config, include_root_layout=include_root_layout
     )
-    formatted = f"{task_description}\n\n[Framework Bootstrap Configuration]:\n{config_lines}"
-    if include_root_layout:
-        formatted += (
-            "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
-            "gradlew, package.json, pyproject.toml, src/...) directly at the root of the workspace "
-            "(do NOT nest inside existing unrelated subdirectories)."
-        )
+    formatted = f"{task_description}\n\n{bootstrap_block}"
     build_spec = get_build_system_requirements(
         build_tool=str(bootstrap_config.get("build_tool") or ""),
         language=str(bootstrap_config.get("language") or ""),

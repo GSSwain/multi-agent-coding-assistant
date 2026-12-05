@@ -8,6 +8,7 @@ from maca.delta_context import build_delta_file_context
 from maca.rich_compat import Console
 from maca.stages.common import (
     _get_orch_attr,
+    build_review_revision_nudge,
     format_bootstrap_task_description,
     record_step_progress,
 )
@@ -167,57 +168,51 @@ class ReviewStage:
 
             self.orch.display.show_review_report(reviewer_response, r_attempt + 1)
 
-            if is_approved:
+            if is_approved or r_attempt == max_review_attempts - 1:
                 self._merge_reviewed_files(generated_files, reviewed_files, task_context.task_name)
-                console.print("[bold green]Reviewer APPROVED the implementation![/bold green]")
-                break
-
-            if r_attempt == max_review_attempts - 1:
-                console.print(
-                    "[bold red]Reached maximum review attempts. Proceeding with current code.[/bold red]"
-                )
-                self._merge_reviewed_files(generated_files, reviewed_files, task_context.task_name)
-                break
-
-            nudge_prompt = (
-                f"The Reviewer has audited your code and raised issues / corrections. "
-                f"Here is the Reviewer's report:\n\n"
-                f"{reviewer_response}\n\n"
-                f"Please address all these issues and output the complete updated files."
-            )
-            if run_coder_fn and apply_coder_update_fn:
-                delta_files = build_delta_file_context(
-                    repo_files_content,
-                    generated_files,
-                    reviewer_response,
-                )
-                console.print(
-                    "[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]"
-                )
-                with console.status(
-                    "[bold yellow]Coder Agent is applying corrections...", spinner="dots"
-                ):
-                    updated_files, _, _ = run_coder_fn(
-                        coder_type=coder_type,
-                        task_description=task_description,
-                        plan=plan,
-                        spec=spec,
-                        repo_files_content=delta_files,
-                        client=client,
-                        model_name=model_name,
-                        task_context=task_context,
-                        nudge=nudge_prompt,
+                if is_approved:
+                    console.print("[bold green]Reviewer APPROVED the implementation![/bold green]")
+                else:
+                    console.print(
+                        "[bold red]Reached maximum review attempts. Proceeding with current code.[/bold red]"
                     )
-                    if updated_files:
-                        updated_blocks = apply_coder_update_fn(
-                            updated_files=updated_files,
-                            generated_files=generated_files,
-                            repo_files_content=repo_files_content,
-                            task_context=task_context,
-                            summary_label="address Reviewer concerns",
-                            persist_changes=False,
-                        )
-                        if updated_blocks:
-                            file_blocks = updated_blocks
+                break
+
+            if not (run_coder_fn and apply_coder_update_fn):
+                continue
+
+            delta_files = build_delta_file_context(
+                repo_files_content,
+                generated_files,
+                reviewer_response,
+            )
+            console.print(
+                "[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]"
+            )
+            with console.status(
+                "[bold yellow]Coder Agent is applying corrections...", spinner="dots"
+            ):
+                updated_files, _, _ = run_coder_fn(
+                    coder_type=coder_type,
+                    task_description=task_description,
+                    plan=plan,
+                    spec=spec,
+                    repo_files_content=delta_files,
+                    client=client,
+                    model_name=model_name,
+                    task_context=task_context,
+                    nudge=build_review_revision_nudge(reviewer_response),
+                )
+                if updated_files:
+                    updated_blocks = apply_coder_update_fn(
+                        updated_files=updated_files,
+                        generated_files=generated_files,
+                        repo_files_content=repo_files_content,
+                        task_context=task_context,
+                        summary_label="address Reviewer concerns",
+                        persist_changes=False,
+                    )
+                    if updated_blocks:
+                        file_blocks = updated_blocks
 
         return is_approved, reviewed_files
