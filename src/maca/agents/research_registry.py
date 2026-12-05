@@ -7,15 +7,14 @@ and authoritative documentation links across language ecosystems.
 from __future__ import annotations
 
 import json
-import os
 import re
 import urllib.parse
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.knowledge_store import normalize_tech_key
+from maca.tech_discovery import load_or_discover_repo_tech_stack, to_flat_tech_stack
 from maca.tools.web_access import (
     AUTHORITATIVE_DOMAINS,
     WebAccessTool,
@@ -366,111 +365,12 @@ _PRERELEASE_RE = re.compile(
 )
 
 
-def _safe_read_manifest(repo_root: Path, rel_name: str, max_bytes: int = 32768) -> Optional[str]:
-    candidate = (repo_root / rel_name).resolve()
-    try:
-        if os.path.commonpath([str(repo_root), str(candidate)]) != str(repo_root):
-            return None
-    except ValueError:
-        return None
-    if not candidate.is_file():
-        return None
-    try:
-        return candidate.read_text(encoding="utf-8", errors="replace")[:max_bytes]
-    except OSError:
-        return None
-
-
-def _detect_js_manifest(repo_root: Path, stack: Dict[str, str]) -> None:
-    pkg_json = _safe_read_manifest(repo_root, "package.json")
-    if not pkg_json:
-        return
-    try:
-        data = json.loads(pkg_json)
-    except ValueError:
-        stack["js_manifest"] = "package.json"
-        return
-    if not isinstance(data, dict):
-        return
-    engines = data.get("engines")
-    if isinstance(engines, dict) and engines.get("node"):
-        stack["node"] = str(engines["node"])
-    deps: Dict[str, Any] = {}
-    for dep_key in ("dependencies", "devDependencies"):
-        section = data.get(dep_key)
-        if isinstance(section, dict):
-            deps.update(section)
-    for key in ("react", "next", "typescript", "vite", "vue", "@angular/core"):
-        if key in deps:
-            stack[key] = str(deps[key])
-    if not stack.get("node") and deps:
-        stack["js_manifest"] = "package.json"
-
-
-def detect_repo_tech_stack(repo_path: str) -> Dict[str, str]:
-    """Inspect workspace manifests to detect existing languages, frameworks, and versions."""
-    repo_root = Path(os.path.realpath(os.path.abspath(repo_path)))
-    stack: Dict[str, str] = {}
-
-    pyproject = _safe_read_manifest(repo_root, "pyproject.toml")
-    if pyproject:
-        stack["python_manifest"] = "pyproject.toml"
-        py_ver = re.search(r'requires-python\s*=\s*["\']([^"\']+)["\']', pyproject)
-        if py_ver:
-            stack["python"] = py_ver.group(1).strip()
-
-    req_txt = _safe_read_manifest(repo_root, "requirements.txt")
-    if req_txt:
-        pkgs = [
-            line.strip()
-            for line in req_txt.splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
-        if pkgs:
-            stack["python_requirements"] = ", ".join(pkgs[:8])
-
-    _detect_js_manifest(repo_root, stack)
-
-    pom_xml = _safe_read_manifest(repo_root, "pom.xml")
-    if pom_xml:
-        stack["java_build"] = "maven"
-        java_ver = re.search(r"<java\.version>\s*([^<\s]+)\s*</java\.version>", pom_xml)
-        if java_ver:
-            stack["java"] = java_ver.group(1)
-        sb_ver = re.search(
-            r"spring-boot-starter-parent.*?<version>\s*([^<\s]+)\s*</version>",
-            pom_xml,
-            re.DOTALL,
-        )
-        if sb_ver:
-            stack["spring_boot"] = sb_ver.group(1)
-
-    for gradle_file in ("build.gradle.kts", "build.gradle"):
-        gradle_text = _safe_read_manifest(repo_root, gradle_file)
-        if not gradle_text:
-            continue
-        stack["java_build"] = f"gradle ({gradle_file})"
-        sb_match = re.search(
-            r'org\.springframework\.boot["\']?\s*(?:version|\s)\s*["\']([^"\']+)["\']',
-            gradle_text,
-        )
-        if sb_match:
-            stack["spring_boot"] = sb_match.group(1)
-        break
-
-    go_mod = _safe_read_manifest(repo_root, "go.mod")
-    if go_mod:
-        go_ver = re.search(r"^go\s+([0-9.]+)", go_mod, re.MULTILINE)
-        stack["go"] = go_ver.group(1) if go_ver else "detected"
-
-    cargo_toml = _safe_read_manifest(repo_root, "Cargo.toml")
-    if cargo_toml:
-        edition = re.search(r'edition\s*=\s*["\']([^"\']+)["\']', cargo_toml)
-        stack["rust"] = f"edition {edition.group(1)}" if edition else "detected"
-
-    if not stack:
-        stack["project_type"] = "greenfield"
-    return stack
+def detect_repo_tech_stack(
+    repo_path: str, allowed_directory: Optional[str] = None
+) -> Dict[str, str]:
+    """Inspect workspace manifests (reusing ``.maca/repo-tech.md`` when fresh) to detect tech stack."""
+    tech_context = load_or_discover_repo_tech_stack(repo_path, allowed_directory=allowed_directory)
+    return to_flat_tech_stack(tech_context)
 
 
 def _format_epoch_ms_date(raw_ms: Any) -> str:
@@ -1012,6 +912,29 @@ def _lookup_specific_version_release_date(
         v_obj = data.get("version") if isinstance(data, dict) else None
         if isinstance(v_obj, dict):
             return _extract_iso_date_prefix(v_obj.get("created_at"))
+        return ""
+
+    if kind == "npm":
+        data = web_tool.fetch_json(
+            f"https://registry.npmjs.org/{urllib.parse.quote(package, safe='@/')}"
+        )
+        time_map = data.get("time") if isinstance(data, dict) else None
+        if isinstance(time_map, dict) and time_map.get(ver):
+            return _extract_iso_date_prefix(time_map.get(ver))
+        return ""
+
+    if kind == "golang":
+        data = _fetch_json_list(web_tool, "https://endoflife.date/api/go.json")
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                cycle = str(item.get("cycle") or "").strip()
+                latest = str(item.get("latest") or "").strip()
+                if ver == latest or ver == cycle or ver.startswith(f"{cycle}."):
+                    return _extract_iso_date_prefix(
+                        item.get("latestReleaseDate") or item.get("releaseDate")
+                    )
         return ""
 
     if kind == "adoptium_java":

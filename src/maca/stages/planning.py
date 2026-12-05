@@ -17,6 +17,7 @@ from maca.stages.common import (
     format_bootstrap_task_description,
     record_step_progress,
 )
+from maca.tech_discovery import load_or_discover_repo_tech_stack
 
 console = Console()
 
@@ -163,6 +164,100 @@ class PlanningStage:
         except Exception:
             pass
 
+    def discover_brownfield_context(
+        self,
+        task_context: TaskContext,
+        *,
+        client: Any,
+        discovered: Optional[Dict[str, Any]] = None,
+        interactive: bool = True,
+        researcher: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Populate brownfield ``TaskContext.tech_context`` and evaluate model training coverage."""
+        target_client = client or self._resolve_clarifier_client(client)
+        tech_context = (
+            dict(discovered)
+            if isinstance(discovered, dict) and discovered
+            else load_or_discover_repo_tech_stack(
+                self.orch.repo_path,
+                allowed_directory=self.orch.allowed_directory,
+                client=target_client,
+            )
+        )
+        if not tech_context:
+            return {}
+
+        task_context.tech_context = tech_context
+        active_researcher = researcher or ResearcherAgent(
+            target_client,
+            repo_path=self.orch.repo_path,
+            allowed_directory=self.orch.allowed_directory,
+        )
+
+        report: Optional[Dict[str, Any]] = None
+        if hasattr(active_researcher, "evaluate_brownfield_coverage"):
+            try:
+                report = active_researcher.evaluate_brownfield_coverage(
+                    tech_context,
+                    model_client=target_client,
+                    task_name=task_context.task_name,
+                    interactive=False if not interactive else None,
+                )
+            except Exception:
+                report = None
+
+        if isinstance(report, dict):
+            if isinstance(report.get("versions"), dict):
+                tech_context["versions"] = report["versions"]
+            if report.get("official_sources"):
+                tech_context["official_sources"] = list(report["official_sources"])
+            if report.get("cache_hits"):
+                tech_context["knowledge_cache_hits"] = list(report["cache_hits"])
+            if report.get("refreshed"):
+                tech_context["knowledge_refreshed"] = list(report["refreshed"])
+            coverage_dict = dict(report.get("model_coverage") or {})
+        else:
+            model_id, model_cutoff, is_local = get_client_model_info(target_client)
+            coverage = evaluate_model_tech_coverage(
+                model_id=model_id,
+                model_cutoff=model_cutoff,
+                tech_versions=tech_context.get("versions") or {},
+                is_local_model=is_local,
+            )
+            coverage_dict = coverage.to_dict()
+
+        coverage_dict["examples_injected"] = False
+        if coverage_dict.get("needs_examples"):
+            self._inject_cutoff_examples(
+                active_researcher,
+                target_client,
+                tech_context,
+                coverage_dict,
+                task_context,
+                interactive=interactive,
+            )
+
+        task_context.tech_context = tech_context
+        task_context.model_coverage = coverage_dict
+
+        lang_label = tech_context.get("language") or "existing repository"
+        fw_label = f" ({tech_context['framework']})" if tech_context.get("framework") else ""
+        record_step_progress(
+            self.orch,
+            task_context,
+            "brownfield_discovery",
+            "brownfield_discovery",
+            "COMPLETED",
+            f"Discovered brownfield stack: {lang_label}{fw_label}",
+            details={
+                "language": tech_context.get("language", ""),
+                "framework": tech_context.get("framework", ""),
+                "source_manifests": tech_context.get("source_manifests", []),
+                "model_coverage": coverage_dict,
+            },
+        )
+        return tech_context
+
     def clarify_task(
         self,
         task_description: str,
@@ -177,14 +272,36 @@ class PlanningStage:
 
         clarifier_cls = _get_orch_attr("ClarifierAgent", ClarifierAgent)
         clarifier_agent = clarifier_cls(clarifier_client, repo_path=self.orch.repo_path)
+        clarifier_is_mocked = _is_mock(clarifier_cls) or _is_mock(clarifier_agent)
 
-        bootstrap_config = clarifier_agent.clarify(
-            task_description=task_description,
-            prompt_ask_fn=prompt_ask_fn,
-            interactive=interactive,
-            task_name=task_context.task_name,
-        )
+        discovered_brownfield: Dict[str, Any] = {}
+        if not clarifier_is_mocked:
+            discovered_brownfield = load_or_discover_repo_tech_stack(
+                self.orch.repo_path,
+                allowed_directory=self.orch.allowed_directory,
+                client=client or clarifier_client,
+            )
+            if discovered_brownfield:
+                task_context.tech_context = dict(discovered_brownfield)
+
+        clarify_kwargs: Dict[str, Any] = {
+            "task_description": task_description,
+            "prompt_ask_fn": prompt_ask_fn,
+            "interactive": interactive,
+            "task_name": task_context.task_name,
+        }
+        if not clarifier_is_mocked and discovered_brownfield:
+            clarify_kwargs["existing_tech_context"] = discovered_brownfield
+
+        bootstrap_config = clarifier_agent.clarify(**clarify_kwargs)
         if not bootstrap_config:
+            if discovered_brownfield:
+                self.discover_brownfield_context(
+                    task_context,
+                    client=client or clarifier_client,
+                    discovered=discovered_brownfield,
+                    interactive=interactive,
+                )
             return None
 
         framework = bootstrap_config.get("framework", "Framework")
@@ -202,7 +319,6 @@ class PlanningStage:
         task_context.tech_context = tech_context
 
         target_client = client or clarifier_client
-        clarifier_is_mocked = _is_mock(clarifier_cls) or _is_mock(clarifier_agent)
         researcher = (
             getattr(clarifier_agent, "_researcher_agent", None) if not clarifier_is_mocked else None
         )

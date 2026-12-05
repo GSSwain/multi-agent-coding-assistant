@@ -366,7 +366,7 @@ def clarify_node(ctx: Context):
     abs_plan_path = os.path.join(rt.orchestrator.repo_path, plan_rel_path)
 
     with trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}):
-        if is_resume and (os.path.exists(abs_plan_path) or tc.bootstrap_config):
+        if is_resume and (os.path.exists(abs_plan_path) or tc.bootstrap_config or tc.tech_context):
             return {"stage": "clarify_skipped_resume"}
 
         model_name, client = _ensure_model_client(ctx, rt)
@@ -377,18 +377,24 @@ def clarify_node(ctx: Context):
             model_name=model_name,
             interactive=bool(ctx.state.get("interactive", True)),
         )
-        if bootstrap_config:
+        if bootstrap_config or tc.tech_context:
             _update_store(
                 rt,
                 ctx.state.get("task_id"),
-                stage="clarified",
-                bootstrap_config=bootstrap_config,
+                stage="clarified" if bootstrap_config else "discovered",
+                bootstrap_config=bootstrap_config or None,
                 tech_context=tc.tech_context,
                 model_coverage=tc.model_coverage,
                 version_examples=tc.version_examples,
             )
         _save_task_context(ctx, tc)
-        return {"stage": "clarified", "has_bootstrap": bool(bootstrap_config)}
+        return {
+            "stage": "clarified"
+            if bootstrap_config
+            else ("discovered" if tc.tech_context else "clarified"),
+            "has_bootstrap": bool(bootstrap_config),
+            "has_tech_context": bool(tc.tech_context),
+        }
 
 
 @node(name="plan")
@@ -613,7 +619,7 @@ def coder_node(ctx: Context):
         effective_task = format_bootstrap_task_description(
             tc.task,
             tc.bootstrap_config,
-            include_root_layout=True,
+            include_root_layout=bool(tc.bootstrap_config),
             task_context=tc,
             role="code",
         )
@@ -876,9 +882,16 @@ def coder_revision_node(ctx: Context):
     model_name, client = _ensure_model_client(ctx, rt)
 
     with trace_node_span("maca.node.coder_revision", {"maca.task_name": tc.task_name}):
+        effective_task = format_bootstrap_task_description(
+            tc.task,
+            tc.bootstrap_config,
+            include_root_layout=bool(tc.bootstrap_config),
+            task_context=tc,
+            role="code",
+        )
         updated_blocks = rt.coding_stage.nudge_coder(
             coder_type=coder_type,
-            task_description=tc.task,
+            task_description=effective_task,
             plan=plan,
             spec=spec,
             generated_files=generated_files,

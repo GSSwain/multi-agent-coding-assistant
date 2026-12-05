@@ -54,6 +54,23 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertIsNone(
             FrameworkBootstrapClarifier.detect_framework("Fix a bug in database queries")
         )
+        # Code-level artifacts (class, endpoint, route, script) must NOT trigger project bootstrap
+        self.assertIsNone(
+            FrameworkBootstrapClarifier.detect_framework(
+                "Create a new Spring Boot controller class"
+            )
+        )
+        self.assertIsNone(
+            FrameworkBootstrapClarifier.detect_framework(
+                "Create a new Next.js API route for /users"
+            )
+        )
+        self.assertIsNone(
+            FrameworkBootstrapClarifier.detect_framework("Create a new class UserService")
+        )
+        self.assertIsNone(
+            FrameworkBootstrapClarifier.detect_framework("Create a new script to migrate data")
+        )
 
     def test_clarify_non_framework_task_returns_none(self):
         result = FrameworkBootstrapClarifier.clarify(

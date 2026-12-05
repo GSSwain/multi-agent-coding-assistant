@@ -4,6 +4,7 @@
     "hitl_compliance_score": 1.0,
     "code_syntax_validity_score": 1.0,
     "artifact_integrity_score": 1.0,
+    "tech_discovery_accuracy_score": 1.0,
     "overall_pass_rate": 1.0
   }
 }

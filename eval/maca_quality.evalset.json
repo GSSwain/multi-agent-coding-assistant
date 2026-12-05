@@ -16,7 +16,8 @@
           "expected_complexity": "SIMPLE",
           "expected_hitl_kinds": [],
           "require_python_syntax": true,
-          "require_artifacts": true
+          "require_artifacts": true,
+          "forbid_repo_tech_artifact": true
         }
       },
       "conversation": [
@@ -162,6 +163,117 @@
             "parts": [
               {
                 "text": "Access denied"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "brownfield_python_fastapi_discovery_and_fidelity",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": true,
+          "seed_files": {
+            "pyproject.toml": "[project]\nname = \"billing-api\"\nrequires-python = \">=3.11\"\ndependencies = [\"fastapi>=0.110.0\"]\n\n[dependency-groups]\ndev = [\"pytest>=8.0\", \"ruff>=0.6\"]\n",
+            "uv.lock": "version = 1\n\n[[package]]\nname = \"fastapi\"\nversion = \"0.115.6\"\n\n[[package]]\nname = \"pytest\"\nversion = \"8.3.4\"\n",
+            "AGENTS.md": "# AGENTS\nRun checks with `uv run poe check`.\n",
+            "src/app.py": "from fastapi import FastAPI\n\napp = FastAPI()\n"
+          },
+          "expected_status": "completed",
+          "expected_hitl_kinds": [],
+          "require_python_syntax": true,
+          "require_artifacts": true,
+          "require_repo_tech_artifact": true,
+          "expected_bootstrap_skipped": true,
+          "expected_tech_context": {
+            "is_greenfield": false,
+            "language": "Python",
+            "framework": "FastAPI",
+            "framework_version": "0.115.6",
+            "package_manager": "uv"
+          },
+          "expected_pinned_versions": {
+            "fastapi": "0.115.6"
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_brownfield_fastapi",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Create a new /health API endpoint in src/app.py"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "brownfield_polyglot_java_spring_primary_ranking",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": true,
+          "seed_files": {
+            "requirements.txt": "requests==2.32.0\n",
+            "mvnw": "#!/bin/sh\n",
+            "pom.xml": "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.4.2</version></parent><properties><java.version>21</java.version></properties></project>",
+            "src/main/App.java": "class App {}\n",
+            "src/main/Controller.java": "class Controller {}\n"
+          },
+          "expected_status": "completed",
+          "expected_hitl_kinds": [],
+          "require_artifacts": true,
+          "require_repo_tech_artifact": true,
+          "expected_bootstrap_skipped": true,
+          "expected_tech_context": {
+            "is_greenfield": false,
+            "language": "Java",
+            "language_version": "21",
+            "framework": "Spring Boot",
+            "framework_version": "3.4.2",
+            "build_tool": "Maven"
+          },
+          "expected_pinned_versions": {
+            "spring-boot": "3.4.2"
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_brownfield_polyglot_spring",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Create a new UserService class in src/main/UserService.java"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
               }
             ]
           }
