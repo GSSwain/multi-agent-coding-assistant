@@ -1,20 +1,20 @@
-# Agent Architecture Overview
+# Architecture Overview
 
-**MACA** is powered by a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** ([adk_workflow.py](../src/maca/adk_workflow.py), exposed via [agent.py](../src/maca/agent.py) as `app = App(name="maca", root_agent=root_agent, resumability_config=ResumabilityConfig(is_resumable=True))`) executed through **`MacaAdkRunner`** ([adk_runner.py](../src/maca/adk_runner.py)). All four stages, native **Human-in-the-Loop (`RequestInput`)** gates, and cyclic verification/review loops run as first-class ADK 2 `@node` functions, complemented by direct point-to-point A2A consultation to `ResearcherAgent` (`BaseAgent.consult_researcher`) traced in `.maca/<task>/research_trace.json` and OpenTelemetry spans in `.maca/traces.db`.
+**MACA** coordinates specialized planning, coding, verification, and review agents through a resumable multi-stage workflow ([adk_workflow.py](../src/maca/adk_workflow.py), [adk_runner.py](../src/maca/adk_runner.py), built on `google-adk`). Interactive human approvals, iterative verification/review loops, SQLite session checkpointing (`.maca/adk_sessions.db`), and local OpenTelemetry tracing (`.maca/traces.db`) run in-process, complemented by direct point-to-point consultation with `ResearcherAgent` (`BaseAgent.consult_researcher`) logged to `.maca/<task>/research_trace.json`.
 
-## C4 Architecture Diagrams
+## System Overview
 
-### Level 1: System Context
+### System Context
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Context
-    title MACA — System Context (C4 Level 1)
+    title MACA — System Context
 
-    Person(dev, "Developer", "Submits tasks and<br/>HITL approvals")
+    Person(dev, "Developer", "Submits tasks and<br/>approves changes")
 
     Boundary(core, "Core & Authoritative Docs") {
-        System(maca, "MACA", "ADK 2 multi-agent<br/>CLI & Dev Web UI")
+        System(maca, "MACA", "Multi-agent coding<br/>CLI & local Web UI")
         System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
@@ -31,20 +31,20 @@ C4Context
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
-### Level 2: Container Architecture
+### System Containers
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Container
-    title MACA — Containers (C4 Level 2)
+    title MACA — System Containers
 
     Person(dev, "Developer", "CLI or browser")
 
-    Container_Boundary(maca_app, "MACA Application (Python 3.11+ / Google ADK 2)") {
+    Container_Boundary(maca_app, "MACA Application (Python 3.11+)") {
         Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>--ui launcher")
-        Container(webui, "ADK 2 Web UI", "adk web", "Graph, sessions<br/>& traces (:8000)")
-        Container(runner, "MacaAdkRunner", "ADK 2 / SQLite", "HITL loop, sessions<br/>& OTel spans")
-        Container(workflow, "ADK 2 Workflow", "12 @nodes", "Stages 0-3 &<br/>cyclic edges")
+        Container(webui, "Local Dev Web UI", "Web UI", "Graph, sessions<br/>& traces (:8000)")
+        Container(runner, "Session Runner", "Python / SQLite", "HITL loop, sessions<br/>& OTel spans")
+        Container(workflow, "Workflow Engine", "Graph Engine", "Stages 0-3 &<br/>cyclic loops")
         Container(researcher, "Research & Router", "httpx / Router", "A2A web research<br/>& model routing")
         Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
     }
@@ -69,23 +69,23 @@ C4Container
 
 ---
 
-## Stage-by-Stage C4 Component Views
+## Stage-by-Stage Architecture
 
 ### Stage 0: Intake, Resume, and Model Routing
 
-Resolves `CONTINUE` vs `NEW_TASK` intent, enforces workspace permission via ADK 2 `RequestInput` HITL, classifies complexity, and routes to the optimal healthy model backend.
+Resolves `CONTINUE` vs `NEW_TASK` intent, enforces workspace permission via human-in-the-loop confirmation, classifies complexity, and routes to the optimal healthy model backend.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 0 — Intake & Routing (C4 Level 3)
+    title Stage 0 — Intake & Routing
 
     Person(dev, "Developer", "Prompt & consent")
 
     Container_Boundary(s0, "Stage 0: Intake, Resume & Routing") {
-        Component(intake, "Permission HITL", "ADK @node", "Checks permissions<br/>or pauses")
+        Component(intake, "Permission Gate", "HITL Gate", "Checks permissions<br/>or asks consent")
         Component(intent, "Intent Classifier", "Python", "CONTINUE vs<br/>NEW_TASK")
-        Component(classify, "Classify & Route", "ADK @node", "Classifies task or<br/>restores context")
+        Component(classify, "Task Classifier", "Workflow Step", "Classifies task or<br/>restores context")
         ComponentDb(store, "Task Store", "tasks.json", "Recent tasks &<br/>resume metadata")
         Component(router, "Model Router", "Python", "Gemma, Gemini,<br/>or Claude")
         Component(health, "Health & RAM", "Python", "Probes APIs &<br/>selects Gemma 4")
@@ -108,21 +108,21 @@ C4Component
 
 ### Stage 1: Planning and Specification (`PlanningStage`)
 
-Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) produces `spec.md` gated by ADK 2 `RequestInput` HITL approval.
+Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) produces `spec.md` gated by human approval.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 1 — Planning & Spec (C4 Level 3)
+    title Stage 1 — Planning & Spec
 
     Person(dev, "Developer", "Q&A & spec sign-off")
 
     Container_Boundary(s1, "Stage 1: Planning & Specification") {
-        Component(clarify_n, "Clarify Node", "ADK @node", "ClarifierAgent &<br/>cutoff check")
+        Component(clarify_n, "Clarifier", "Workflow Step", "Stack Q&A &<br/>cutoff check")
         Component(researcher, "Researcher", "A2A / Registry", "24h knowledge &<br/>cutoff examples")
-        Component(plan_n, "Plan Node", "ADK @node", "PlannerAgent<br/>writes plan.md")
+        Component(plan_n, "Planner", "Workflow Step", "Drafts structured<br/>plan.md")
         Component(summarizer, "Repo Summarizer", "AST / Regex", "Compact symbol<br/>repo map")
-        Component(spec_n, "Spec & HITL", "ADK @nodes", "SpecAgent +<br/>RequestInput gate")
+        Component(spec_n, "Spec & Approval", "HITL Gate", "Drafts spec.md &<br/>pauses for review")
         ComponentDb(artifacts, "Task Artifacts", ".maca/<task>/", "plan.md, spec.md,<br/>*.todo, trace")
     }
 
@@ -137,22 +137,22 @@ C4Component
 ```
 
 - **Artifacts:** `.maca/<task>/clarifier.todo`, `plan.md`, `planner.todo`, `spec.md`, `spec.todo`, `research_trace.json`.
-- **Resume & `SIMPLE` fast-path:** Resuming reloads existing `plan.md` / `spec.md`; `SIMPLE` tasks skip `spec_node` via `route="simple"` and reuse `plan.md` as the spec.
+- **Resume & `SIMPLE` fast-path:** Resuming reloads existing `plan.md` / `spec.md`; `SIMPLE` tasks skip specification and reuse `plan.md` directly.
 
 ---
 
 ### Stage 2: Coding and Completion Verification (`CodingStage`)
 
-Collects target and summarized reference files, generates `[FILE: path]` implementations into staging, and iterates via ADK 2's cyclic `nudge` edge until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
+Collects target and summarized reference files, generates `[FILE: path]` implementations into staging, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 2 — Coding & Verification (C4 Level 3)
+    title Stage 2 — Coding & Verification
 
     Container_Boundary(s2, "Stage 2: Coding & Verification") {
-        Component(coder_n, "Coder Node", "ADK @node", "SimpleCoder or<br/>SpecCoder")
-        Component(verify_n, "Verify Node", "ADK @node", "Completion check<br/>(max 10 nudges)")
+        Component(coder_n, "Coder", "Workflow Step", "SimpleCoder or<br/>SpecCoder")
+        Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
         Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>compact coder.todo")
         ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/* &<br/>*.todo checklists")
     }
@@ -168,18 +168,18 @@ C4Component
 
 ### Stage 3: Pre-Review Staging, Audit, and Workspace Promotion (`ReviewStage`)
 
-Checkpoints all staged changes while keeping the active repository clean, audits line-level diff blocks in a cyclic revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
+Checkpoints all staged changes while keeping the active repository clean, audits line-level diff blocks in a revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 3 — Review & Promotion (C4 Level 3)
+    title Stage 3 — Review & Promotion
 
     Container_Boundary(s3, "Stage 3: Review & Atomic Promotion") {
-        Component(pre_n, "Pre-Review Node", "ADK @node", "Checkpoints staging<br/>& progress.md")
-        Component(rev_n, "Reviewer Node", "ADK @node", "Audits staged files<br/>& line blocks")
-        Component(prom_n, "Promote Node", "ADK @node", "Finalizes task &<br/>triggers promotion")
-        Component(fix_n, "Revision Node", "ADK @node", "Applies fixes via<br/>nudge_coder()")
+        Component(pre_n, "Pre-Review Staging", "Workflow Step", "Checkpoints staging<br/>& progress.md")
+        Component(rev_n, "Reviewer", "Workflow Step", "Audits staged files<br/>& line blocks")
+        Component(prom_n, "Workspace Promoter", "Workflow Step", "Finalizes task &<br/>triggers promotion")
+        Component(fix_n, "Coder Revision", "Workflow Step", "Applies fixes via<br/>nudge_coder()")
         Component(ws_mgr, "Workspace Mgr", "Python", "Sandbox checks &<br/>atomic promotion")
         ComponentDb(repo, "Target Repo", "Filesystem", "Updated only when<br/>APPROVED")
     }
@@ -199,14 +199,13 @@ C4Component
 
 | Component | Module | Responsibility |
 | :--- | :--- | :--- |
-| **Orchestrator / Pipeline** | `maca.orchestrator`, `maca.pipeline` | High-level coordinator exposing `run_task()` / `resume_task()` over `MacaAdkRunner`. |
-| **AdkWorkflow** | `maca.adk_workflow` | 12 module-scoped ADK 2 `@node` functions, `RequestInput` HITL gates, and cyclic verification/review edges. |
-| **MacaAdkRunner / App** | `maca.adk_runner`, `maca.agent` | Resumable ADK 2 `App` with `SqliteSessionService` (`.maca/adk_sessions.db`), console HITL loop, and `adk web src` discovery. |
-| **Telemetry** | `maca.telemetry` | Exports local OpenTelemetry spans to `.maca/traces.db` via ADK 2 `SqliteSpanExporter` with explicit close (`close_local_telemetry()`). |
+| **Orchestrator / Pipeline** | `maca.orchestrator`, `maca.pipeline` | High-level coordinator exposing `run_task()` / `resume_task()`. |
+| **Workflow Graph & Runner** | `maca.adk_workflow`, `maca.adk_runner`, `maca.agent` | Resumable multi-stage workflow graph, HITL approval gates, SQLite sessions (`.maca/adk_sessions.db`), and local Web UI export. |
+| **Telemetry** | `maca.telemetry` | Exports local OpenTelemetry spans to `.maca/traces.db` with explicit connection shutdown (`close_local_telemetry()`). |
 | **IntentClassifier / TaskStore** | `maca.intent`, `maca.task_store` | Detects `CONTINUE` vs `NEW_TASK` and tracks per-workspace task history in `.maca/tasks.json`. |
 | **TaskClassifierAgent** | `maca.agents.task_classifier` | Classifies complexity (`SIMPLE`, `MEDIUM`, `COMPLEX`, `VERY_COMPLEX`). |
 | **ClarifierAgent / Bootstrap** | `maca.agents.clarifier`, `maca.clarifier` | Detects greenfield bootstrapping, consults `~/.maca/knowledge/`, and elicits stack/version choices without hardcoded versions. |
-| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point A2A web researcher (`WebAccessTool` + allowlisted registries/docs), repo manifest detector, and cutoff example synthesizer. |
+| **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` + allowlisted registries/docs), repo manifest detector, and cutoff example synthesizer. |
 | **KnowledgeStore / ModelKnowledge** | `maca.knowledge_store`, `maca.model_knowledge` | Atomic `~/.maca/knowledge/` cache (24h TTL), model cutoff checks (`evaluate_model_tech_coverage`), and build-wrapper completeness rules. |
 | **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` for `MEDIUM`+ tasks. |
 | **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Generates `[FILE: path]` code (`SimpleCoder`/`SpecCoder`), verifies plan coverage, and audits modified line blocks. |
@@ -218,14 +217,14 @@ C4Component
 
 ## Core Architectural Invariants
 
-- **No Cross-Agent Calls (`tests/test_no_cross_agent_calls.py`)**: AST checks guarantee coding agents never directly import or call peer coding agents (and forbid legacy `maca.jsonrpc` / `maca.a2a_call_helper`). Only `ResearcherAgent` may be consulted point-to-point via `BaseAgent.consult_researcher(...)`.
+- **No Cross-Agent Calls (`tests/test_no_cross_agent_calls.py`)**: AST checks guarantee coding agents never directly import or call peer coding agents. Only `ResearcherAgent` may be consulted point-to-point via `BaseAgent.consult_researcher(...)`.
 - **Sandboxed Read/Write & Pre-Review Staging**: Reads are confined to `allowed_directory` (default `"."`); writes are confined to `repo_path`. All coder/revision outputs flush to `.maca/<task>/staging/` first and are promoted to the repo root only upon Reviewer `APPROVED` (or dry-run preview when `SANDBOX_READ_ONLY=true`).
 - **Bootstrap Knowledge, Build Wrappers & Model-Cutoff Awareness**:
   - `~/.maca/knowledge/<tech>.json` (`MACA_KNOWLEDGE_DIR`, `MACA_KNOWLEDGE_TTL_HOURS=24`) caches live versions, release dates, official sources, and examples from allowlisted registries (`endoflife.date`, `repo1.maven.org`, `api.adoptium.net`, `services.gradle.org`, `pypi.org`, `registry.npmjs.org`, `nodejs.org`, `go.dev`, `proxy.golang.org`, `crates.io`, `rubygems.org`, `repo.packagist.org`, `api.nuget.org`, `hex.pm`, `pub.dev`, `api.github.com`) plus dynamic LLM-guided discovery.
   - Interactive version prompts accept researched defaults or custom versions; `ResearcherAgent.validate_bootstrap_compatibility(...)` checks model training coverage (`get_knowledge_cutoff()`, `MACA_MODEL_KNOWLEDGE_CUTOFF`) and injects role-targeted examples (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) whenever a target version post-dates the model cutoff.
   - Enforces complete build scaffolding via `src/maca/model_knowledge.py` (Gradle `gradlew`/`gradlew.bat`, Maven `mvnw`/`mvnw.cmd`, Node/TS `package.json`/`tsconfig.json`, Python `pyproject.toml`, Go `go.mod`/`Makefile`, Rust `Cargo.toml`, .NET `*.csproj`, Ruby `Gemfile`, PHP `composer.json`, Elixir `mix.exs`, Dart `pubspec.yaml`, Swift `Package.swift`).
 - **Task Metadata & Compact Continuation**:
-  - `.maca/adk_sessions.db` (ADK sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
+  - `.maca/adk_sessions.db` (sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
   - `format_compact_todo` (`src/maca/todo.py`) collapses completed `- [x]` steps (when `>= 2`) into a 1-line progress header on nudges while keeping full checklists on disk.
   - `TaskContext` (`src/maca/context.py`) carries `task`, `task_name`, `complexity`, `repo_path`, `allowed_directory`, `plan`, `spec`, `bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`, `history_summary`, `todo_status`, and `agent_updates`; `build_agent_payload` deduplicates large `plan`/`spec` bodies via `to_compact_dict(...)`.
 - **Pre-Flight Token Budgeting (`src/maca/token_budget.py`)**: Queries Ollama `/api/show` (cached, 3s timeout, capped by `OLLAMA_NUM_CTX`) for local models and uses configurable defaults for cloud models (`MACA_GEMINI_CONTEXT_WINDOW=50000`, `MACA_CLAUDE_CONTEXT_WINDOW=50000`, `MACA_CONTEXT_TOKEN_BUDGET`, `MACA_CONTEXT_OUTPUT_RESERVE_RATIO=0.30`, `MACA_CONTEXT_BUDGET_ENABLED=true`), applying head+tail truncation with explicit markers when needed.
@@ -234,7 +233,7 @@ C4Component
 
 ## Verification & Quality Gates
 
-Dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, ADK 2 evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`).
+Dependencies are managed with `uv` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, output quality evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`).
 
 | Platform | Full CI-Parity Build | Fast Check (No E2E) |
 | :--- | :--- | :--- |

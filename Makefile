@@ -38,10 +38,10 @@ audit: ## Run Bandit security vulnerability audit on src/
 test: ## Run all unit tests
 	$(UV_RUN) python -m unittest discover -s tests -v
 
-eval: ## Run ADK 2 output quality evaluation suite
+eval: ## Run output quality evaluation suite
 	$(UV_RUN) python -m maca.eval_runner
 
-check: lint format-check typecheck audit test eval ## Run all static checks, unit tests, and ADK 2 evals
+check: lint format-check typecheck audit test eval ## Run all static checks, unit tests, and quality evals
 
 e2e: ## Run Ollama readiness gate and live E2E tests (optional: MODEL=... PULL=1 OLLAMA_URL=...)
 	$(UV_RUN) python local/scripts/validate_ollama_e2e.py $(E2E_ARGS) --gate-only
@@ -49,7 +49,7 @@ e2e: ## Run Ollama readiness gate and live E2E tests (optional: MODEL=... PULL=1
 
 build: check e2e ## Run full CI-parity pipeline (check + live Ollama E2E)
 
-ui: ## Launch local ADK 2 Web UI for trace/session debugging (optional: UI_PORT=8000)
+ui: ## Launch local Dev Web UI for trace/session debugging (optional: UI_PORT=8000)
 	$(UV_RUN) maca --ui --ui-port $(UI_PORT)
 
 clean: ## Remove local Python, mypy, and ruff caches

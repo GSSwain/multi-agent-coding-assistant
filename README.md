@@ -15,13 +15,13 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Simple:** local **Gemma 4** via Ollama, auto-selected from host RAM (reserving 10 GB OS headroom).
   - **Medium:** Google Gemini 4 Hydrogen (`gemini-4-hydrogen`), falling back to Claude → local Gemma.
   - **Complex / Very Complex:** Anthropic Claude (`claude-opus-4-8`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
-- **8-Agent ADK 2 orchestration with point-to-point research:**
+- **8-Agent autonomous workflow with point-to-point research:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
   - **Clarifier** (greenfield framework Q&A using 24h-cached `~/.maca/knowledge/`, no hardcoded versions, full build-wrapper scaffolding)
-  - **Researcher** (direct A2A lookups against allowlisted official docs/registries via `httpx` + `markitdown`, gated by `~/.maca/permissions.json`, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
-  - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + ADK HITL approval for `MEDIUM`+)
-  - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (cyclic `nudge` loop)
-  - **Reviewer** (line-block audit of `.maca/<task>/staging/` ↔ cyclic `revise` loop → atomic workspace promotion)
+  - **Researcher** (direct lookups against allowlisted official docs/registries via `httpx` + `markitdown`, gated by `~/.maca/permissions.json`, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
+  - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + human approval gate for `MEDIUM`+)
+  - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
+  - **Reviewer** (line-block audit of `.maca/<task>/staging/` ↔ revision loop → atomic workspace promotion)
 - **Model-cutoff awareness & pre-flight token budgeting:** injects concise version-specific official examples when target stacks post-date the active model's training cutoff, compacts older conversation turns, and enforces head+tail context budgets via Ollama `/api/show` and configurable cloud windows.
 - **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, dry-run fallback on read-only paths, and `--mock` offline simulation.
 
@@ -29,17 +29,17 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 
 ## 🏗️ Architecture
 
-MACA runs on a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** ([adk_workflow.py](src/maca/adk_workflow.py), [agent.py](src/maca/agent.py)) via **`MacaAdkRunner`** ([adk_runner.py](src/maca/adk_runner.py)) with native `RequestInput` HITL gates, `SqliteSessionService` (`.maca/adk_sessions.db`), and OpenTelemetry `SqliteSpanExporter` (`.maca/traces.db`).
+MACA runs a resumable multi-stage workflow ([adk_workflow.py](src/maca/adk_workflow.py), [adk_runner.py](src/maca/adk_runner.py)) with interactive approval gates, SQLite session checkpointing (`.maca/adk_sessions.db`), local OpenTelemetry tracing (`.maca/traces.db`), and an optional local Dev Web UI (`maca --ui`).
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Context
-    title MACA — System Context (C4 Level 1)
+    title MACA — System Context
 
-    Person(dev, "Developer", "Submits tasks and<br/>HITL approvals")
+    Person(dev, "Developer", "Submits tasks and<br/>approves changes")
 
     Boundary(core, "Core & Authoritative Docs") {
-        System(maca, "MACA", "ADK 2 multi-agent<br/>CLI & Dev Web UI")
+        System(maca, "MACA", "Multi-agent coding<br/>CLI & local Web UI")
         System_Ext(registries, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
@@ -58,14 +58,14 @@ C4Context
 
 ### Pipeline Stages
 
-Detailed C4 Container and per-stage C4 Component diagrams live in [docs/architecture.md](docs/architecture.md):
+Detailed system container and per-stage architecture diagrams live in [docs/architecture.md](docs/architecture.md):
 
-| Stage | Key Nodes, Agents & Services | Deep-Dive |
+| Stage | Key Agents & Services | Deep-Dive |
 | :--- | :--- | :--- |
-| **Stage 0: Intake, Resume & Routing** | `intake_permission` (HITL), `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
-| **Stage 1: Planning & Specification** | `clarify`, `plan`, `spec`, `spec_approval_hitl` (HITL), `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent` | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
-| **Stage 2: Coding & Verification** | `coder` ↔ `verify_completion` (cyclic `nudge`), `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `DeltaContext`, `format_compact_todo` | [Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
-| **Stage 3: Review & Promotion** | `stage_pre_review`, `reviewer` ↔ `coder_revision` (cyclic `revise`), `promote_and_finalize`, `WorkspaceManager`, `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
+| **Stage 0: Intake, Resume & Routing** | Workspace Permission Gate, `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
+| **Stage 1: Planning & Specification** | `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
+| **Stage 2: Coding & Verification** | `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `DeltaContext`, `format_compact_todo` | [Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
+| **Stage 3: Review & Promotion** | Pre-Review Staging, `ReviewerAgent`, Coder Revision Loop, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
 
 ---
 
@@ -76,7 +76,7 @@ Detailed C4 Container and per-stage C4 Component diagrams live in [docs/architec
 | Prerequisite | Requirement | Notes |
 | :--- | :--- | :--- |
 | **[`uv`](https://docs.astral.sh/uv/)** | **Required** | Manages `.venv` and `uv.lock`. |
-| **Python** | **3.11+** | Required by `google-adk` 2.x (`uv python install 3.11`). |
+| **Python** | **3.11+** | Installable via `uv python install 3.11`. |
 | **Git** | **Required** | Repository cloning and `pre-commit` hooks. |
 | **Ollama** | Optional (local LLM & E2E) | Auto-configured by `setup_gemma.sh` / `setup_gemma.ps1`. |
 | **API Keys** | Optional | `GEMINI_API_KEY` and/or `CLAUDE_API_KEY` for cloud routing. |
@@ -135,13 +135,13 @@ export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override
 
 ### 5. Local Build, Tests & Static Analysis
 
-MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **ADK 2 output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml` / `ci-windows.yml` with `gemma4:e2b`; `ci-macos.yml` with `gemma2:2b-instruct-q4_K_M`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`):
+MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml` / `ci-windows.yml` with `gemma4:e2b`; `ci-macos.yml` with `gemma2:2b-instruct-q4_K_M`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`):
 
 ```sh
 # Linux / macOS (Makefile or build.sh)
 make build                                           # Full CI-parity (check + live Ollama E2E)
 make check                                           # Fast loop (lint, format, mypy, bandit, test, eval)
-make format && make ui && make help                  # Format, launch ADK Web UI, list targets
+make format && make ui && make help                  # Format, launch local Web UI, list targets
 ./local/scripts/build.sh --skip-e2e                  # Equivalent script invocation
 ```
 
@@ -167,12 +167,11 @@ uv run maca --model gemini "implement a custom tokenizer"       # Override model
 uv run maca --mock "create an event logging class in python"    # Offline simulated run
 uv run maca continue                                            # Resume recent task (.maca/tasks.json)
 uv run maca --clean                                             # Prune .maca/ task artifacts
-uv run maca --ui --repo .                                       # Launch ADK 2 Web UI (http://127.0.0.1:8000)
-uv run adk web src                                              # Alternative ADK Web UI entrypoint
-uv run maca-eval                                                # Deterministic ADK 2 quality evals
-uv run maca-eval --live --model gemma                           # Live ADK 2 quality evals
+uv run maca --ui --repo .                                       # Launch local Dev Web UI (http://127.0.0.1:8000)
+uv run maca-eval                                                # Deterministic output quality evals
+uv run maca-eval --live --model gemma                           # Live output quality evals
 ```
 
-- **Tracing & Sessions:** ADK sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`).
+- **Tracing & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`).
 - **Permissions:** Workspace approvals and `approved_websites` (pre-approvable via `MACA_APPROVED_WEBSITES=pypi.org,registry.npmjs.org`) persist in `~/.maca/permissions.json` (`MACA_PERMISSIONS_FILE`).
 - **Continuation window:** `maca continue` lists recent tasks within `MACA_CONTINUE_WINDOW_MINUTES` (default `5`) and reuses saved complexity, `plan.md`, and `spec.md`.
