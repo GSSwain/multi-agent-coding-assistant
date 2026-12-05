@@ -36,8 +36,9 @@ MACA runs a resumable multi-stage workflow ([adk_workflow.py](src/maca/adk_workf
 C4Context
     title MACA — System Context
 
+    Person(dev, "Developer", "Submits tasks and<br/>approves changes")
+
     Boundary(local, "Local Machine (Default)") {
-        Person(dev, "Developer", "Submits tasks and<br/>approves changes")
         System_Ext(workspace, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
         System(maca, "MACA", "Local-first coding<br/>CLI & Web UI")
         System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
@@ -49,17 +50,17 @@ C4Context
     }
 
     Rel(dev, maca, "CLI / UI")
-    Rel(maca, workspace, "Stage &<br/>promote")
+    Rel(maca, workspace, "I/O")
     Rel(maca, ollama, "Local")
     Rel(maca, cloud, "Cloud")
     Rel(maca, registries, "Docs")
 
-    UpdateRelStyle(dev, maca, $offsetX="-30", $offsetY="0")
-    UpdateRelStyle(maca, workspace, $offsetX="20", $offsetY="-8")
+    UpdateRelStyle(dev, maca, $offsetX="20", $offsetY="-10")
+    UpdateRelStyle(maca, workspace, $offsetX="0", $offsetY="-16")
     UpdateRelStyle(maca, ollama, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(maca, cloud, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(maca, registries, $offsetX="18", $offsetY="-8")
-    UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
+    UpdateRelStyle(maca, cloud, $offsetX="-20", $offsetY="-10")
+    UpdateRelStyle(maca, registries, $offsetX="24", $offsetY="0")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
 ### Pipeline Stages
