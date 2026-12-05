@@ -210,6 +210,10 @@ class WorkspaceManager:
 
         return file_blocks
 
+    @staticmethod
+    def _make_record(path: str, action: str, size: int = 0, *, safe: bool = True) -> Dict[str, Any]:
+        return {"path": path, "action": action, "size": str(size), "safe": safe}
+
     def apply_changes(
         self, generated_files: Dict[str, str], sandbox_read_only: bool = False
     ) -> Tuple[int, List[Dict[str, Any]]]:
@@ -217,18 +221,13 @@ class WorkspaceManager:
 
         Returns (written_count, summary_records).
         """
-        summary_records = []
+        summary_records: List[Dict[str, Any]] = []
         written_count = 0
 
         for rel_path, content in generated_files.items():
             if self._is_unc_path(rel_path) or self._is_windows_drive_path(rel_path):
                 summary_records.append(
-                    {
-                        "path": rel_path,
-                        "action": "Failed: Sandbox escape blocked",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(rel_path, "Failed: Sandbox escape blocked", safe=False)
                 )
                 continue
             clean_rel_path = self.normalize_relative_path(rel_path)
@@ -236,47 +235,24 @@ class WorkspaceManager:
 
             if not self.is_path_safe(abs_path):
                 summary_records.append(
-                    {
-                        "path": rel_path,
-                        "action": "Failed: Sandbox escape blocked",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(rel_path, "Failed: Sandbox escape blocked", safe=False)
                 )
                 continue
 
             action = "Modified" if os.path.exists(abs_path) else "Created"
-
             if sandbox_read_only:
                 summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": f"{action} (Dry-Run)",
-                        "size": str(len(content)),
-                        "safe": True,
-                    }
+                    self._make_record(clean_rel_path, f"{action} (Dry-Run)", len(content))
                 )
                 continue
 
             res = self.write_file(clean_rel_path, content)
             if "Successfully" in res:
                 written_count += 1
-                summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": action,
-                        "size": str(len(content)),
-                        "safe": True,
-                    }
-                )
+                summary_records.append(self._make_record(clean_rel_path, action, len(content)))
             else:
                 summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": f"Failed: {res}",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(clean_rel_path, f"Failed: {res}", safe=False)
                 )
 
         return written_count, summary_records
@@ -298,46 +274,33 @@ class WorkspaceManager:
         """
         staging_dir = self.get_staging_dir(task_name)
         os.makedirs(staging_dir, exist_ok=True)
-        summary_records = []
+        real_staging = os.path.realpath(staging_dir)
+        summary_records: List[Dict[str, Any]] = []
         written_count = 0
 
         for rel_path, content in files.items():
             if self._is_unc_path(rel_path) or self._is_windows_drive_path(rel_path):
                 summary_records.append(
-                    {
-                        "path": rel_path,
-                        "action": "Failed: Staging escape blocked",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(rel_path, "Failed: Staging escape blocked", safe=False)
                 )
                 continue
             clean_rel_path = self.normalize_relative_path(rel_path)
             abs_staging_path = os.path.abspath(os.path.join(staging_dir, clean_rel_path))
 
-            # Validate that staging file cannot escape the staging directory (including symlinks)
             try:
-                real_staging = os.path.realpath(staging_dir)
                 real_target = os.path.realpath(abs_staging_path)
-                common = os.path.commonpath([real_staging, real_target])
-                if common != real_staging:
+                if os.path.commonpath([real_staging, real_target]) != real_staging:
                     summary_records.append(
-                        {
-                            "path": clean_rel_path,
-                            "action": "Failed: Staging escape blocked",
-                            "size": "0",
-                            "safe": False,
-                        }
+                        self._make_record(
+                            clean_rel_path, "Failed: Staging escape blocked", safe=False
+                        )
                     )
                     continue
-            except Exception as e:
+            except Exception as exc:
                 summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": f"Failed: Staging escape blocked ({e})",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(
+                        clean_rel_path, f"Failed: Staging escape blocked ({exc})", safe=False
+                    )
                 )
                 continue
 
@@ -346,22 +309,10 @@ class WorkspaceManager:
                 with open(abs_staging_path, "w", encoding="utf-8") as f:
                     f.write(content)
                 written_count += 1
+                summary_records.append(self._make_record(clean_rel_path, "Staged", len(content)))
+            except Exception as exc:
                 summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": "Staged",
-                        "size": str(len(content)),
-                        "safe": True,
-                    }
-                )
-            except Exception as e:
-                summary_records.append(
-                    {
-                        "path": clean_rel_path,
-                        "action": f"Failed: {e}",
-                        "size": "0",
-                        "safe": False,
-                    }
+                    self._make_record(clean_rel_path, f"Failed: {exc}", safe=False)
                 )
 
         return written_count, summary_records

@@ -349,8 +349,7 @@ def launch_adk_web_ui(
     return int(proc.returncode)
 
 
-def main():
-    _configure_utf8_console()
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
     parser.add_argument("task", nargs="?", default=None, help="The coding task description")
     parser.add_argument("--repo", default=".", help="Target repository directory path")
@@ -382,6 +381,140 @@ def main():
         default=8000,
         help="Port for the ADK 2 local Web UI when --ui is specified (default: 8000)",
     )
+    return parser
+
+
+def _verify_sandbox_access(repo_path: str) -> None:
+    """Verify read/write access on repo_path; fall back to read-only dry-run mode on failure."""
+    try:
+        os.makedirs(repo_path, exist_ok=True)
+        os.listdir(repo_path)
+        test_file = os.path.join(repo_path, ".maca_sandbox_test")
+        with open(test_file, "w", encoding="utf-8") as f:
+            f.write("test")
+        os.remove(test_file)
+        console.print(
+            "[bold green]✓ Sandbox check: Read/Write access verified successfully.[/bold green]\n"
+        )
+    except Exception as exc:
+        config.SANDBOX_READ_ONLY = True
+        console.print(
+            f"[bold red]Sandbox Alert: Target directory is restricted or read-only ({exc}).[/bold red]\n"
+            "[bold yellow]MACA will run safely in Dry-Run mode (code will be generated and previewed, but not written to disk).[/bold yellow]\n"
+        )
+
+
+def _execute_task_prompt(
+    orch: Orchestrator,
+    intent_classifier: IntentClassifier,
+    task_description: str,
+    model_override: Optional[str],
+) -> None:
+    """Route a task prompt to continue-resume or full workflow execution."""
+    if intent_classifier.identify(task_description) == INTENT_CONTINUE:
+        handle_continue_intent(orch, model_override=model_override)
+        return
+
+    active_orch = orch
+    if not contains_filename_or_project(task_description):
+        target = Prompt.ask(
+            "[bold yellow]No file name or project specified. Target file/folder name:[/bold yellow]"
+        )
+        active_orch, task_description = _apply_target_input(orch, task_description, target)
+
+    active_orch.run_task(task_description, model_override=model_override)
+
+
+def _handle_slash_command(
+    prompt: str,
+    orch: Orchestrator,
+    model_override: Optional[str],
+) -> tuple[bool, Optional[str]]:
+    """Execute an interactive slash command. Returns ``(should_exit, updated_model_override)``."""
+    parts = prompt.strip().split()
+    cmd = parts[0].lower()
+
+    if cmd in ("/exit", "/quit"):
+        console.print("[bold cyan]Goodbye![/bold cyan]")
+        return True, model_override
+    if cmd == "/help":
+        display_welcome(orch)
+        return False, model_override
+    if cmd == "/status":
+        print_backends_status(orch, run_handshakes=True)
+        return False, model_override
+    if cmd == "/clean":
+        count, _ = orch.workspace.cleanup_tasks(staging_only=True)
+        console.print(f"[bold green]✓ Cleaned {count} staging directories from .maca/[/bold green]")
+        return False, model_override
+    if cmd == "/model":
+        if len(parts) <= 1:
+            console.print("[bold red]Usage: /model <gemma|gemini|claude|auto>[/bold red]")
+            return False, model_override
+        val = parts[1].lower()
+        if val in ("gemma", "gemini", "claude"):
+            console.print(f"[bold green]Model override set to {val.upper()}[/bold green]")
+            return False, val
+        if val == "auto":
+            console.print(
+                "[bold green]Model routing set to AUTO (based on complexity)[/bold green]"
+            )
+            return False, None
+        console.print("[bold red]Invalid model. Options: gemma, gemini, claude, auto[/bold red]")
+        return False, model_override
+
+    console.print(f"[bold red]Unknown command: {cmd}[/bold red]")
+    return False, model_override
+
+
+def _run_interactive_repl(
+    orch: Orchestrator,
+    intent_classifier: IntentClassifier,
+    parser: argparse.ArgumentParser,
+    initial_model_override: Optional[str],
+) -> None:
+    """Run the interactive MACA console REPL loop."""
+    display_welcome(orch)
+    model_override = initial_model_override
+
+    while True:
+        try:
+            model_indicator = f" ({model_override})" if model_override else " (auto)"
+            prompt = Prompt.ask(f"[bold green]MACA{model_indicator} >[/bold green]")
+            if not prompt.strip():
+                continue
+
+            if prompt.strip().startswith("/"):
+                should_exit, model_override = _handle_slash_command(prompt, orch, model_override)
+                if should_exit:
+                    break
+                continue
+
+            sub_task, sub_model, is_cmd = parse_interactive_command(prompt, parser)
+            if is_cmd:
+                if not sub_task or not sub_task.strip():
+                    console.print(
+                        "[bold red]Error: No task description provided in command line.[/bold red]"
+                    )
+                    continue
+                task_description = sub_task
+                current_model_override = sub_model or model_override
+            else:
+                task_description = prompt
+                current_model_override = model_override
+
+            _execute_task_prompt(orch, intent_classifier, task_description, current_model_override)
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[bold cyan]Goodbye![/bold cyan]")
+            break
+        except Exception as exc:
+            console.print(f"[bold red]Error processing request: {exc}[/bold red]")
+            console.print("[yellow]Continuing session...[/yellow]")
+
+
+def main():
+    _configure_utf8_console()
+    parser = _build_arg_parser()
     args = parser.parse_args()
 
     if args.ui:
@@ -393,35 +526,14 @@ def main():
             )
         )
 
-    # 1. Print CWD
     repo_path = os.path.abspath(args.repo)
     console.print(f"[bold cyan]Current Working Directory:[/bold cyan] {os.getcwd()}")
     console.print(f"[bold cyan]Target Repository Path:[/bold cyan] {repo_path}")
 
-    # 2. Confirm Access (skip prompt if permission was already granted for this path)
     if not _ensure_workspace_permission(repo_path):
         sys.exit(0)
 
-    # 3. Verify Read/Write Access (Sandbox verification check)
-    try:
-        os.makedirs(repo_path, exist_ok=True)
-        # Test read
-        os.listdir(repo_path)
-        # Test write
-        test_file = os.path.join(repo_path, ".maca_sandbox_test")
-        with open(test_file, "w", encoding="utf-8") as f:
-            f.write("test")
-        os.remove(test_file)
-
-        console.print(
-            "[bold green]✓ Sandbox check: Read/Write access verified successfully.[/bold green]\n"
-        )
-    except Exception as e:
-        config.SANDBOX_READ_ONLY = True
-        console.print(
-            f"[bold red]Sandbox Alert: Target directory is restricted or read-only ({e}).[/bold red]\n"
-            "[bold yellow]MACA will run safely in Dry-Run mode (code will be generated and previewed, but not written to disk).[/bold yellow]\n"
-        )
+    _verify_sandbox_access(repo_path)
 
     if args.mock:
         config.MOCK_GEMMA_FALLBACK = True
@@ -433,125 +545,21 @@ def main():
     intent_classifier = IntentClassifier()
 
     if args.clean:
-        count, removed = orch.workspace.cleanup_tasks()
+        count, _ = orch.workspace.cleanup_tasks()
         console.print(
             f"[bold green]✓ Cleaned {count} task artifact directories from .maca/[/bold green]"
         )
         if not args.task:
             return
 
-    # Run direct command if provided
     if args.task:
         try:
-            task_description = args.task
-            if intent_classifier.identify(task_description) == INTENT_CONTINUE:
-                handle_continue_intent(orch, model_override=args.model)
-                return
-
-            active_orch = orch
-            if not contains_filename_or_project(task_description):
-                target = Prompt.ask(
-                    "[bold yellow]No file name or project specified. Target file/folder name:[/bold yellow]"
-                )
-                active_orch, task_description = _apply_target_input(orch, task_description, target)
-
-            active_orch.run_task(task_description, model_override=args.model)
-        except Exception as e:
-            console.print(f"[bold red]Error running task: {e}[/bold red]")
+            _execute_task_prompt(orch, intent_classifier, args.task, args.model)
+        except Exception as exc:
+            console.print(f"[bold red]Error running task: {exc}[/bold red]")
         return
 
-    # Interactive REPL mode
-    display_welcome(orch)
-    model_override = args.model
-
-    while True:
-        try:
-            model_indicator = f" ({model_override})" if model_override else " (auto)"
-            prompt = Prompt.ask(f"[bold green]MACA{model_indicator} >[/bold green]")
-
-            # Check empty prompt
-            if not prompt.strip():
-                continue
-
-            # Handle commands
-            if prompt.strip().startswith("/"):
-                parts = prompt.strip().split()
-                cmd = parts[0].lower()
-
-                if cmd in ["/exit", "/quit"]:
-                    console.print("[bold cyan]Goodbye![/bold cyan]")
-                    break
-                elif cmd == "/help":
-                    display_welcome(orch)
-                elif cmd == "/status":
-                    print_backends_status(orch, run_handshakes=True)
-                elif cmd == "/clean":
-                    count, _ = orch.workspace.cleanup_tasks(staging_only=True)
-                    console.print(
-                        f"[bold green]✓ Cleaned {count} staging directories from .maca/[/bold green]"
-                    )
-                elif cmd == "/model":
-                    if len(parts) > 1:
-                        val = parts[1].lower()
-                        if val in ["gemma", "gemini", "claude"]:
-                            model_override = val
-                            console.print(
-                                f"[bold green]Model override set to {val.upper()}[/bold green]"
-                            )
-                        elif val == "auto":
-                            model_override = None
-                            console.print(
-                                "[bold green]Model routing set to AUTO (based on complexity)[/bold green]"
-                            )
-                        else:
-                            console.print(
-                                "[bold red]Invalid model. Options: gemma, gemini, claude, auto[/bold red]"
-                            )
-                    else:
-                        console.print(
-                            "[bold red]Usage: /model <gemma|gemini|claude|auto>[/bold red]"
-                        )
-                else:
-                    console.print(f"[bold red]Unknown command: {cmd}[/bold red]")
-                continue
-
-            # Check if it is a full command line pasted/typed in prompt
-            sub_task, sub_model, is_cmd = parse_interactive_command(prompt, parser)
-
-            if is_cmd:
-                if not sub_task or not sub_task.strip():
-                    console.print(
-                        "[bold red]Error: No task description provided in command line.[/bold red]"
-                    )
-                    continue
-                task_description = sub_task
-                current_model_override = sub_model if sub_model else model_override
-            else:
-                task_description = prompt
-                current_model_override = model_override
-
-            # Identify intent before complexity classification or target prompting
-            if intent_classifier.identify(task_description) == INTENT_CONTINUE:
-                handle_continue_intent(orch, model_override=current_model_override)
-                continue
-
-            # Check if task description has file name/project folder
-            active_orch = orch
-            if not contains_filename_or_project(task_description):
-                target = Prompt.ask(
-                    "[bold yellow]No file name or project specified. Target file/folder name:[/bold yellow]"
-                )
-                active_orch, task_description = _apply_target_input(orch, task_description, target)
-
-            # Run the task
-            active_orch.run_task(task_description, model_override=current_model_override)
-
-        except (KeyboardInterrupt, EOFError):
-            console.print("\n[bold cyan]Goodbye![/bold cyan]")
-            break
-        except Exception as e:
-            console.print(f"[bold red]Error processing request: {e}[/bold red]")
-            console.print("[yellow]Continuing session...[/yellow]")
+    _run_interactive_repl(orch, intent_classifier, parser, args.model)
 
 
 if __name__ == "__main__":
