@@ -53,6 +53,10 @@ C4Context
     Rel(maca, llms, "Prompts")
     Rel(maca, workspace, "Stage &<br/>promote")
 
+    UpdateRelStyle(dev, maca, $offsetX="28", $offsetY="0")
+    UpdateRelStyle(maca, registries, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(maca, llms, $offsetX="-36", $offsetY="0")
+    UpdateRelStyle(maca, workspace, $offsetX="24", $offsetY="-8")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 

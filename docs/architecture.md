@@ -28,6 +28,10 @@ C4Context
     Rel(maca, llms, "Prompts")
     Rel(maca, fs, "Stage &<br/>promote")
 
+    UpdateRelStyle(dev, maca, $offsetX="28", $offsetY="0")
+    UpdateRelStyle(maca, docs_api, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(maca, llms, $offsetX="-36", $offsetY="0")
+    UpdateRelStyle(maca, fs, $offsetX="24", $offsetY="-8")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -64,6 +68,15 @@ C4Container
     Rel(researcher, external, "APIs")
     Rel(stages, storage, "I/O")
 
+    UpdateRelStyle(dev, cli, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(dev, webui, $offsetX="16", $offsetY="-12")
+    UpdateRelStyle(cli, runner, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(webui, runner, $offsetX="18", $offsetY="-10")
+    UpdateRelStyle(runner, workflow, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(workflow, stages, $offsetX="30", $offsetY="0")
+    UpdateRelStyle(stages, researcher, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(researcher, external, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(stages, storage, $offsetX="24", $offsetY="0")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -99,6 +112,13 @@ C4Component
     Rel(classify, router, "Route")
     Rel(health, router, "Status")
 
+    UpdateRelStyle(dev, intake, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(dev, intent, $offsetX="18", $offsetY="-12")
+    UpdateRelStyle(intake, classify, $offsetX="-20", $offsetY="0")
+    UpdateRelStyle(intent, store, $offsetX="30", $offsetY="0")
+    UpdateRelStyle(classify, store, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(classify, router, $offsetX="-28", $offsetY="0")
+    UpdateRelStyle(health, router, $offsetX="0", $offsetY="-16")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -133,6 +153,12 @@ C4Component
     Rel(plan_n, spec_n, "Spec")
     Rel(spec_n, artifacts, "Save")
 
+    UpdateRelStyle(dev, clarify_n, $offsetX="24", $offsetY="0")
+    UpdateRelStyle(clarify_n, researcher, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(clarify_n, plan_n, $offsetX="-32", $offsetY="0")
+    UpdateRelStyle(plan_n, summarizer, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(plan_n, spec_n, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(spec_n, artifacts, $offsetX="0", $offsetY="-16")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -161,6 +187,9 @@ C4Component
     Rel(coder_n, coding_svc, "Delta")
     Rel(coding_svc, staging, "Flush")
 
+    UpdateRelStyle(coder_n, verify_n, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(coder_n, coding_svc, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(coding_svc, staging, $offsetX="0", $offsetY="-16")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -190,6 +219,11 @@ C4Component
     Rel(prom_n, ws_mgr, "Promote")
     Rel(ws_mgr, repo, "Write")
 
+    UpdateRelStyle(pre_n, rev_n, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(rev_n, fix_n, $offsetX="30", $offsetY="0")
+    UpdateRelStyle(rev_n, prom_n, $offsetX="-18", $offsetY="-12")
+    UpdateRelStyle(prom_n, ws_mgr, $offsetX="-32", $offsetY="0")
+    UpdateRelStyle(ws_mgr, repo, $offsetX="0", $offsetY="-16")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
