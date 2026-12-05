@@ -32,7 +32,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 MACA runs on a **Google ADK 2 (`google-adk` 2.x)** resumable graph **`Workflow`** ([adk_workflow.py](src/maca/adk_workflow.py), [agent.py](src/maca/agent.py)) via **`MacaAdkRunner`** ([adk_runner.py](src/maca/adk_runner.py)) with native `RequestInput` HITL gates, `SqliteSessionService` (`.maca/adk_sessions.db`), and OpenTelemetry `SqliteSpanExporter` (`.maca/traces.db`).
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Context
     title MACA — System Context (C4 Level 1)
 

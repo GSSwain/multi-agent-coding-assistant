@@ -7,7 +7,7 @@
 ### Level 1: System Context
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Context
     title MACA — System Context (C4 Level 1)
 
@@ -34,23 +34,17 @@ C4Context
 ### Level 2: Container Architecture
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Container
     title MACA — Containers (C4 Level 2)
 
     Person(dev, "Developer", "CLI or browser")
 
-    Container_Boundary(entry, "Entrypoints") {
+    Container_Boundary(maca_app, "MACA Application (Python 3.11+ / Google ADK 2)") {
         Container(cli, "CLI & REPL", "Python / Rich", "Flags, REPL &<br/>--ui launcher")
         Container(webui, "ADK 2 Web UI", "adk web", "Graph, sessions<br/>& traces (:8000)")
-    }
-
-    Container_Boundary(core, "ADK 2 Core") {
         Container(runner, "MacaAdkRunner", "ADK 2 / SQLite", "HITL loop, sessions<br/>& OTel spans")
         Container(workflow, "ADK 2 Workflow", "12 @nodes", "Stages 0-3 &<br/>cyclic edges")
-    }
-
-    Container_Boundary(exec, "Agents & Routing") {
         Container(researcher, "Research & Router", "httpx / Router", "A2A web research<br/>& model routing")
         Container(stages, "Coding Stages", "Python", "Clarifier, Planner,<br/>Coder, Reviewer")
     }
@@ -82,23 +76,17 @@ C4Container
 Resolves `CONTINUE` vs `NEW_TASK` intent, enforces workspace permission via ADK 2 `RequestInput` HITL, classifies complexity, and routes to the optimal healthy model backend.
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
     title Stage 0 — Intake & Routing (C4 Level 3)
 
     Person(dev, "Developer", "Prompt & consent")
 
-    Container_Boundary(s0_in, "Intake") {
+    Container_Boundary(s0, "Stage 0: Intake, Resume & Routing") {
         Component(intake, "Permission HITL", "ADK @node", "Checks permissions<br/>or pauses")
         Component(intent, "Intent Classifier", "Python", "CONTINUE vs<br/>NEW_TASK")
-    }
-
-    Container_Boundary(s0_cls, "Classification & State") {
         Component(classify, "Classify & Route", "ADK @node", "Classifies task or<br/>restores context")
         ComponentDb(store, "Task Store", "tasks.json", "Recent tasks &<br/>resume metadata")
-    }
-
-    Container_Boundary(s0_rt, "Model Selection") {
         Component(router, "Model Router", "Python", "Gemma, Gemini,<br/>or Claude")
         Component(health, "Health & RAM", "Python", "Probes APIs &<br/>selects Gemma 4")
     }
@@ -123,23 +111,17 @@ C4Component
 Resolves greenfield stack choices from researched global knowledge, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) produces `spec.md` gated by ADK 2 `RequestInput` HITL approval.
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
     title Stage 1 — Planning & Spec (C4 Level 3)
 
     Person(dev, "Developer", "Q&A & spec sign-off")
 
-    Container_Boundary(s1_c, "Clarification") {
+    Container_Boundary(s1, "Stage 1: Planning & Specification") {
         Component(clarify_n, "Clarify Node", "ADK @node", "ClarifierAgent &<br/>cutoff check")
         Component(researcher, "Researcher", "A2A / Registry", "24h knowledge &<br/>cutoff examples")
-    }
-
-    Container_Boundary(s1_p, "Planning") {
         Component(plan_n, "Plan Node", "ADK @node", "PlannerAgent<br/>writes plan.md")
         Component(summarizer, "Repo Summarizer", "AST / Regex", "Compact symbol<br/>repo map")
-    }
-
-    Container_Boundary(s1_s, "Specification & Artifacts") {
         Component(spec_n, "Spec & HITL", "ADK @nodes", "SpecAgent +<br/>RequestInput gate")
         ComponentDb(artifacts, "Task Artifacts", ".maca/<task>/", "plan.md, spec.md,<br/>*.todo, trace")
     }
@@ -164,16 +146,13 @@ C4Component
 Collects target and summarized reference files, generates `[FILE: path]` implementations into staging, and iterates via ADK 2's cyclic `nudge` edge until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
     title Stage 2 — Coding & Verification (C4 Level 3)
 
-    Container_Boundary(s2_loop, "ADK 2 Cyclic Loop") {
+    Container_Boundary(s2, "Stage 2: Coding & Verification") {
         Component(coder_n, "Coder Node", "ADK @node", "SimpleCoder or<br/>SpecCoder")
         Component(verify_n, "Verify Node", "ADK @node", "Completion check<br/>(max 10 nudges)")
-    }
-
-    Container_Boundary(s2_support, "Context & Staging") {
         Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>compact coder.todo")
         ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/* &<br/>*.todo checklists")
     }
@@ -192,21 +171,15 @@ C4Component
 Checkpoints all staged changes while keeping the active repository clean, audits line-level diff blocks in a cyclic revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
 
 ```mermaid
-%%{init: {'c4': {'c4ShapeMargin': 110, 'messageFontSize': 12}}}%%
+%%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
     title Stage 3 — Review & Promotion (C4 Level 3)
 
-    Container_Boundary(s3_top, "Staging & Audit") {
+    Container_Boundary(s3, "Stage 3: Review & Atomic Promotion") {
         Component(pre_n, "Pre-Review Node", "ADK @node", "Checkpoints staging<br/>& progress.md")
         Component(rev_n, "Reviewer Node", "ADK @node", "Audits staged files<br/>& line blocks")
-    }
-
-    Container_Boundary(s3_mid, "Promotion & Revision") {
         Component(prom_n, "Promote Node", "ADK @node", "Finalizes task &<br/>triggers promotion")
         Component(fix_n, "Revision Node", "ADK @node", "Applies fixes via<br/>nudge_coder()")
-    }
-
-    Container_Boundary(s3_bot, "Workspace Persistence") {
         Component(ws_mgr, "Workspace Mgr", "Python", "Sandbox checks &<br/>atomic promotion")
         ComponentDb(repo, "Target Repo", "Filesystem", "Updated only when<br/>APPROVED")
     }
