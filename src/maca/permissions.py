@@ -209,7 +209,7 @@ def ensure_website_permission(
       immediately without prompting.
     - Otherwise prompts when interactive (or when ``prompt_fn`` is supplied). On ``y``,
       persists the website to the approved website list and returns ``True``.
-    - In non-interactive contexts (e.g., background JSON-RPC workers or CI without a TTY)
+    - In non-interactive contexts (e.g., automated runs or CI without a TTY)
       where the website is not yet approved, safely returns ``False`` without reading stdin.
     """
     host = normalize_website(url)

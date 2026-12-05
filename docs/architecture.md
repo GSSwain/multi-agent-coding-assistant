@@ -80,7 +80,7 @@ flowchart TD
     ResumePlan -->|"NO"| GlobalKnow["Lookup ~/.maca/knowledge/\n(24h TTL lazy refresh via ResearcherAgent)"]
     GlobalKnow --> Clarify["ClarifierAgent\n(Fallback: FrameworkBootstrapClarifier)"]
     Clarify -->|"bootstrap_config + tech_context\n+ build wrappers (gradlew/mvnw)\n+ model cutoff check & examples"| RepoMap["RepoSummarizer.build_repo_map()\n(AST/regex symbol map)"]
-    RepoMap --> Planner["PlannerAgent\n(via JsonRpcService)"]
+    RepoMap --> Planner["PlannerAgent\n(ADK 2 plan node)"]
     Planner --> PlanArt[(".maca/<task>/plan.md\n& planner.todo")]
     PlanArt --> ComplexityGate{"Task Complexity?"}
     ReusePlan --> ComplexityGate
@@ -91,9 +91,9 @@ flowchart TD
     ComplexityGate -->|"MEDIUM / COMPLEX / VERY_COMPLEX"| ResumeSpec{"Resuming with\nsaved spec.md?"}
     ResumeSpec -->|"YES"| ReuseSpec["Load .maca/<task>/spec.md"]
     ReuseSpec --> Next2
-    ResumeSpec -->|"NO"| Spec["SpecAgent\n(via JsonRpcService)"]
+    ResumeSpec -->|"NO"| Spec["SpecAgent\n(ADK 2 spec node)"]
     Spec --> SpecArt[(".maca/<task>/spec.md\n& spec.todo")]
-    SpecArt --> Approval{"Human Spec Review\n(Enter to approve / /cancel)"}
+    SpecArt --> Approval{"ADK 2 RequestInput HITL\n(Enter to approve / /cancel)"}
     Approval -->|"Approved (re-read edits)"| Next2
     Approval -->|"Cancelled"| Paused(["Task Paused in TaskStore"])
 ```
@@ -105,7 +105,7 @@ flowchart TD
 - **Workflows & services in play:**
   - `PlanningStage` (`src/maca/stages/planning.py`): orchestrates classification, clarification, planning, spec generation, and human approval checkpoints.
   - `RepoSummarizer` (`maca.repo_summarizer`): generates a compact AST/regex structural repo map injected into `PlannerAgent`.
-  - `build_agent_payload` + `HistoryCompactor` + `TaskContext.to_compact_dict()`: compacts older history turns and avoids duplicating plan/spec bodies in JSON-RPC payloads.
+  - `build_agent_payload` + `HistoryCompactor` + `TaskContext.to_compact_dict()`: compacts older history turns and avoids duplicating plan/spec bodies in agent payloads.
 - **Artifacts produced:** `.maca/<task>/clarifier.todo`, `.maca/<task>/plan.md`, `.maca/<task>/planner.todo`, `.maca/<task>/spec.md`, `.maca/<task>/spec.todo`.
 
 ---
@@ -118,15 +118,15 @@ Gathers relevant repository context, implements code changes with incremental st
 flowchart TD
     Start2(["From Stage 1"]) --> Gather["CodingStage.collect_repo_files_content()\n+ RepoSummarizer (target vs reference files)"]
     Gather --> CoderDispatch{"Complexity == SIMPLE?"}
-    CoderDispatch -->|"YES"| SimpleCoder["SimpleCoderAgent\n(Plan-driven via JsonRpcService)"]
-    CoderDispatch -->|"NO"| SpecCoder["SpecCoderAgent\n(Spec-driven via JsonRpcService)"]
+    CoderDispatch -->|"YES"| SimpleCoder["SimpleCoderAgent\n(Plan-driven ADK 2 coder node)"]
+    CoderDispatch -->|"NO"| SpecCoder["SpecCoderAgent\n(Spec-driven ADK 2 coder node)"]
 
     SimpleCoder --> ParseStage["Parse [FILE: path] & compute line blocks\nFlush to .maca/<task>/staging/"]
     SpecCoder --> ParseStage
     ParseStage --> Verifier["CodeCompletionVerifierAgent\n(Validates generated files vs spec)"]
     Verifier --> CompleteCheck{"All Steps\nImplemented?"}
 
-    CompleteCheck -->|"NO (max 10 iterations)"| DeltaNudge["DeltaContext.build_delta_file_context()\n+ format_compact_todo(coder.todo)\n+ NudgeLoopRunner"]
+    CompleteCheck -->|"NO (max 10 iterations)"| DeltaNudge["DeltaContext.build_delta_file_context()\n+ format_compact_todo(coder.todo)\n+ ADK 2 cyclic nudge Edge"]
     DeltaNudge -->|"Nudge with pending items & delta files"| CoderDispatch
     CompleteCheck -->|"YES (or max attempts)"| Next3(["Proceed to Stage 3: ReviewStage"])
 ```
@@ -135,8 +135,8 @@ flowchart TD
   - `SimpleCoderAgent` / `SpecCoderAgent` (`maca.agents.coder`): generates complete `[FILE: path]` implementations and tracks progress in `.maca/<task>/coder.todo`.
   - `CodeCompletionVerifierAgent` (`maca.agents.code_completion_verifier`): audits generated files against the plan/spec and returns `YES` or `NO` with missing items.
 - **Workflows & services in play:**
-  - `CodingStage` (`src/maca/stages/coding.py`): manages file collection, coder execution, staging flushes, and the completion verification loop.
-  - `NudgeLoopRunner` (`src/maca/stages/nudge.py`): executes iterative continuation nudges and applies incremental staging updates.
+  - `CodingStage` (`src/maca/stages/coding.py`): manages file collection, coder execution, `nudge_coder(...)` follow-ups, staging flushes, and completion verification.
+  - `adk_workflow.py` cyclic `Edge` (`verify_completion -> coder [nudge]`): executes iterative continuation nudges via native ADK 2 graph routing.
   - `DeltaContext` (`maca.delta_context`): compacts unchanged unreferenced files into 1-line summaries during nudge rounds while keeping referenced files full.
   - `format_compact_todo` (`maca.todo`): collapses completed `- [x]` steps into a single summary header while preserving pending `- [ ]` items.
 - **Artifacts produced:** `.maca/<task>/coder.todo`, `.maca/<task>/code_completion_verifier.todo`, `.maca/<task>/staging/*`.
@@ -154,29 +154,29 @@ flowchart TD
     StagingDisk --> Reviewer["ReviewerAgent\n(Audits staged files & modified line blocks)"]
     Reviewer --> ReviewDecision{"Reviewer Decision?"}
 
-    ReviewDecision -->|"REVISIONS REQUESTED\n(max 10 iterations)"| ReviewNudge["DeltaContext.build_delta_file_context()\n+ NudgeLoopRunner -> CoderAgent"]
+    ReviewDecision -->|"REVISIONS REQUESTED\n(max 10 iterations)"| ReviewNudge["DeltaContext.build_delta_file_context()\n+ ADK 2 coder_revision node -> CoderAgent"]
     ReviewNudge -->|"Flush revised files to staging"| Reviewer
 
     ReviewDecision -->|"APPROVED"| Promote["WorkspaceManager.promote_staging_files()\n(Apply staged files or Dry-Run preview)"]
     ReviewDecision -->|"Max attempts reached\n(Unapproved)"| KeepStaged["Keep in .maca/<task>/staging/\n(Do not modify workspace)"]
-    Promote --> Finalize["WorkflowPipeline._finalize_task()\nUpdate TaskStore & conversation_history"]
+    Promote --> Finalize["promote_and_finalize node\nUpdate TaskStore & conversation_history"]
     KeepStaged --> Finalize
     Finalize --> Done(["Task Completed"])
 ```
 
 - **Agents in play:**
   - `ReviewerAgent` (`maca.agents.reviewer`): audits staged code and modified line blocks against clean code guidelines, logic correctness, and language/framework conformance.
-  - `SimpleCoderAgent` / `SpecCoderAgent` (`maca.agents.coder`): invoked via `NudgeLoopRunner` whenever the Reviewer requests revisions.
+  - `SimpleCoderAgent` / `SpecCoderAgent` (`maca.agents.coder`): invoked via the ADK 2 `coder_revision` node (`CodingStage.nudge_coder`) whenever the Reviewer requests revisions.
 - **Workflows & services in play:**
-  - `ReviewStage` (`src/maca/stages/review.py`): coordinates pre-review staging persistence, reviewer invocation, and the revision nudge loop.
-  - `DeltaContext` (`maca.delta_context`) & `NudgeLoopRunner` (`src/maca/stages/nudge.py`): pass focused reviewer feedback and delta file context to the coder during revision cycles.
+  - `ReviewStage` (`src/maca/stages/review.py`): coordinates pre-review staging persistence, reviewer invocation, and the revision cycle.
+  - `DeltaContext` (`maca.delta_context`) & ADK 2 `coder_revision` node: pass focused reviewer feedback and delta file context to the coder during revision cycles.
   - `WorkspaceManager` (`maca.workspace`): enforces sandbox boundaries, flushes changes to `.maca/<task>/staging/`, records `.maca/<task>/progress.md` / `task.json`, and atomically promotes approved files via `promote_staging_files`.
   - `WorkflowPipeline` (`src/maca/pipeline.py`) & `TaskStore` (`maca.task_store`): record final task status (`completed` / `revision_failed`) and append outcome summaries to conversation history.
 - **Artifacts produced:** `.maca/<task>/progress.md`, `.maca/<task>/task.json`, `.maca/<task>/reviewer.todo`, and promoted repository files upon approval.
 
 ## Why the Orchestrator is the Central Coordinator
 - **Single Point of Control** – The Orchestrator manages the execution lifecycle, routing state, and conversation history. Sub-agents remain decoupled from the workflow graph.
-- **Process Isolation** – Sub-agents run via the `a2a_call_helper.call_agent` protocol over `stdin`/`stdout`, protecting the system from process crashes or memory leaks.
+- **Explicit Graph Boundaries** – Sub-agents run inside typed Google ADK 2 `@node` workflow stages with structured session state, native `RequestInput` HITL pauses, and OpenTelemetry tracing, keeping coding agents strictly decoupled from one another.
 - **Single Responsibility** – Neither the Orchestrator nor the sub-agents handle responsibilities outside their scope. Specialized tasks such as code completion verification and workspace file operations are encapsulated in dedicated modules.
 - **Pre-Review Staging Persistence & Line-Level Auditing** – Generated code output is flushed incrementally to `.maca/<task>/staging/` during coder and verification iterations. At Step 6, all files are staged and checkpointed with progress recorded in `.maca/<task>/task.json` and `.maca/<task>/progress.md`. The user's active workspace repository files remain clean and uncorrupted until review approval. The Reviewer Agent audits the staged files and modified file and line blocks to ensure targeted, high-precision review. Upon approval at Step 8, `promote_staging_files` safely applies the changes to the repository root.
 - **Agent Task Progress & Continuation on Nudge** – Each agent records its ongoing progress in a dedicated todo checklist at `.maca/<task>/<agent>.todo`. When an agent is nudged by the Orchestrator with feedback, it reads its existing `.todo` file and continues remaining or revised items rather than restarting the entire task from scratch.
@@ -202,7 +202,10 @@ flowchart TD
 | **ReviewerAgent** | `maca.agents.reviewer` | Audits code for clean code guidelines, bug safety, and gives approval or corrections. |
 | **WorkspaceManager** | `maca.workspace` | Handles safe file reading, writing, and repository directory walking within sandbox boundaries. |
 | **DeltaContext** | `maca.delta_context` | Builds delta-only file context (full content for referenced files, compact 1-line summaries for unchanged files) and targeted unified diffs for verifier and reviewer nudges. |
-| **JsonRpcService** | `maca.jsonrpc` | Persistent JSON-RPC 2.0 agent worker and client managing stdio RPC communication. |
+| **AdkWorkflow** | `maca.adk_workflow` | Defines the 12-node Google ADK 2 `Workflow` graph, native `RequestInput` HITL gates, and cyclic verification/review edges. |
+| **MacaAdkRunner** | `maca.adk_runner` | Runs the resumable ADK 2 `App` with `SqliteSessionService` (`.maca/adk_sessions.db`) and console HITL pause/resume loop. |
+| **Telemetry** | `maca.telemetry` | Exports local OpenTelemetry node spans to `.maca/traces.db` via ADK 2's `SqliteSpanExporter`. |
+| **ResearchRegistry** | `maca.agents.research_registry` | Houses the technology catalog, repo manifest detection, and table-driven package registry lookup handlers. |
 | **BackendHealthService** | `maca.health` | Probes local and remote model connectivity and API status. |
 | **LocalModelSelector** | `maca.local_model_selector` | Detects total system memory across Linux, Windows, and Unix, reserves 10 GB OS headroom, selects the optimal Gemma 4 Ollama model and context window (`num_ctx`), and persists settings to `~/.maca/local_model.env`. |
 | **ModelRouter** | `maca.models.router` | Selects optimal model client based on complexity evaluation, overrides, and health status. |
@@ -289,8 +292,8 @@ To provide context engineering and explicit repository boundaries across agent i
   - `history_summary`: Rolling bullet summary of compacted older conversation turns populated automatically when conversation history exceeds the recent-turn window (`MACA_HISTORY_RECENT_TURNS`, default `3`).
   - `todo_status`: Aggregated checklist status across all agents from `.maca/<task>/<agent>.todo`.
   - `agent_updates`: Status dictionary tracking completion (`completed: bool`) and details from each agent.
-- Every A2A call helper invocation passes this structured context, and each agent returns completion and update metadata back to the Orchestrator.
-- **Compact IPC Context Deduplication**: When `build_agent_payload` (`src/maca/stages/common.py`) constructs stage IPC payloads where `plan`, `spec`, or `plan_or_spec` are already provided as top-level payload keys, it serializes `payload["context"]` via `TaskContext.to_compact_dict(omit_plan=..., omit_spec=...)`. Omitted bodies are replaced with lightweight metadata (`plan_omitted`/`plan_chars` and `spec_omitted`/`spec_chars`) to avoid duplicating large plan/spec text across JSON-RPC messages, while `TaskContext.to_dict()` remains full and unchanged for `.maca/<task>/task.json` persistence.
+- Every ADK 2 workflow node reads and persists this structured context in session state, and each stage records completion and update metadata in `TaskContext` and `.maca/<task>/task.json`.
+- **Compact Context Deduplication**: When `build_agent_payload` (`src/maca/stages/common.py`) constructs stage payloads where `plan`, `spec`, or `plan_or_spec` are already provided as top-level keys, it serializes `payload["context"]` via `TaskContext.to_compact_dict(omit_plan=..., omit_spec=...)`. Omitted bodies are replaced with lightweight metadata (`plan_omitted`/`plan_chars` and `spec_omitted`/`spec_chars`) to avoid duplicating large plan/spec text in agent payloads, while `TaskContext.to_dict()` remains full and unchanged for `.maca/<task>/task.json` persistence.
 - **Strict Directory & Workspace Enforcement**: Every agent (via `BaseAgent.read_file`) and `WorkspaceManager.read_file` verify that any file read resides strictly under the `allowed_directory` (read-only boundary). For modifications, `BaseAgent.write_file` and `WorkspaceManager.write_file` / `apply_changes` verify that modifications reside strictly within the target `workspace` (`repo_path`), preventing sandbox escapes. Attempts to read outside `allowed_directory` or write outside `workspace` are automatically rejected.
 
 ## Pre-Flight Token Budgeting

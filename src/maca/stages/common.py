@@ -310,7 +310,7 @@ def format_tech_context_block(
 def build_agent_payload(
     orch: Any, task_context: TaskContext, model_name: str, **kwargs: Any
 ) -> Dict[str, Any]:
-    """Constructs canonical payload for A2A IPC calls via orchestrator.
+    """Constructs a canonical structured payload for agent execution via orchestrator.
 
     When ``plan``, ``spec``, or ``plan_or_spec`` are explicitly provided in
     ``kwargs``, ``task_context.to_compact_dict(...)`` is used so large plan or
