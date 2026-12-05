@@ -11,30 +11,29 @@
 C4Context
     title MACA — System Context
 
-    Person(dev, "Developer", "Submits tasks and<br/>approves changes")
-    System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
-
     Boundary(local, "Local Machine (Default)") {
+        Person(dev, "Developer", "Submits tasks and<br/>approves changes")
+        System_Ext(fs, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
         System(maca, "MACA", "Local-first coding<br/>CLI & Web UI")
         System_Ext(ollama, "Local LLM", "Ollama Gemma 4<br/>default & fallback")
     }
 
-    Boundary(ext, "Workspace & Optional Cloud") {
-        System_Ext(fs, "Workspace & ~/.maca/", "Git repo, SQLite,<br/>staging & cache")
+    Boundary(remote, "Optional Cloud & Web") {
         System_Ext(cloud, "Cloud LLMs", "Gemini 4 & Claude<br/>complex tasks")
+        System_Ext(docs_api, "Official Docs", "PyPI, npm, Maven,<br/>endoflife.date")
     }
 
     Rel(dev, maca, "CLI / UI")
-    Rel(maca, docs_api, "Docs")
-    Rel(maca, ollama, "Local")
     Rel(maca, fs, "Stage &<br/>promote")
+    Rel(maca, ollama, "Local")
     Rel(maca, cloud, "Cloud")
+    Rel(maca, docs_api, "Docs")
 
-    UpdateRelStyle(dev, maca, $offsetX="-28", $offsetY="0")
-    UpdateRelStyle(maca, docs_api, $offsetX="18", $offsetY="-10")
+    UpdateRelStyle(dev, maca, $offsetX="-30", $offsetY="0")
+    UpdateRelStyle(maca, fs, $offsetX="20", $offsetY="-8")
     UpdateRelStyle(maca, ollama, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(maca, fs, $offsetX="-36", $offsetY="0")
-    UpdateRelStyle(maca, cloud, $offsetX="20", $offsetY="-8")
+    UpdateRelStyle(maca, cloud, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(maca, docs_api, $offsetX="18", $offsetY="-8")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
