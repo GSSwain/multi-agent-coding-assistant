@@ -131,7 +131,7 @@ C4Component
 
 ### Stage 1: Planning and Specification (`PlanningStage`)
 
-Runs agentic brownfield tech-stack discovery (`TechDiscoveryAgent` in `src/maca/tech_discovery.py` — inspecting file types & counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles, cached in `.maca/repo-tech.md` with `is_greenfield = False`) or greenfield Clarifier Q&A, checks model training cutoffs via `ResearcherAgent`, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` gated by human approval.
+Runs agentic brownfield tech-stack discovery (`TechDiscoveryAgent` in `src/maca/tech_discovery.py` — inspecting file types & counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles, cached in `.maca/repo-tech.md` with `is_greenfield = False`) or greenfield Clarifier Q&A, checks model training cutoffs via `ResearcherAgent`, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` with a human-editable `## Implementation Tasks` sub-task complexity and dependency DAG (`[COMPLEXITY: ...] [DEPENDS: ...] [FILES: ...]`) gated by human approval.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -174,7 +174,7 @@ C4Component
 
 ### Stage 2: Coding and Completion Verification (`CodingStage`)
 
-Collects target and summarized reference files, consults `ResearcherAgent` point-to-point for API/version idioms, generates `[FILE: path]` implementations into staging, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
+Parses per-subtask complexity and dependency tags from `spec.md` into a validated `TaskDAG` (`src/maca/task_dag.py`) and executes sub-tasks sequentially in topological order—routing `SIMPLE` sub-tasks locally to Gemma 4 (`SimpleCoderAgent`) and escalating only genuinely harder sub-tasks (`MEDIUM`+) via `ModelRouter` (`SpecCoderAgent`), passing completed upstream files forward into downstream sub-tasks and staging incrementally. Legacy or untagged specs (and `SIMPLE` tasks skipping specification) fall back cleanly to single-pass execution. Collects target and summarized reference files, consults `ResearcherAgent` point-to-point for API/version idioms, tracks DAG progress in `coder.todo` / `progress.md` / `task.json`, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -182,19 +182,22 @@ C4Component
     title Stage 2 — Coding & Verification
 
     Container_Boundary(s2, "Stage 2: Coding & Verification") {
+        Component(dag_sched, "Task DAG Scheduler", "maca.task_dag", "Topological order &<br/>per-task routing")
         Component(researcher_2, "Researcher", "A2A / Registry", "Official APIs &<br/>coding idioms")
-        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/*, *.todo<br/>& research_trace")
-        Component(coder_n, "Coder", "Workflow Step", "SimpleCoder or<br/>SpecCoder")
-        Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>compact coder.todo")
+        Component(coder_n, "Coder", "Workflow Step", "Local SimpleCoder or<br/>routed SpecCoder")
+        Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>DAG coder.todo")
         Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
+        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/*, *.todo<br/>& progress.md")
     }
 
+    Rel(dag_sched, coder_n, "Next")
     Rel(coder_n, researcher_2, "Lookup")
     BiRel(coder_n, verify_n, "Nudge")
     Rel(coder_n, coding_svc, "Delta")
     Rel(coding_svc, staging, "Flush")
 
-    UpdateRelStyle(coder_n, researcher_2, $offsetX="-30", $offsetY="0")
+    UpdateRelStyle(dag_sched, coder_n, $offsetX="-26", $offsetY="0")
+    UpdateRelStyle(coder_n, researcher_2, $offsetX="20", $offsetY="-10")
     UpdateRelStyle(coder_n, verify_n, $offsetX="-26", $offsetY="0")
     UpdateRelStyle(coder_n, coding_svc, $offsetX="0", $offsetY="-16")
     UpdateRelStyle(coding_svc, staging, $offsetX="26", $offsetY="0")
@@ -252,8 +255,9 @@ C4Component
 | **TechDiscovery / Clarifier** | `maca.tech_discovery`, `maca.agents.clarifier`, `maca.clarifier` | Agentic `TechDiscoveryAgent` (file-type counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, on-demand `need_files` dependency inspection, `.maca/repo-tech.md` cache, offline fallback) and greenfield bootstrap Q&A using `~/.maca/knowledge/`. |
 | **ResearcherAgent / Registry** | `maca.agents.researcher`, `maca.agents.research_registry` | Point-to-point authoritative web researcher (`WebAccessTool` auto-allowed for official registries/docs without prompts), brownfield/greenfield cutoff evaluator, and version-specific example synthesizer. |
 | **KnowledgeStore / ModelKnowledge** | `maca.knowledge_store`, `maca.model_knowledge` | Atomic `~/.maca/knowledge/` cache (24h TTL), model cutoff checks (`evaluate_model_tech_coverage`), and build-wrapper completeness rules. |
-| **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` for `MEDIUM`+ tasks. |
-| **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Generates `[FILE: path]` code (`SimpleCoder`/`SpecCoder`), verifies plan coverage, and audits modified line blocks. |
+| **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` with per-subtask complexity & dependency DAG tags for `MEDIUM`+ tasks. |
+| **TaskDAG Scheduler** | `maca.task_dag` | Parses `[COMPLEXITY: ...]`, `[DEPENDS: ...]`, and `[FILES: ...]` from `spec.md`, runs Kahn's topological sort with cycle handling, and schedules sub-tasks sequentially as upstream dependencies complete. |
+| **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Executes sub-tasks sequentially (`SimpleCoder` on local Gemma for `SIMPLE`, `SpecCoder` on routed model for `MEDIUM`+) or single-pass fallback, verifies plan coverage, and audits modified line blocks. |
 | **WorkspaceManager / DeltaContext** | `maca.workspace`, `maca.delta_context` | Enforces sandbox read/write boundaries, `.maca/<task>/staging/` checkpoints, atomic promotion, and delta-only nudge context. |
 | **ModelRouter / Health / LocalSelector** | `maca.models.router`, `maca.health`, `maca.local_model_selector` | Complexity routing, backend health probes, and RAM-aware Gemma 4 model selection persisted to `~/.maca/local_model.env`. |
 | **HistoryCompactor / TokenBudgeter** | `maca.history_compactor`, `maca.token_budget` | Rolling conversation summaries (`MACA_HISTORY_RECENT_TURNS=3`) and pre-flight context budgeting with head+tail truncation. |
@@ -272,7 +276,8 @@ C4Component
 - **Task Metadata & Compact Continuation**:
   - `.maca/adk_sessions.db` (sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), `.maca/repo-tech.md` (cached brownfield tech stack), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
   - `format_compact_todo` (`src/maca/todo.py`) collapses completed `- [x]` steps (when `>= 2`) into a 1-line progress header on nudges while keeping full checklists on disk.
-  - `TaskContext` (`src/maca/context.py`) carries `task`, `task_name`, `complexity`, `repo_path`, `allowed_directory`, `plan`, `spec`, `bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`, `history_summary`, `todo_status`, and `agent_updates`; `build_agent_payload` deduplicates large `plan`/`spec` bodies via `to_compact_dict(...)`.
+  - `TaskContext` (`src/maca/context.py`) carries `task`, `task_name`, `complexity`, `repo_path`, `allowed_directory`, `plan`, `spec`, `bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`, `subtask_executions`, `history_summary`, `todo_status`, and `agent_updates`; `build_agent_payload` deduplicates large `plan`/`spec` bodies via `to_compact_dict(...)`.
+- **Per-Subtask Complexity DAG & Local-First Routing (`src/maca/task_dag.py`)**: `SpecAgent` decomposes `MEDIUM`+ specs into discrete sub-tasks (`T1`, `T2`, …) tagged with `[COMPLEXITY: SIMPLE|MEDIUM|COMPLEX|VERY_COMPLEX]`, `[DEPENDS: ...]`, and `[FILES: ...]` that users can inspect or edit during HITL spec approval. `CodingStage.execute_subtask_dag` executes sub-tasks one after another in topological dependency order, keeping `SIMPLE` sub-tasks local on Gemma 4 (`SimpleCoderAgent`), escalating harder sub-tasks via `ModelRouter` (respecting `--model` overrides), propagating upstream generated files forward, and falling back cleanly to single-pass coding when no complexity tags are present.
 - **Pre-Flight Token Budgeting (`src/maca/token_budget.py`)**: Queries Ollama `/api/show` (cached, 3s timeout, capped by `OLLAMA_NUM_CTX`) for local models and uses configurable defaults for cloud models (`MACA_GEMINI_CONTEXT_WINDOW=50000`, `MACA_CLAUDE_CONTEXT_WINDOW=50000`, `MACA_CONTEXT_TOKEN_BUDGET`, `MACA_CONTEXT_OUTPUT_RESERVE_RATIO=0.30`, `MACA_CONTEXT_BUDGET_ENABLED=true`), applying head+tail truncation with explicit markers when needed.
 
 ---

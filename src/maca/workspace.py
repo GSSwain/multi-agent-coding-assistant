@@ -479,6 +479,18 @@ class WorkspaceManager:
                 md_lines.append(f"  - Files: {', '.join(s_info['files'])}")
             if "file" in s_info:
                 md_lines.append(f"  - Document: `{s_info['file']}`")
+            if isinstance(s_info.get("subtasks"), list) and s_info["subtasks"]:
+                md_lines.append("  - Sub-Tasks (DAG):")
+                for st in s_info["subtasks"]:
+                    if isinstance(st, dict):
+                        st_id = st.get("id", "?")
+                        st_comp = st.get("complexity", "SIMPLE")
+                        st_model = st.get("model_name", "unknown")
+                        st_status = st.get("status", "completed")
+                        st_title = st.get("title", "")
+                        md_lines.append(
+                            f"    - `{st_id}` (`{st_comp}` -> `{st_model}`): `{st_status}` — {st_title}"
+                        )
 
         with open(progress_md_file, "w", encoding="utf-8") as f:
             f.write("\n".join(md_lines) + "\n")

@@ -37,6 +37,7 @@ class EvalCaseScore:
     duration_seconds: float
     actual_status: str
     tech_discovery_accuracy: float = 1.0
+    subtask_dag_accuracy: float = 1.0
     details: List[str] = field(default_factory=list)
 
 
@@ -232,6 +233,107 @@ def _check_tech_discovery(
     return passed / checks, issues
 
 
+def _check_subtask_dag(
+    orch: Orchestrator,
+    workspace: Path,
+    task_name: str,
+    state_cfg: Dict[str, Any],
+) -> tuple[float, List[str]]:
+    """Score per-subtask DAG execution order, local-first SIMPLE routing, and artifact tracking."""
+    expected_dag = state_cfg.get("expected_subtask_dag")
+    if not isinstance(expected_dag, dict) or not expected_dag:
+        return 1.0, []
+
+    issues: List[str] = []
+    checks = 0
+    passed = 0
+
+    tasks = orch.task_store.load_tasks()
+    task_record = tasks[0] if tasks else {}
+    raw_execs = task_record.get("subtask_executions") if isinstance(task_record, dict) else None
+    executions: List[Dict[str, Any]] = (
+        [e for e in raw_execs if isinstance(e, dict)] if isinstance(raw_execs, list) else []
+    )
+
+    min_subtasks = expected_dag.get("min_subtasks")
+    if isinstance(min_subtasks, int):
+        checks += 1
+        if len(executions) >= min_subtasks:
+            passed += 1
+        else:
+            issues.append(f"Expected at least {min_subtasks} DAG sub-tasks, got {len(executions)}")
+
+    if expected_dag.get("all_completed"):
+        checks += 1
+        if executions and all(e.get("status") == "completed" for e in executions):
+            passed += 1
+        else:
+            issues.append(f"Not all DAG sub-tasks completed: {executions}")
+
+    if expected_dag.get("respects_dependencies"):
+        checks += 1
+        id_index = {str(e.get("id") or ""): i for i, e in enumerate(executions)}
+        dep_ok = bool(executions)
+        for idx, rec in enumerate(executions):
+            for dep in rec.get("depends_on") or []:
+                dep_id = str(dep)
+                if dep_id in id_index and id_index[dep_id] >= idx:
+                    dep_ok = False
+                    issues.append(
+                        f"DAG dependency violation: {rec.get('id')} ran before dependency {dep_id}"
+                    )
+        if dep_ok:
+            passed += 1
+
+    if expected_dag.get("simple_uses_local_coder"):
+        checks += 1
+        simple_recs = [e for e in executions if str(e.get("complexity") or "").upper() == "SIMPLE"]
+        if simple_recs and all(
+            str(e.get("coder_type") or "").upper() == "SIMPLE"
+            and "GEMMA" in str(e.get("model_name") or "").upper()
+            for e in simple_recs
+        ):
+            passed += 1
+        else:
+            issues.append(
+                f"Expected SIMPLE sub-tasks to use local GEMMA SimpleCoder: {simple_recs}"
+            )
+
+    if expected_dag.get("require_escalated_subtask"):
+        checks += 1
+        non_simple = [e for e in executions if str(e.get("complexity") or "").upper() != "SIMPLE"]
+        if non_simple and all(str(e.get("coder_type") or "").upper() == "SPEC" for e in non_simple):
+            passed += 1
+        else:
+            issues.append(f"Expected non-SIMPLE sub-tasks to use SpecCoder: {non_simple}")
+
+    if expected_dag.get("require_progress_dag_section") and task_name:
+        checks += 1
+        progress_path = workspace / ".maca" / task_name / "progress.md"
+        if progress_path.is_file() and "Sub-Tasks (DAG)" in progress_path.read_text(
+            encoding="utf-8"
+        ):
+            passed += 1
+        else:
+            issues.append("Missing 'Sub-Tasks (DAG)' section in progress.md")
+
+    if expected_dag.get("require_coder_todo_done") and task_name:
+        checks += 1
+        todo_path = workspace / ".maca" / task_name / "coder.todo"
+        if todo_path.is_file():
+            todo_text = todo_path.read_text(encoding="utf-8")
+            if "- [x]" in todo_text and "- [ ]" not in todo_text:
+                passed += 1
+            else:
+                issues.append(f"Expected all DAG items checked in coder.todo, got:\n{todo_text}")
+        else:
+            issues.append("Missing coder.todo artifact")
+
+    if checks == 0:
+        return 1.0, issues
+    return passed / checks, issues
+
+
 def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
@@ -330,12 +432,18 @@ def run_eval_suite(
                 tech_score, tech_issues = _check_tech_discovery(orch, workspace, state_cfg)
                 details.extend(tech_issues)
 
+                dag_score, dag_issues = _check_subtask_dag(
+                    orch, workspace, result.task_name, state_cfg
+                )
+                details.extend(dag_issues)
+
                 case_passed = (
                     status_score >= thresholds.get("status_match_score", 1.0)
                     and hitl_score >= thresholds.get("hitl_compliance_score", 1.0)
                     and syntax_score >= thresholds.get("code_syntax_validity_score", 1.0)
                     and artifact_score >= thresholds.get("artifact_integrity_score", 1.0)
                     and tech_score >= thresholds.get("tech_discovery_accuracy_score", 1.0)
+                    and dag_score >= thresholds.get("subtask_dag_accuracy_score", 1.0)
                 )
                 case_scores.append(
                     EvalCaseScore(
@@ -348,6 +456,7 @@ def run_eval_suite(
                         duration_seconds=elapsed,
                         actual_status=result.status,
                         tech_discovery_accuracy=tech_score,
+                        subtask_dag_accuracy=dag_score,
                         details=details,
                     )
                 )
@@ -378,6 +487,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     table.add_column("Syntax", style="green")
     table.add_column("Artifacts", style="magenta")
     table.add_column("Tech", style="blue")
+    table.add_column("DAG", style="cyan")
     table.add_column("Time", style="white")
     table.add_column("Result", style="bold")
 
@@ -390,6 +500,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
             f"{c.code_syntax_validity:.2f}",
             f"{c.artifact_integrity:.2f}",
             f"{c.tech_discovery_accuracy:.2f}",
+            f"{c.subtask_dag_accuracy:.2f}",
             f"{c.duration_seconds:.2f}s",
             badge,
         )

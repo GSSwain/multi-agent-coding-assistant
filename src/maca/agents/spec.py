@@ -31,7 +31,20 @@ class SpecAgent(BaseAgent):
             "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json` scripts/`tsconfig.json` for Node; `pyproject.toml` for Python), "
             "and test configuration appropriate for the target ecosystem.\n"
             "- Strictly adhere to any [Version-Specific Reference Examples] provided when the model predates the target version.\n"
-            "- NEVER substitute or default to Python when another language or framework is requested."
+            "- NEVER substitute or default to Python when another language or framework is requested.\n\n"
+            "SUB-TASK COMPLEXITY & DEPENDENCY DAG BREAKDOWN (REQUIRED):\n"
+            "Include a `## Implementation Tasks` section breaking the work into discrete, ordered sub-tasks "
+            "(T1, T2, ...) forming an acyclic dependency graph (DAG). Keep routine sub-tasks SIMPLE so MACA "
+            "executes most work locally on Gemma 4, escalating only genuinely harder sub-tasks to cloud tiers:\n"
+            "- `SIMPLE`: scaffolding, DTOs/models, configs, boilerplate, straightforward edits, basic unit tests (local model)\n"
+            "- `MEDIUM`: moderate service wiring, CRUD handlers, API/UI components\n"
+            "- `COMPLEX` / `VERY_COMPLEX`: hard algorithms, concurrency/state machines, security-critical logic, deep refactors\n\n"
+            "Use this exact human-editable format for each sub-task (so the user can review/edit tags during approval):\n"
+            "- **T1**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: path/to/file1, path/to/file2]\n"
+            "  <1-2 concise sentences describing exact implementation requirements>\n"
+            "- **T2**: <short title> [COMPLEXITY: COMPLEX] [DEPENDS: T1] [FILES: path/to/file3]\n"
+            "  <1-2 concise sentences describing exact implementation requirements>\n"
+            "Dependencies MUST be acyclic (reference only valid upstream task IDs)."
         )
 
     def _build_prompt(

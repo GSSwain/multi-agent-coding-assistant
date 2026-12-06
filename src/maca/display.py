@@ -70,6 +70,37 @@ class OrchestratorDisplay:
         )
         self.console.print(f"[bold green]Spec saved to {spec_file_path}[/bold green]")
 
+    def show_task_dag(self, subtasks: List[Any]):
+        """Display the topological sub-task dependency DAG before coding begins."""
+        if not subtasks:
+            return
+        table = Table(title="Sub-Task Execution Plan (Dependency DAG)")
+        table.add_column("ID", style="cyan")
+        table.add_column("Sub-Task", style="white")
+        table.add_column("Complexity", style="yellow")
+        table.add_column("Depends On", style="magenta")
+        table.add_column("Target Files", style="green")
+        for st in subtasks:
+            deps = ", ".join(st.depends_on) if getattr(st, "depends_on", None) else "-"
+            files = ", ".join(st.target_files[:3]) if getattr(st, "target_files", None) else "-"
+            table.add_row(str(st.id), str(st.title), str(st.complexity), deps, files)
+        self.console.print(table)
+
+    def show_subtask_start(
+        self,
+        subtask_id: str,
+        title: str,
+        complexity: str,
+        model_name: str,
+        index: int,
+        total: int,
+    ):
+        self.console.print(
+            f"[bold cyan]Sub-Task [{index}/{total}] {subtask_id}[/bold cyan] "
+            f"[bold yellow]({complexity})[/bold yellow] -> "
+            f"[bold green]{model_name}[/bold green]: {title}"
+        )
+
     def show_generated_files(self, generated_files: Dict[str, str], raw_response: str):
         if not generated_files:
             self.console.print(
