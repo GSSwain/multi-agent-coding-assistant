@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from maca import maca_config as config
+from maca.agents.spec import SpecAgent
 from maca.context import TaskContext
 from maca.models.local_gemma import _strip_ollama_cli_thinking
 from maca.orchestrator import Orchestrator
@@ -170,6 +171,78 @@ Add unittest coverage.
             _strip_ollama_cli_thinking("Thinking...\ninternal reasoning\n...done thinking.\n\nOK"),
             "OK",
         )
+
+    def test_spec_agent_simplifies_complex_and_test_subtasks_agentically(self):
+        initial_spec = """# Spec
+## Implementation Tasks
+- **T1**: Define models [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: models.py]
+- **T2**: Build queue engine [COMPLEXITY: COMPLEX] [DEPENDS: T1] [FILES: queue_engine.py]
+- **T3**: Write comprehensive unit tests [COMPLEXITY: COMPLEX] [DEPENDS: T1, T2] [FILES: test_queue.py]
+"""
+        refined_spec = """# Spec
+## Implementation Tasks
+- **T1**: Define models [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: models.py]
+- **T2**: Implement queue enqueue helper [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: queue_engine.py]
+- **T3**: Implement queue retry and dispatch [COMPLEXITY: MEDIUM] [DEPENDS: T2] [FILES: queue_engine.py]
+- **T4**: Write unit tests for models and queue [COMPLEXITY: SIMPLE] [DEPENDS: T1, T3] [FILES: test_queue.py]
+"""
+        client = mock.MagicMock()
+        client.generate.side_effect = [initial_spec, refined_spec]
+        old_mode = config.RESEARCHER_MODE
+        config.RESEARCHER_MODE = "off"
+        try:
+            agent = SpecAgent(client)
+            out = agent.run("Build queue with tests", "1. Build queue")
+        finally:
+            config.RESEARCHER_MODE = old_mode
+
+        self.assertEqual(client.generate.call_count, 2)
+        tasks = parse_spec_subtasks(out)
+        self.assertEqual([t.id for t in tasks], ["T1", "T2", "T3", "T4"])
+        self.assertEqual(tasks[-1].complexity, "SIMPLE")
+        self.assertNotIn("COMPLEX", [t.complexity for t in tasks])
+
+    def test_spec_agent_skips_refinement_when_no_complex_or_non_simple_tests(self):
+        clean_spec = """# Spec
+## Implementation Tasks
+- **T1**: Define models [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: models.py]
+- **T2**: Wire service [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: service.py]
+- **T3**: Unit tests [COMPLEXITY: SIMPLE] [DEPENDS: T1, T2] [FILES: test_service.py]
+"""
+        client = mock.MagicMock()
+        client.generate.return_value = clean_spec
+        old_mode = config.RESEARCHER_MODE
+        config.RESEARCHER_MODE = "off"
+        try:
+            agent = SpecAgent(client)
+            out = agent.run("Build service", "1. Build service")
+        finally:
+            config.RESEARCHER_MODE = old_mode
+
+        self.assertEqual(client.generate.call_count, 1)
+        self.assertEqual(out, clean_spec)
+
+    def test_spec_agent_keeps_original_spec_if_refinement_introduces_cycle(self):
+        initial_spec = """# Spec
+## Implementation Tasks
+- **T1**: Core engine [COMPLEXITY: COMPLEX] [DEPENDS: none] [FILES: engine.py]
+"""
+        cyclic_spec = """# Spec
+## Implementation Tasks
+- **T1**: Part A [COMPLEXITY: SIMPLE] [DEPENDS: T2] [FILES: engine.py]
+- **T2**: Part B [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: engine.py]
+"""
+        client = mock.MagicMock()
+        client.generate.side_effect = [initial_spec, cyclic_spec]
+        old_mode = config.RESEARCHER_MODE
+        config.RESEARCHER_MODE = "off"
+        try:
+            agent = SpecAgent(client)
+            out = agent.run("Build engine", "1. Build engine")
+        finally:
+            config.RESEARCHER_MODE = old_mode
+
+        self.assertEqual(out, initial_spec)
 
 
 class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
