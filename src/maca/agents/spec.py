@@ -1,8 +1,25 @@
+import logging
 from typing import Any, List, Optional
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
+from maca.task_dag import SubTask, TaskDAGCycleError, build_execution_order, parse_spec_subtasks
 from maca.todo import write_todo_file
+
+logger = logging.getLogger(__name__)
+
+
+def _is_test_subtask(subtask: SubTask) -> bool:
+    """Return True when a sub-task is primarily dedicated to writing tests."""
+    title_l = subtask.title.lower()
+    if any(kw in title_l for kw in ("test", "spec", "unittest", "pytest", "jest", "vitest")):
+        return True
+    if subtask.target_files and all(
+        any(tok in fp.lower() for tok in ("test", "spec.", "_test.", "tests/"))
+        for fp in subtask.target_files
+    ):
+        return True
+    return False
 
 
 class SpecAgent(BaseAgent):
@@ -31,7 +48,30 @@ class SpecAgent(BaseAgent):
             "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json` scripts/`tsconfig.json` for Node; `pyproject.toml` for Python), "
             "and test configuration appropriate for the target ecosystem.\n"
             "- Strictly adhere to any [Version-Specific Reference Examples] provided when the model predates the target version.\n"
-            "- NEVER substitute or default to Python when another language or framework is requested."
+            "- NEVER substitute or default to Python when another language or framework is requested.\n\n"
+            "SUB-TASK COMPLEXITY & DEPENDENCY DAG BREAKDOWN (REQUIRED):\n"
+            "Include a `## Implementation Tasks` section breaking the work into discrete, cohesive sub-tasks "
+            "(typically 3–7 tasks: T1, T2, ..., grouped cleanly by module/layer) "
+            "forming an acyclic dependency graph (DAG). Keep routine sub-tasks SIMPLE so MACA "
+            "executes most work locally on Gemma 4, escalating only genuinely irreducible sub-tasks to cloud tiers:\n"
+            "- `SIMPLE`: scaffolding, DTOs/models, configs, boilerplate, straightforward CRUD/utility modules, "
+            "and ALL unit/integration test sub-tasks (executed locally on Gemma 4)\n"
+            "- `MEDIUM`: moderate multi-module wiring, API/UI components, or stateful coordination\n"
+            "- `COMPLEX` / `VERY_COMPLEX`: ONLY genuinely irreducible algorithms, distributed concurrency/locking, "
+            "cryptography/security-critical cores, or deep cross-cutting refactors\n\n"
+            "LOCAL-FIRST SIMPLIFICATION RULES:\n"
+            "1. Keep unit and integration test generation `SIMPLE`: never lump all tests for an entire project "
+            "into one monolithic `COMPLEX` task. Instead, create focused `SIMPLE` test sub-tasks scoped per module "
+            "or feature (each depending only on the module(s) it tests).\n"
+            "2. Before labeling ANY sub-task `COMPLEX` or `VERY_COMPLEX`, first check whether it can be decomposed "
+            "into 2–3 smaller, single-responsibility `SIMPLE` (or `MEDIUM`) sub-tasks connected via `[DEPENDS: ...]`.\n"
+            "3. Only keep `COMPLEX` / `VERY_COMPLEX` when splitting further would break an indivisible algorithm or invariant.\n\n"
+            "Use this exact human-editable format for each sub-task (so the user can review/edit tags during approval):\n"
+            "- **T1**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: path/to/file1, path/to/file2]\n"
+            "  <1-2 concise sentences describing exact implementation requirements>\n"
+            "- **T2**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: path/to/file3]\n"
+            "  <1-2 concise sentences describing exact implementation requirements>\n"
+            "Dependencies MUST be acyclic (reference only valid upstream task IDs)."
         )
 
     def _build_prompt(
@@ -52,6 +92,70 @@ class SpecAgent(BaseAgent):
             "Please output a detailed technical specification in markdown format based on this plan. "
             "Ensure all technical specifications, file paths, and dependencies reflect the requested language and framework."
         )
+
+    def simplify_complex_subtasks(self, spec: str, task_description: str) -> str:
+        """Run one agentic refinement pass to decompose reducible COMPLEX tasks and keep tests SIMPLE.
+
+        Returns the refined specification only if it parses cleanly into an acyclic DAG;
+        otherwise falls back safely to ``spec``.
+        """
+        parsed = parse_spec_subtasks(spec)
+        if not parsed:
+            return spec
+
+        candidates = [
+            t
+            for t in parsed
+            if t.complexity in ("COMPLEX", "VERY_COMPLEX")
+            or (_is_test_subtask(t) and t.complexity != "SIMPLE")
+        ]
+        if not candidates:
+            return spec
+
+        candidate_summary = "\n".join(
+            f"- {t.id}: {t.title} [COMPLEXITY: {t.complexity}] [DEPENDS: {', '.join(t.depends_on) or 'none'}] "
+            f"[FILES: {', '.join(t.target_files) or 'unspecified'}]"
+            for t in candidates
+        )
+        refine_system = (
+            "You are a Technical Specification Refinement Agent focused on local-first task decomposition. "
+            "Your job is to refine the `## Implementation Tasks` DAG in the provided specification so that "
+            "routine work and test code run locally on Gemma 4 as `SIMPLE` sub-tasks while preserving every "
+            "architectural detail, file contract, and requirement from the original specification.\n\n"
+            "RULES:\n"
+            "1. Keep ALL unit/integration test sub-tasks `[COMPLEXITY: SIMPLE]`. If a test sub-task is large, "
+            "split it into focused per-module `SIMPLE` test sub-tasks with minimal `[DEPENDS: ...]` links.\n"
+            "2. For each `COMPLEX` or `VERY_COMPLEX` sub-task, decompose it into 2–3 smaller, single-responsibility "
+            "`SIMPLE` (or `MEDIUM`) sub-tasks connected by `[DEPENDS: ...]` wherever possible.\n"
+            "3. Only retain `COMPLEX` or `VERY_COMPLEX` when the logic is genuinely irreducible (e.g., indivisible "
+            "concurrency/locking algorithm or cryptographic/security core).\n"
+            "4. Preserve all other sections of the specification verbatim and keep the exact sub-task line format:\n"
+            "   `- **T1**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: ...]`\n"
+            "5. Ensure all `[DEPENDS: ...]` references remain valid and strictly acyclic. Do NOT write code."
+        )
+        refine_prompt = (
+            f"User Task: {task_description}\n\n"
+            f"Sub-tasks flagged for potential simplification:\n{candidate_summary}\n\n"
+            f"Original Technical Specification:\n{spec}\n\n"
+            "Output the complete refined technical specification in markdown."
+        )
+
+        try:
+            refined = self._generate(refine_prompt, refine_system)
+        except Exception as exc:
+            logger.warning("Spec simplification pass failed (%s); keeping original spec.", exc)
+            return spec
+
+        refined_tasks = parse_spec_subtasks(refined)
+        if not refined_tasks:
+            return spec
+        try:
+            build_execution_order(refined_tasks, allow_cycle_break=False)
+        except TaskDAGCycleError:
+            logger.warning("Refined spec introduced a dependency cycle; keeping original spec.")
+            return spec
+
+        return refined
 
     def run(
         self,
@@ -76,6 +180,7 @@ class SpecAgent(BaseAgent):
             research_context=research_context,
         )
         spec = self._generate(prompt, system_instruction)
+        spec = self.simplify_complex_subtasks(spec, task_description)
         self.record_research_outcome(
             research_trace,
             spec,

@@ -279,6 +279,54 @@
           }
         }
       ]
+    },
+    {
+      "eval_id": "complex_spec_subtask_dag_local_routing",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": true,
+          "expected_status": "completed",
+          "expected_complexity": "COMPLEX",
+          "expected_hitl_kinds": [],
+          "require_python_syntax": true,
+          "require_artifacts": true,
+          "require_spec_artifact": true,
+          "expected_subtask_dag": {
+            "min_subtasks": 2,
+            "all_completed": true,
+            "respects_dependencies": true,
+            "simple_uses_local_coder": true,
+            "require_escalated_subtask": true,
+            "require_progress_dag_section": true,
+            "require_coder_todo_done": true
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_complex_subtask_dag",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Build a microservices order processing API with database persistence in order_service.py"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

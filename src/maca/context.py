@@ -1,7 +1,7 @@
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from maca.todo import get_all_todo_statuses
 
@@ -26,6 +26,7 @@ class TaskContext:
     tech_context: Dict[str, Any] = field(default_factory=dict)
     model_coverage: Dict[str, Any] = field(default_factory=dict)
     version_examples: Dict[str, str] = field(default_factory=dict)
+    subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
     history_summary: str = ""
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -115,6 +116,7 @@ class TaskContext:
             "tech_context": self.tech_context,
             "model_coverage": self.model_coverage,
             "version_examples": self.version_examples,
+            "subtask_executions": self.subtask_executions,
             "history_summary": self.history_summary,
             "updated_at": self.updated_at,
         }
@@ -157,6 +159,7 @@ class TaskContext:
             tech_context=dict(data.get("tech_context") or {}),
             model_coverage=dict(data.get("model_coverage") or {}),
             version_examples=dict(data.get("version_examples") or {}),
+            subtask_executions=list(data.get("subtask_executions") or []),
             history_summary=str(data.get("history_summary") or ""),
             updated_at=data.get("updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         )

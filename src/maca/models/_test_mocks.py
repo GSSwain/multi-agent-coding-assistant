@@ -302,6 +302,56 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
             "- Follow strict type annotations, clean error handling, and standard conventions."
         )
 
+    if "technical specification" in sys_lower:
+        header = (
+            f"# Technical Specification ({provider_label})"
+            if provider_label
+            else "# Technical Specification"
+        )
+        if is_spring_boot:
+            if "gradle" in prompt_lower:
+                return f"""{header}
+
+## Implementation Tasks
+- **T1**: Scaffold Gradle build and wrapper files [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: build.gradle.kts, settings.gradle.kts, gradlew, gradlew.bat, gradle/wrapper/gradle-wrapper.properties]
+  Create the Gradle Kotlin DSL build configuration and wrapper files.
+- **T2**: Implement Spring Boot application and REST controller [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: src/main/java/com/example/demo/DemoApplication.java]
+  Create DemoApplication with @SpringBootApplication and root @GetMapping endpoint.
+"""
+            return f"""{header}
+
+## Implementation Tasks
+- **T1**: Scaffold Maven build and wrapper files [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: pom.xml, mvnw, mvnw.cmd, .mvn/wrapper/maven-wrapper.properties]
+  Create the Maven POM and wrapper scripts.
+- **T2**: Implement Spring Boot application and REST controller [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: src/main/java/com/example/demo/DemoApplication.java]
+  Create DemoApplication with @SpringBootApplication and root @GetMapping endpoint.
+"""
+        if is_spring_framework:
+            build_item = "build.gradle" if "gradle" in prompt_lower else "pom.xml"
+            return f"""{header}
+
+## Implementation Tasks
+- **T1**: Configure Spring Framework build file [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: {build_item}]
+  Create {build_item} with spring-context dependency.
+- **T2**: Implement Spring configuration class [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: src/main/java/com/example/demo/AppConfig.java]
+  Create AppConfig with @Configuration and bean definitions.
+"""
+        if is_plain_java:
+            return f"""{header}
+
+## Implementation Tasks
+- **T1**: Implement Java entry point [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: src/main/java/com/example/Main.java]
+  Create Main class with main entrypoint.
+"""
+        return f"""{header}
+
+## Implementation Tasks
+- **T1**: Scaffold core module and configuration [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: {default_py_file}]
+  Create initial module structure and helper definitions in `{default_py_file}`.
+- **T2**: Wire core application logic [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: {default_py_file}]
+  Finalize main entrypoint and application wiring in `{default_py_file}` building on T1.
+"""
+
     if "coder" in sys_lower:
         if is_spring_boot:
             return _render_spring_boot_mock_files(prompt)
