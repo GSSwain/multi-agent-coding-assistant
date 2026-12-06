@@ -35,13 +35,22 @@ _FILE_PATH_RE = re.compile(
     r"`([A-Za-z0-9_./\-]+\.[A-Za-z0-9]+)`",
 )
 
-# Header/bullet line starting a sub-task, e.g.:
+# Header/bullet/bare line starting a sub-task, e.g.:
 # - **T1**: Create DTOs [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: src/dto.py]
+# **T1**: Create DTOs [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: src/dto.py]
+# T1: Create DTOs [COMPLEXITY: SIMPLE]
 # 1. T1 - Create DTOs [COMPLEXITY: SIMPLE]
 # ### T1: Create DTOs [COMPLEXITY: MEDIUM]
 _SUBTASK_LINE_RE = re.compile(
-    r"^\s*(?:(?:#{2,6}\s+)|(?:[-*]\s+(?:\[[ xX]\]\s+)?)|(?:\d+[.)]\s+))"
-    r"(?:\*{0,2}`?\[?([A-Za-z]+\d+)\]?`?\*{0,2}\s*[:\-–—]\s*)?(.*)$"
+    r"^\s*(?:(?:#{2,6}\s+)|(?:[-*]\s+(?:\[[ xX]\]\s+)?)|(?:\d+[.)]\s+))?"
+    r"(?:\*{0,2}`?\[?([A-Za-z]+\d+)\]?`?\*{0,2}\s*[:\-–—]\s*)(.*)$"
+)
+_UNTAGGED_BULLET_WITH_COMPLEXITY_RE = re.compile(
+    r"^\s*(?:(?:#{2,6}\s+)|(?:[-*]\s+(?:\[[ xX]\]\s+)?)|(?:\d+[.)]\s+))(.*)$"
+)
+_THINKING_BLOCK_RE = re.compile(
+    r"^\s*Thinking\.\.\.\s*\n.*?\n\.\.\.done thinking\.\s*\n?",
+    re.DOTALL,
 )
 _INLINE_DEPENDS_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*{0,2})(?:depends(?:\s+on)?|dependencies)(?:\*{0,2})\s*:\s*(.+)$",
@@ -156,7 +165,8 @@ def parse_spec_subtasks(
     if not spec_text or not spec_text.strip():
         return []
 
-    lines = spec_text.splitlines()
+    cleaned_spec = _THINKING_BLOCK_RE.sub("", spec_text)
+    lines = cleaned_spec.splitlines()
     raw_entries: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
     in_code_fence = False
@@ -206,11 +216,20 @@ def parse_spec_subtasks(
         m_task = _SUBTASK_LINE_RE.match(line)
         comp_match = _COMPLEXITY_TAG_RE.search(line)
         has_task_id = bool(m_task and m_task.group(1))
+        m_untagged = (
+            _UNTAGGED_BULLET_WITH_COMPLEXITY_RE.match(line) if (not m_task and comp_match) else None
+        )
 
-        if m_task and (comp_match or has_task_id):
+        if (m_task and (comp_match or has_task_id)) or m_untagged:
             _flush_current()
-            task_id = (m_task.group(1) or f"T{len(raw_entries) + 1}").strip().upper()
-            body = m_task.group(2) or ""
+            task_id = (
+                (m_task.group(1) if m_task and m_task.group(1) else f"T{len(raw_entries) + 1}")
+                .strip()
+                .upper()
+            )
+            body = (
+                m_task.group(2) if m_task else (m_untagged.group(1) if m_untagged else "")
+            ) or ""
             comp_val = (
                 normalize_complexity(comp_match.group(1), default_complexity)
                 if comp_match

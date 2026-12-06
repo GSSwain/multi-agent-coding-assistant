@@ -14,6 +14,18 @@ from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
 _CONTEXT_WINDOW_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
 _KNOWLEDGE_CUTOFF_CACHE: Dict[Tuple[str, str], Optional[str]] = {}
 _NUM_CTX_PATTERN = re.compile(r"\bnum_ctx\s+(\d+)\b")
+_OLLAMA_THINKING_BLOCK_RE = re.compile(
+    r"^\s*Thinking\.\.\.\s*\n.*?\n\.\.\.done thinking\.\s*\n?",
+    re.DOTALL,
+)
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _strip_ollama_cli_thinking(raw_output: str) -> str:
+    """Remove ANSI escapes and Ollama CLI `Thinking... ...done thinking.` preamble."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw_output or "")
+    cleaned = _OLLAMA_THINKING_BLOCK_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _get_ollama_num_ctx_env() -> Optional[int]:
@@ -189,6 +201,7 @@ class LocalGemmaClient:
                 raise
         except Exception as e:
             # 2. Try Subprocess CLI
+            cli_err: Optional[str] = None
             try:
                 # Run: ollama run model "prompt"
                 # We pass prompt through stdin to avoid command line length limits
@@ -203,17 +216,19 @@ class LocalGemmaClient:
                     timeout=timeout_seconds,
                 )
                 if res.returncode == 0:
-                    return res.stdout.strip()
+                    return _strip_ollama_cli_thinking(res.stdout)
+                cli_err = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
             except FileNotFoundError:
-                pass
-            except Exception:
-                pass
+                cli_err = "ollama CLI not found"
+            except Exception as exc:
+                cli_err = str(exc)
 
             # 3. Try Mock Fallback
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
 
-            raise RuntimeError(f"Failed to connect to local Gemma via Ollama API and CLI: {e}")
+            detail = f"API error: {e}; CLI error: {cli_err}" if cli_err else str(e)
+            raise RuntimeError(f"Failed to connect to local Gemma via Ollama API and CLI: {detail}")
 
     def _generate_mock(self, prompt, system_instruction=""):
         """Delegate test-only offline mock generation to ``_test_mocks``."""

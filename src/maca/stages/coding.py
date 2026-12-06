@@ -322,7 +322,9 @@ class CodingStage:
             f"Instructions:\n{subtask.description}"
             f"{upstream_block}\n\n"
             f"Implement Sub-Task {subtask.id} cleanly and completely while staying consistent with "
-            "the overall specification and any files produced by completed upstream sub-tasks."
+            "the overall specification and any files produced by completed upstream sub-tasks. "
+            "If modifying a file already created by an earlier sub-task, preserve all previously "
+            "implemented classes/functions and output the complete updated file."
         )
 
     def _init_dag_todo(self, task_name: str, tasks: List[SubTask]) -> None:

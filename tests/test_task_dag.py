@@ -11,6 +11,7 @@ from unittest import mock
 
 from maca import maca_config as config
 from maca.context import TaskContext
+from maca.models.local_gemma import _strip_ollama_cli_thinking
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
 from maca.stages.coding import CodingStage
@@ -141,6 +142,34 @@ Order processing service.
         self.assertEqual(normalize_complexity("very-complex"), "VERY_COMPLEX")
         self.assertEqual(normalize_complexity("very complex"), "VERY_COMPLEX")
         self.assertEqual(normalize_complexity("unknown", default="MEDIUM"), "MEDIUM")
+
+    def test_parse_bare_bold_gemma_subtasks_and_strip_thinking_preamble(self):
+        """Regression test for live Gemma 4 output using bare **T1**: paragraphs and Thinking... preamble."""
+        live_like_spec = """Thinking...
+I will plan T1-T2 tasks now.
+* T1-T2 (Models): Simple
+...done thinking.
+
+### Dependency DAG Breakdown (Implementation Tasks)
+
+**T1**: Define base data structures [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: models.py]
+Create Job dataclass and JobStatus enum.
+
+**T2**: Implement SQLite job store [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: storage.py]
+Implement SQLiteJobStore CRUD operations.
+
+T3: Write unit tests [COMPLEXITY: SIMPLE] [DEPENDS: T1, T2] [FILES: test_queue.py]
+Add unittest coverage.
+"""
+        tasks = parse_spec_subtasks(live_like_spec)
+        self.assertEqual([t.id for t in tasks], ["T1", "T2", "T3"])
+        self.assertEqual([t.complexity for t in tasks], ["SIMPLE", "MEDIUM", "SIMPLE"])
+        self.assertEqual(tasks[1].depends_on, ("T1",))
+        self.assertEqual(tasks[2].depends_on, ("T1", "T2"))
+        self.assertEqual(
+            _strip_ollama_cli_thinking("Thinking...\ninternal reasoning\n...done thinking.\n\nOK"),
+            "OK",
+        )
 
 
 class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
