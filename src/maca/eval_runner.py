@@ -289,14 +289,14 @@ def _check_subtask_dag(
         checks += 1
         simple_recs = [e for e in executions if str(e.get("complexity") or "").upper() == "SIMPLE"]
         if simple_recs and all(
-            str(e.get("coder_type") or "").upper() == "SIMPLE"
+            str(e.get("coder_type") or "").upper() == "SPEC"
             and "GEMMA" in str(e.get("model_name") or "").upper()
             for e in simple_recs
         ):
             passed += 1
         else:
             issues.append(
-                f"Expected SIMPLE sub-tasks to use local GEMMA SimpleCoder: {simple_recs}"
+                f"Expected SIMPLE spec sub-tasks to use local GEMMA SpecCoder: {simple_recs}"
             )
 
     if expected_dag.get("require_escalated_subtask"):

@@ -112,7 +112,7 @@ Order processing service.
         assert still_first is not None
         self.assertEqual(still_first.id, "T1")
 
-        dag.mark_completed("T1", model_name="GEMMA (LOCAL)", coder_type="SIMPLE")
+        dag.mark_completed("T1", model_name="GEMMA (LOCAL)", coder_type="SPEC")
         second = dag.next_ready()
         assert second is not None
         self.assertEqual(second.id, "T2")
@@ -122,7 +122,7 @@ Order processing service.
         assert third is not None
         self.assertEqual(third.id, "T3")
 
-        dag.mark_completed("T3", model_name="GEMMA (LOCAL)", coder_type="SIMPLE")
+        dag.mark_completed("T3", model_name="GEMMA (LOCAL)", coder_type="SPEC")
         self.assertTrue(dag.is_complete())
         self.assertIsNone(dag.next_ready())
 
@@ -272,12 +272,13 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertIn("Sub-Task T2", observed_calls[1]["prompt"])
         self.assertIn("Sub-Task T3", observed_calls[2]["prompt"])
 
-        # Local-first routing: T1 & T3 (SIMPLE) -> GEMMA (LOCAL) + SimpleCoder; T2 (COMPLEX) -> CLAUDE (REMOTE) + SpecCoder
-        self.assertEqual(observed_calls[0]["coder_type"], "SIMPLE")
+        # Local-first routing: all DAG sub-tasks use SpecCoder (spec already exists);
+        # T1 & T3 (SIMPLE) stay local on GEMMA (LOCAL), T2 (COMPLEX) escalates to CLAUDE (REMOTE)
+        self.assertEqual(observed_calls[0]["coder_type"], "SPEC")
         self.assertEqual(observed_calls[0]["model_name"], "GEMMA (LOCAL)")
         self.assertEqual(observed_calls[1]["coder_type"], "SPEC")
         self.assertEqual(observed_calls[1]["model_name"], "CLAUDE (REMOTE)")
-        self.assertEqual(observed_calls[2]["coder_type"], "SIMPLE")
+        self.assertEqual(observed_calls[2]["coder_type"], "SPEC")
         self.assertEqual(observed_calls[2]["model_name"], "GEMMA (LOCAL)")
 
         # Upstream generated files flow into downstream sub-tasks
@@ -346,7 +347,7 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
                 model_override="gemini",
             )
 
-        self.assertEqual(models_used[0][0], "SIMPLE")
+        self.assertEqual(models_used[0][0], "SPEC")
         self.assertEqual(models_used[0][2], config.GEMINI_MODEL)
         self.assertEqual(models_used[1][0], "SPEC")
         self.assertEqual(models_used[1][2], config.GEMINI_COMPLEX_MODEL)
@@ -384,10 +385,10 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertTrue(tasks)
         execs = tasks[0].get("subtask_executions") or []
         self.assertGreaterEqual(len(execs), 2)
-        # Because user edited T2 from MEDIUM -> SIMPLE, EVERY sub-task stayed on local Gemma!
+        # Because user edited T2 from MEDIUM -> SIMPLE, EVERY sub-task stayed on local Gemma via SpecCoder!
         for rec in execs:
             self.assertEqual(rec["complexity"], "SIMPLE")
-            self.assertEqual(rec["coder_type"], "SIMPLE")
+            self.assertEqual(rec["coder_type"], "SPEC")
             self.assertEqual(rec["model_name"], "GEMMA (LOCAL)")
             self.assertEqual(rec["status"], "completed")
 
