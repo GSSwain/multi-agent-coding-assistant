@@ -150,11 +150,21 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.old_researcher = config.RESEARCHER_MODE
         config.MOCK_GEMMA_FALLBACK = True
         config.RESEARCHER_MODE = "off"
+        self._gemini_key_patch = mock.patch.object(
+            config, "get_gemini_api_key", return_value="test-gemini-key"
+        )
+        self._claude_key_patch = mock.patch.object(
+            config, "get_claude_api_key", return_value="test-claude-key"
+        )
+        self._gemini_key_patch.start()
+        self._claude_key_patch.start()
         self.tmpdir = tempfile.TemporaryDirectory(prefix="maca-dag-test-")
         self.repo = Path(self.tmpdir.name)
         os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".maca" / "perms.json")
 
     def tearDown(self):
+        self._claude_key_patch.stop()
+        self._gemini_key_patch.stop()
         config.MOCK_GEMMA_FALLBACK = self.old_mock
         config.RESEARCHER_MODE = self.old_researcher
         if self.old_perm_env is None:
