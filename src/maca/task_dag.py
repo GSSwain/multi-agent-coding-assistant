@@ -197,8 +197,25 @@ def parse_spec_subtasks(
                 _flush_current()
                 continue
 
-        # Check continuation metadata lines inside an open sub-task
-        if current is not None and not _COMPLEXITY_TAG_RE.search(stripped):
+        # Check continuation metadata lines inside an open sub-task (including bracket tags on next line)
+        if current is not None and not _SUBTASK_LINE_RE.match(line):
+            cont_comp = _COMPLEXITY_TAG_RE.search(stripped)
+            cont_dep = _DEPENDS_TAG_RE.search(stripped)
+            cont_files = _FILES_TAG_RE.search(stripped)
+            if cont_comp or cont_dep or cont_files:
+                if cont_comp:
+                    current["complexity"] = normalize_complexity(
+                        cont_comp.group(1), default_complexity
+                    )
+                    has_explicit_complexity = True
+                if cont_dep:
+                    current["depends_on"].extend(_parse_depends_tokens(cont_dep.group(1)))
+                if cont_files:
+                    current["target_files"].extend(_parse_file_tokens(cont_files.group(1)))
+                remainder = _strip_tags(stripped)
+                if remainder:
+                    current["detail_lines"].append(remainder)
+                continue
             m_dep = _INLINE_DEPENDS_LINE_RE.match(line)
             if m_dep:
                 current["depends_on"].extend(_parse_depends_tokens(m_dep.group(1)))

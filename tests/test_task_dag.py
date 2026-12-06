@@ -172,6 +172,30 @@ Add unittest coverage.
             "OK",
         )
 
+    def test_parse_next_line_bracket_tags_below_task_header(self):
+        """Regression test for live Gemma output putting [COMPLEXITY: ...] [DEPENDS: ...] on the next line."""
+        spec = """### 3. Implementation Tasks (Dependency DAG)
+
+**T1**: Implement core data models
+[COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: job_queue/models.py]
+Define JobStatus enum and Job dataclass.
+
+**T2**: Implement SQLite persistence layer
+[COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: job_queue/storage.py]
+Implement SQLiteJobStore CRUD methods.
+
+**T3**: Unit test storage module
+[COMPLEXITY: SIMPLE] [DEPENDS: T2] [FILES: test_queue.py]
+Verify add_job and get_job.
+"""
+        tasks = parse_spec_subtasks(spec)
+        self.assertEqual([t.id for t in tasks], ["T1", "T2", "T3"])
+        self.assertEqual([t.complexity for t in tasks], ["SIMPLE", "MEDIUM", "SIMPLE"])
+        self.assertEqual(tasks[0].depends_on, ())
+        self.assertEqual(tasks[0].target_files, ("job_queue/models.py",))
+        self.assertEqual(tasks[1].depends_on, ("T1",))
+        self.assertEqual(tasks[2].depends_on, ("T2",))
+
     def test_spec_agent_simplifies_complex_and_test_subtasks_agentically(self):
         initial_spec = """# Spec
 ## Implementation Tasks
