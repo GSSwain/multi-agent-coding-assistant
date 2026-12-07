@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
@@ -431,3 +431,51 @@ class BaseAgent(abc.ABC):
             if len(fenced) == 1 and fenced[0].strip():
                 files[fallback_filename.strip()] = self.clean_code_content(fenced[0])
         return files
+
+    def parse_deletions(self, response_text: str) -> Tuple[List[str], Dict[str, List[str]]]:
+        """Parse ``[DELETE: path]`` directives for whole-file or in-file content removal.
+
+        Syntax supported:
+        - Whole-file deletion (no fenced block immediately following):
+            ``[DELETE: path/to/file.ext]``
+        - In-file content deletion (immediately followed by a fenced snippet):
+            ``[DELETE: path/to/file.ext]``
+            ``````lang
+            snippet to remove
+            ``````
+
+        Returns ``(file_deletions, content_deletions)`` where ``file_deletions`` is a
+        deduplicated list of relative paths to remove and ``content_deletions`` maps
+        relative paths to ordered snippets to remove from those files.
+        """
+        if not response_text:
+            return [], {}
+
+        marker_re = re.compile(
+            r"\[DELETE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n|$)",
+            re.IGNORECASE,
+        )
+        fence_re = re.compile(r"\s*```\w*\s*\r?\n(.*?)\r?\n```", re.DOTALL)
+
+        file_deletions: List[str] = []
+        content_deletions: Dict[str, List[str]] = {}
+
+        for match in marker_re.finditer(response_text):
+            rel_path = match.group(1).strip().replace("\\", "/").lstrip("/")
+            if not rel_path:
+                continue
+            rest = response_text[match.end() :]
+            # Check if a fenced snippet immediately follows (allowing blank lines only,
+            # stopping if another directive/header starts first).
+            fence_match = fence_re.match(rest)
+            if fence_match is not None:
+                snippet = self.clean_code_content(fence_match.group(1))
+                if snippet:
+                    content_deletions.setdefault(rel_path, []).append(snippet)
+                elif rel_path not in file_deletions:
+                    file_deletions.append(rel_path)
+            else:
+                if rel_path not in file_deletions:
+                    file_deletions.append(rel_path)
+
+        return file_deletions, content_deletions

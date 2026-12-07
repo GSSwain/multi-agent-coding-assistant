@@ -62,12 +62,21 @@ class Orchestrator:
         generated_files: Dict[str, str],
         task_name: Optional[str] = None,
         context: Optional[Dict[str, Any]] = None,
+        deleted_files: Optional[List[str]] = None,
     ):
         """Validate if the coder has completed all planned steps via CodeCompletionVerifierAgent."""
         verifier = CodeCompletionVerifierAgent(
             client, repo_path=self.repo_path, allowed_directory=self.allowed_directory
         )
-        return verifier.validate(task_description, spec, generated_files, task_name=task_name)
+        tech_context = context.get("tech_context") if isinstance(context, dict) else None
+        return verifier.validate(
+            task_description,
+            spec,
+            generated_files,
+            task_name=task_name,
+            tech_context=tech_context,
+            deleted_files=deleted_files,
+        )
 
     def _is_gemini_online(self) -> bool:
         return BackendHealthService.is_gemini_online()

@@ -174,7 +174,7 @@ C4Component
 
 ### Stage 2: Coding, Verification, and QA Build/Test Gate (`CodingStage` & `QAStage`)
 
-Parses per-subtask complexity and dependency tags from `spec.md` into a validated `TaskDAG` (`src/maca/task_dag.py`) and executes sub-tasks sequentially in topological order via `SpecCoderAgent` (so every sub-task retains the full spec contract)—routing `SIMPLE` sub-tasks locally to Gemma 4 and escalating only genuinely harder sub-tasks (`MEDIUM`+) via `ModelRouter`, passing completed upstream files forward into downstream sub-tasks and staging incrementally. Standalone `SIMPLE` tasks (skipping specification) use `SimpleCoderAgent` on `plan.md`, and legacy/untagged specs fall back cleanly to single-pass execution. After `CodeCompletionVerifierAgent` confirms planned steps, **`QAEngineerAgent` (`QAStage`)** writes/updates automated tests (requesting Coder revisions via `[NEEDS_CODE_REVISION: ...]` if source code is not test-friendly), runs isolated compile, build, and test execution in a separate process (`src/maca/test_runner.py`), records `.maca/<task>/test_report.md` and `qa.todo`, and loops targeted fixes to Coder or QA until compile, build, and all tests pass—blocking Stage 3 (`ReviewerAgent`) entirely if the QA gate fails.
+Parses per-subtask complexity and dependency tags from `spec.md` into a validated `TaskDAG` (`src/maca/task_dag.py`) and executes sub-tasks sequentially in topological order via `SpecCoderAgent` (writing unit tests alongside source modules as part of implementation, not as an afterthought)—routing `SIMPLE` sub-tasks locally to Gemma 4 and escalating only genuinely harder sub-tasks (`MEDIUM`+) via `ModelRouter`, passing completed upstream files forward into downstream sub-tasks, supporting sandboxed `[DELETE: path]` directives (whole-file or in-file snippet removal confined strictly to the approved workspace), and staging incrementally. Standalone `SIMPLE` tasks (skipping specification) use `SimpleCoderAgent` on `plan.md`, and legacy/untagged specs fall back cleanly to single-pass execution. `CodeCompletionVerifierAgent` runs isolated compilation, build, and unit-test verification (`src/maca/test_runner.py` across Python, Maven, Gradle, Go, Rust, Node) before confirming spec completion so broken builds or failing unit tests loop straight back to Coder immediately. Next, **`QAEngineerAgent` (`QAStage`)** audits test-spec scope completeness against `## Automated Testing Specification`, adds/updates missing integration or edge-case tests (or requests Coder updates via `[NEEDS_CODE_REVISION: ...]`), re-runs isolated build & tests, records `.maca/<task>/test_report.md` and `qa.todo`, and automatically consults `ResearcherAgent` with compiler/runtime errors on retries (`attempt >= 2` or post-rollback)—blocking Stage 3 (`ReviewerAgent`) entirely if compile, build, or any test fails.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -185,8 +185,8 @@ C4Component
         Component(dag_sched, "Task DAG Scheduler", "maca.task_dag", "Topological order &<br/>per-task routing")
         Component(researcher_2, "Researcher", "A2A / Registry", "Official APIs &<br/>testing idioms")
         Component(coder_n, "Coder", "Workflow Step", "SpecCoder (DAG) or<br/>SimpleCoder (plan)")
-        Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
-        Component(qa_n, "QA Engineer & Gate", "maca.agents.qa", "Writes tests & runs<br/>isolated build/test")
+        Component(verify_n, "Completion Verifier", "Workflow Step", "Compiles, runs tests<br/>& checks spec steps")
+        Component(qa_n, "QA Engineer & Gate", "maca.agents.qa", "Audits test scope &<br/>verifies full suite")
         ComponentDb(staging, "Staging & QA Docs", ".maca/<task>/", "staging/*, qa.todo<br/>& test_report.md")
     }
 

@@ -631,6 +631,7 @@ def coder_node(ctx: Context):
             ctx.state["repo_files_content"] = repo_files_content
 
         generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
         effective_task = format_bootstrap_task_description(
             tc.task,
@@ -658,6 +659,8 @@ def coder_node(ctx: Context):
                 banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
                 spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
                 summary_label="finish the task",
+                attempt=max(1, int(ctx.state.get("verify_attempt", 1))),
+                deleted_files=deleted_files,
             )
             ctx.state["nudge_prompt"] = None
         else:
@@ -677,6 +680,7 @@ def coder_node(ctx: Context):
                     task_context=tc,
                     model_override=ctx.state.get("model_override"),
                     subtasks=subtasks,
+                    deleted_files=deleted_files,
                 )
                 ctx.state["subtask_executions"] = list(tc.subtask_executions)
                 _update_store(
@@ -692,7 +696,7 @@ def coder_node(ctx: Context):
                     f"[bold yellow]{coder_label} Agent is implementing the solution...",
                     spinner="dots",
                 ):
-                    generated_files, file_blocks, _ = rt.coding_stage.run_coder_step(
+                    generated_files, file_blocks, coder_resp = rt.coding_stage.run_coder_step(
                         coder_type=coder_type,
                         task_description=effective_task,
                         plan=plan,
@@ -702,6 +706,14 @@ def coder_node(ctx: Context):
                         model_name=model_name,
                         task_context=tc,
                     )
+                rt.coding_stage.apply_deletions_from_response(
+                    response_text=coder_resp,
+                    updated_files=generated_files,
+                    generated_files=generated_files,
+                    repo_files_content=repo_files_content,
+                    task_context=tc,
+                    deleted_files=deleted_files,
+                )
                 if generated_files:
                     rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
                 tc.refresh_todo_status()
@@ -713,6 +725,7 @@ def coder_node(ctx: Context):
                 )
 
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         ctx.state["file_blocks"] = file_blocks
         ctx.state["coder_type"] = coder_type
         _save_task_context(ctx, tc)
@@ -745,13 +758,19 @@ def verify_completion_node(ctx: Context):
         console.print(
             f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
         )
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+        verify_kwargs: Dict[str, Any] = {
+            "task_name": tc.task_name,
+            "context": tc.to_dict(),
+        }
+        if deleted_files:
+            verify_kwargs["deleted_files"] = deleted_files
         is_done, feedback = rt.orchestrator._is_coder_done(
             client,
             build_verify_task_description(tc, tc.task),
             spec,
             generated_files,
-            task_name=tc.task_name,
-            context=tc.to_dict(),
+            **verify_kwargs,
         )
         tc.refresh_todo_status()
         tc.update_agent(
@@ -852,6 +871,7 @@ def qa_test_node(ctx: Context):
                 subtitle="Writing tests and verifying compile, build, and automated tests before review",
             )
 
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
             task_description=tc.task,
             spec=spec,
@@ -862,6 +882,7 @@ def qa_test_node(ctx: Context):
             attempt=qa_attempt + 1,
             qa_feedback=qa_feedback,
             allow_code_revision_before_run=allow_pre_rev,
+            deleted_files=deleted_files,
         )
         ctx.state["qa_feedback"] = ""
         ctx.state["qa_allow_pre_revision"] = False
@@ -1035,6 +1056,7 @@ def coder_qa_fix_node(ctx: Context):
     spec = str(ctx.state.get("spec") or plan)
     coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
     generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
     file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
     repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
     diagnosis: Dict[str, Any] = dict(ctx.state.get("qa_diagnosis") or {})
@@ -1054,6 +1076,7 @@ def coder_qa_fix_node(ctx: Context):
         )
         nudge_prompt = build_qa_code_fix_nudge(diagnosis, last_output)
         compact_spec = spec[:1800] if len(spec) > 1800 else spec
+        is_scope_update = "test scope" in str(diagnosis.get("root_cause") or "").lower()
         updated_blocks = rt.coding_stage.nudge_coder(
             coder_type=coder_type,
             task_description=effective_task,
@@ -1070,11 +1093,13 @@ def coder_qa_fix_node(ctx: Context):
             banner="[bold yellow]QA Engineer requested source code fixes — nudging Coder Agent...[/bold yellow]",
             spinner_text="[bold yellow]Coder Agent is fixing QA build/test failures...",
             summary_label="fix QA build/test failures",
-            exclude_test_files=True,
+            exclude_test_files=not is_scope_update,
             attempt=max(1, int(ctx.state.get("qa_attempt", 1))),
+            deleted_files=deleted_files,
         )
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         _save_task_context(ctx, tc)
         return {"stage": "qa_code_fixed", "files": sorted(generated_files.keys())}
 
@@ -1199,6 +1224,7 @@ def coder_revision_node(ctx: Context):
     spec = str(ctx.state.get("spec") or plan)
     coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
     generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
     file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
     repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
     reviewer_response = str(ctx.state.get("review_feedback") or "")
@@ -1231,9 +1257,12 @@ def coder_revision_node(ctx: Context):
             banner="[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]",
             spinner_text="[bold yellow]Coder Agent is applying corrections...",
             summary_label="address Reviewer concerns",
+            attempt=max(1, int(ctx.state.get("review_attempt", 1))),
+            deleted_files=deleted_files,
         )
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         # Reset QA attempt counter and best snapshot so Reviewer changes re-verify cleanly
         ctx.state["qa_attempt"] = 0
         ctx.state["qa_allow_pre_revision"] = False
@@ -1266,6 +1295,7 @@ def promote_and_finalize_node(ctx: Context):
             "maca.file_count": len(generated_files),
         },
     ):
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         if is_approved:
             if generated_files:
                 rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
@@ -1274,6 +1304,12 @@ def promote_and_finalize_node(ctx: Context):
                 sandbox_read_only=config.SANDBOX_READ_ONLY,
                 clean_staging=True,
             )
+            if deleted_files:
+                _, delete_records = rt.orchestrator.workspace.apply_deletions(
+                    deleted_files,
+                    sandbox_read_only=config.SANDBOX_READ_ONLY,
+                )
+                promoted_records = list(promoted_records) + list(delete_records)
             if hasattr(rt.orchestrator.display, "show_promoted_files"):
                 rt.orchestrator.display.show_promoted_files(
                     promoted_records, rt.orchestrator.repo_path, config.SANDBOX_READ_ONLY

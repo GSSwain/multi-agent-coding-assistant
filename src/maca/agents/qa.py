@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from maca.agents.base import BaseAgent
 from maca.delta_context import build_delta_file_context
@@ -215,28 +215,129 @@ class QAEngineerAgent(BaseAgent):
     def _select_testable_modules(source_files: Dict[str, str]) -> List[str]:
         """Return substantive production modules worth dedicated per-module test files."""
         code_files = QAEngineerAgent._filter_code_files(source_files)
-        code_exts = (".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rs")
+        code_exts = (".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".go", ".rs")
         selected: List[str] = []
         for fp in sorted(code_files.keys()):
             lower = fp.lower()
             if not lower.endswith(code_exts):
                 continue
             basename = lower.rsplit("/", 1)[-1]
-            line_count = len((code_files[fp] or "").splitlines())
+            body = code_files[fp] or ""
+            line_count = len(body.splitlines())
             if basename == "__init__.py" and line_count < 30:
                 continue
             if basename in {"exceptions.py", "errors.py", "constants.py"} and line_count < 25:
                 continue
+            if lower.endswith((".java", ".kt")):
+                # Skip thin Java/Kotlin DTOs, repository interfaces, exceptions, enums, and main apps
+                if (
+                    any(
+                        seg in lower
+                        for seg in ("/dto/", "/model/", "/entity/", "/repository/", "/exception/")
+                    )
+                    and line_count < 60
+                ):
+                    continue
+                if basename.endswith("application.java") and line_count < 30:
+                    continue
+                if (
+                    "public enum " in body
+                    or "public record " in body
+                    or "public interface " in body
+                ) and line_count < 45:
+                    continue
             selected.append(fp)
         return selected
 
     @staticmethod
     def _suggested_test_path(source_path: str) -> str:
-        """Suggest a clean test filename for a source module path."""
-        stem = source_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        if source_path.lower().endswith(".py"):
+        """Suggest an idiomatic test filename for a source module path."""
+        norm = source_path.replace("\\", "/")
+        stem = norm.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        lower = norm.lower()
+        if lower.endswith(".py"):
             return f"tests/test_{stem}.py"
+        if lower.endswith(".java"):
+            if "src/main/java/" in norm:
+                rel = norm.split("src/main/java/", 1)[1]
+                pkg_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                return (
+                    f"src/test/java/{pkg_dir}/{stem}Test.java"
+                    if pkg_dir
+                    else f"src/test/java/{stem}Test.java"
+                )
+            return f"src/test/java/{stem}Test.java"
+        if lower.endswith(".go"):
+            return f"{norm[:-3]}_test.go"
         return f"tests/test_{stem}"
+
+    def audit_test_coverage(
+        self,
+        task_description: str,
+        spec: str,
+        source_files: Dict[str, str],
+        existing_tests: Dict[str, str],
+        *,
+        task_name: Optional[str] = None,
+        attempt: int = 1,
+    ) -> Tuple[Dict[str, str], Optional[str], str]:
+        """Audit existing Coder-written tests for scope completeness against the test spec.
+
+        Returns ``(added_or_updated_tests, code_revision_request, raw_response)``.
+        If existing tests already cover all scenarios in ``## Automated Testing Specification``,
+        returns ``({}, None, "SCOPE_COMPLETE")``.
+        """
+        compact_spec = self._extract_compact_spec(spec, max_chars=2200)
+        code_sources = self._filter_code_files(source_files)
+        source_summaries: Dict[str, str] = {}
+        for fp, content in sorted(code_sources.items()):
+            summary = summarize_file_source(fp, content, max_lines=25)
+            source_summaries[fp] = summary if summary else content[:600]
+        test_summaries: Dict[str, str] = {}
+        for fp, content in sorted(existing_tests.items()):
+            summary = summarize_file_source(fp, content, max_lines=35)
+            test_summaries[fp] = summary if summary else content[:1000]
+
+        system_instruction = (
+            "You are a QA Engineer Agent reviewing automated test scope completeness against "
+            "`## Automated Testing Specification`.\n"
+            "The Coder has already implemented source modules and unit tests that compile and pass.\n"
+            "Your job is NOT to rewrite passing unit tests from scratch — instead:\n"
+            "1. Check whether all critical scenarios (happy paths, edge cases, error handling, "
+            "integration/API/concurrency tests) from the Automated Testing Specification are covered.\n"
+            "2. If test scope is already complete and solid, respond with ONLY: `SCOPE_COMPLETE`.\n"
+            "3. If important test scenarios are missing or weak, EITHER:\n"
+            "   - Emit ONLY the additional/updated test file(s) using `[FILE: path]` format (never overwrite production source files), OR\n"
+            "   - Emit `[NEEDS_CODE_REVISION: <concise instructions>]` to ask the Coder to add/update tests or improve testability."
+        )
+        prompt = (
+            f"User Task: {task_description}\n\n"
+            f"Automated Testing Specification:\n{compact_spec}"
+            f"{self._format_files(source_summaries, heading='Production Source Modules (Summaries)')}"
+            f"{self._format_files(test_summaries, heading='Existing Automated Tests (Summaries)')}\n\n"
+            "Evaluate test scope completeness. Respond with `SCOPE_COMPLETE` if covered, or emit "
+            "only the missing test file(s) (`[FILE: ...]`) and/or `[NEEDS_CODE_REVISION: ...]`."
+        )
+        response = self._generate(
+            prompt,
+            system_instruction,
+            phase="qa_test_plan",
+            attempt=attempt,
+        ).strip()
+        if response.upper().startswith("SCOPE_COMPLETE"):
+            return {}, None, response
+
+        parsed = self.parse_files(response)
+        added_tests = {
+            fp: content
+            for fp, content in parsed.items()
+            if is_test_file_path(fp) or fp not in source_files
+        }
+        rev_match = _CODE_REVISION_RE.search(response)
+        code_revision = rev_match.group(1).strip() if rev_match else None
+        if code_revision and code_revision.lower() in {"none", "n/a", "no"}:
+            code_revision = None
+        return added_tests, code_revision, response
 
     def generate_tests(
         self,
@@ -250,10 +351,17 @@ class QAEngineerAgent(BaseAgent):
         attempt: int = 1,
     ) -> Tuple[Dict[str, str], Optional[str], str]:
         """Author or revise automated tests and optionally request a source-code revision."""
-        research_trace = (
-            None
-            if failure_feedback
-            else self.consult_researcher(
+        if failure_feedback and attempt >= 2:
+            # Option 1: Automatic error-driven Researcher lookup on retries (attempt >= 2)
+            err_excerpt = " ".join(failure_feedback.strip().splitlines())[:400]
+            research_trace = self.consult_researcher(
+                query=f"Fix test failure for {task_description[:160]}: {err_excerpt}",
+                stage="qa_fix_retry",
+                context_summary=failure_feedback[:1500],
+                task_name=task_name,
+            )
+        elif not failure_feedback:
+            research_trace = self.consult_researcher(
                 query=(
                     f"Idiomatic automated testing patterns and assertions for: {task_description}"
                 ),
@@ -261,7 +369,8 @@ class QAEngineerAgent(BaseAgent):
                 context_summary=", ".join(sorted(source_files.keys())),
                 task_name=task_name,
             )
-        )
+        else:
+            research_trace = None
         research_block = (
             f"\n\n{format_research_context(research_trace)}" if research_trace is not None else ""
         )
@@ -427,6 +536,7 @@ class QAEngineerAgent(BaseAgent):
         tech_context: Optional[Dict[str, Any]] = None,
         timeout_seconds: float = 60.0,
         require_tests_run: bool = True,
+        deleted_files: Optional[Sequence[str]] = None,
     ) -> BuildTestResult:
         """Execute compile, build, and automated tests in an isolated subprocess sandbox."""
         return run_build_and_tests(
@@ -436,6 +546,7 @@ class QAEngineerAgent(BaseAgent):
             tech_context=tech_context,
             timeout_seconds=timeout_seconds,
             require_tests_run=require_tests_run,
+            deleted_files=deleted_files,
         )
 
     def diagnose_failure(
@@ -485,6 +596,18 @@ class QAEngineerAgent(BaseAgent):
         code_files = self._filter_code_files(generated_files)
         delta_files = build_delta_file_context({}, code_files, combined_err)
         relevant_files = delta_files if delta_files else code_files
+        research_block = ""
+        if attempt >= 2:
+            # Option 1: Automatic error-driven Researcher lookup on repeated failures
+            err_excerpt = " ".join(combined_err.splitlines()[:12])[:400]
+            diag_trace = self.consult_researcher(
+                query=f"Diagnose build/test error in {task_description[:160]}: {err_excerpt}",
+                stage="qa_diagnose_retry",
+                context_summary=combined_err[-1500:],
+                task_name=task_name,
+            )
+            if diag_trace is not None:
+                research_block = f"\n\n{format_research_context(diag_trace)}"
         prompt = (
             f"User Task: {task_description}\n\n"
             f"Specification Excerpt:\n{self._extract_compact_spec(spec, max_chars=900)}\n\n"
@@ -492,6 +615,7 @@ class QAEngineerAgent(BaseAgent):
             f"Command: {test_result.test_command}\n"
             f"Exit Code: {test_result.exit_code}\n\n"
             f"Failure Output:\n{combined_err[-4000:]}"
+            f"{research_block}"
             f"{self._format_files(relevant_files, heading='Relevant Staged Code & Test Files')}\n\n"
             "Return ONLY raw valid JSON (no prose outside JSON; escape newlines as \\n inside strings) "
             "with keys `target` (`CODER` | `QA` | `BOTH`), `root_cause`, and `fix_instructions`."
