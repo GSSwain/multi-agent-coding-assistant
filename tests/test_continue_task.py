@@ -8,6 +8,7 @@ from maca.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
 from maca.main import handle_continue_intent
 from maca.orchestrator import Orchestrator
 from maca.task_store import TaskStore
+from maca.test_runner import BuildTestResult
 
 
 class ContinueTaskTests(unittest.TestCase):
@@ -208,9 +209,15 @@ class ContinueTaskTests(unittest.TestCase):
                 ),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
                 mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
+                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
                 mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
                 mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
             ):
+                qa_inst = mock_qa_cls.return_value
+                qa_inst.generate_tests.return_value = ({"test_app.py": "pass"}, None, "ok")
+                qa_inst.run_tests.return_value = BuildTestResult(
+                    compiled=True, built=True, tests_passed=True, tests_run=1, summary="OK"
+                )
                 coder_inst = mock_coder_cls.return_value
                 coder_inst.run.return_value = "[FILE: app.py]\nprint('hello')\n"
                 coder_inst.parse_files.return_value = {"app.py": "print('hello')\n"}

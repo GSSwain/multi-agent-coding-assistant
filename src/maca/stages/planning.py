@@ -500,6 +500,17 @@ class PlanningStage:
                 task_name=task_context.task_name,
             )
 
+        if not _is_mock(spec_cls) and "automated testing specification" not in str(spec).lower():
+            qa_stage = getattr(getattr(self.orch, "pipeline", None), "qa_stage", None)
+            if qa_stage is not None:
+                spec = qa_stage.enrich_spec_with_test_plan(
+                    task_description=task_description,
+                    plan=plan,
+                    spec=str(spec),
+                    client=client,
+                    task_context=task_context,
+                )
+
         spec_rel_path = os.path.join(".maca", task_context.task_name, "spec.md")
         self.orch.workspace.write_file(spec_rel_path, spec)
         self.orch.display.show_spec(spec, os.path.join(self.orch.repo_path, spec_rel_path))

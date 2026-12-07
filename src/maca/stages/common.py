@@ -66,6 +66,30 @@ def build_review_revision_nudge(reviewer_response: str) -> str:
     )
 
 
+def build_qa_code_fix_nudge(diagnosis: Dict[str, Any], test_output: str = "") -> str:
+    """Build the nudge prompt asking the Coder to fix compile/build/test or testability issues."""
+    root_cause = str(diagnosis.get("root_cause") or "Build or automated tests failed.")
+    fix_instructions = str(diagnosis.get("fix_instructions") or "").strip()
+    output_block = (
+        f"\n\nBuild / Test Execution Output:\n{test_output.strip()[-3200:]}"
+        if test_output.strip()
+        else ""
+    )
+    return (
+        "The QA Engineer ran compile, build, and automated tests (or reviewed testability) and "
+        "found issues in the production source code that MUST be fixed before code review.\n\n"
+        f"Root Cause: {root_cause}\n\n"
+        f"Required Fixes:\n{fix_instructions}"
+        f"{output_block}\n\n"
+        "STRICT FIX RULES:\n"
+        "1. ONLY output `[FILE: path]` blocks for the specific production source file(s) that need fixing.\n"
+        "2. Do NOT output or modify automated test files (`tests/...`, `test_*.py`) — QA owns tests.\n"
+        "3. Do NOT rewrite unrelated passing modules, rename existing public methods/classes, "
+        "or remove default parameter values that existing passing tests depend on.\n"
+        "4. Preserve all passing behavior and output complete, valid file contents for each edited source file."
+    )
+
+
 def _is_mock(obj: Any) -> bool:
     """Helper to detect if a class or function has been patched with unittest.mock."""
     return (

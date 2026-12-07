@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from google.adk.agents.context import Context
 from google.adk.events import Event, EventActions
@@ -13,13 +13,14 @@ from google.adk.events.request_input import RequestInput
 from google.adk.workflow import START, Edge, Workflow, node
 
 from maca import maca_config as config
-from maca.context import TaskContext
+from maca.context import TaskContext, bind_task_context
 from maca.models.router import ModelRouter
 from maca.permissions import grant_workspace_permission, has_workspace_permission
 from maca.rich_compat import Console
 from maca.stages.coding import CodingStage
 from maca.stages.common import (
     build_missing_steps_nudge,
+    build_qa_code_fix_nudge,
     build_review_revision_nudge,
     build_verify_task_description,
     format_bootstrap_task_description,
@@ -27,6 +28,7 @@ from maca.stages.common import (
     resolve_task_artifact_path,
 )
 from maca.stages.planning import PlanningStage
+from maca.stages.qa import QAStage
 from maca.stages.review import ReviewStage
 from maca.task_dag import parse_spec_subtasks
 from maca.telemetry import trace_node_span
@@ -53,6 +55,7 @@ class _WorkflowRuntime:
     orchestrator: Any
     planning_stage: PlanningStage
     coding_stage: CodingStage
+    qa_stage: QAStage
     review_stage: ReviewStage
     client: Any = None
     model_name: str = ""
@@ -66,6 +69,7 @@ def register_workflow_runtime(
     orchestrator: Any,
     planning_stage: Optional[PlanningStage] = None,
     coding_stage: Optional[CodingStage] = None,
+    qa_stage: Optional[QAStage] = None,
     review_stage: Optional[ReviewStage] = None,
 ) -> str:
     """Register an Orchestrator & stages for an ADK workflow invocation and return run_id."""
@@ -74,6 +78,7 @@ def register_workflow_runtime(
         orchestrator=orchestrator,
         planning_stage=planning_stage or PlanningStage(orchestrator),
         coding_stage=coding_stage or CodingStage(orchestrator),
+        qa_stage=qa_stage or QAStage(orchestrator),
         review_stage=review_stage or ReviewStage(orchestrator),
     )
     return run_id
@@ -310,7 +315,8 @@ def classify_and_route_node(ctx: Context):
             tc.complexity = complexity
             rt.orchestrator.display.show_complexity(complexity)
         else:
-            complexity = rt.planning_stage.classify_task(task_description, tc)
+            with bind_task_context(tc):
+                complexity = rt.planning_stage.classify_task(task_description, tc)
 
         task_store = getattr(rt.orchestrator, "task_store", None)
         if resuming_record:
@@ -366,7 +372,10 @@ def clarify_node(ctx: Context):
     )
     abs_plan_path = os.path.join(rt.orchestrator.repo_path, plan_rel_path)
 
-    with trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}):
+    with (
+        trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}),
+        bind_task_context(tc),
+    ):
         if is_resume and (os.path.exists(abs_plan_path) or tc.bootstrap_config or tc.tech_context):
             return {"stage": "clarify_skipped_resume"}
 
@@ -412,8 +421,11 @@ def plan_node(ctx: Context):
     )
     abs_plan_path = os.path.join(rt.orchestrator.repo_path, plan_rel_path)
 
-    with trace_node_span(
-        "maca.node.plan", {"maca.task_name": tc.task_name, "maca.complexity": complexity}
+    with (
+        trace_node_span(
+            "maca.node.plan", {"maca.task_name": tc.task_name, "maca.complexity": complexity}
+        ),
+        bind_task_context(tc),
     ):
         if is_resume and os.path.exists(abs_plan_path):
             rt.orchestrator.display.show_step_header(
@@ -475,7 +487,7 @@ def spec_node(ctx: Context):
     )
     abs_spec_path = os.path.join(rt.orchestrator.repo_path, spec_rel_path)
 
-    with trace_node_span("maca.node.spec", {"maca.task_name": tc.task_name}):
+    with trace_node_span("maca.node.spec", {"maca.task_name": tc.task_name}), bind_task_context(tc):
         if is_resume and os.path.exists(abs_spec_path):
             rt.orchestrator.display.show_step_header(
                 "Step 1.5: Resuming with saved technical specification...",
@@ -601,13 +613,16 @@ def coder_node(ctx: Context):
     model_name, client = _ensure_model_client(ctx, rt)
     nudge_prompt = ctx.state.get("nudge_prompt")
 
-    with trace_node_span(
-        "maca.node.coder",
-        {
-            "maca.task_name": tc.task_name,
-            "maca.coder_type": coder_type,
-            "maca.is_nudge": bool(nudge_prompt),
-        },
+    with (
+        trace_node_span(
+            "maca.node.coder",
+            {
+                "maca.task_name": tc.task_name,
+                "maca.coder_type": coder_type,
+                "maca.is_nudge": bool(nudge_prompt),
+            },
+        ),
+        bind_task_context(tc),
     ):
         repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
         if not repo_files_content and not nudge_prompt:
@@ -626,11 +641,12 @@ def coder_node(ctx: Context):
         )
 
         if nudge_prompt:
+            compact_nudge_spec = spec[:3000] if len(spec) > 3000 else spec
             file_blocks = rt.coding_stage.nudge_coder(
                 coder_type=coder_type,
                 task_description=effective_task,
-                plan=plan,
-                spec=spec,
+                plan=plan[:1500] if len(plan) > 1500 else plan,
+                spec=compact_nudge_spec,
                 generated_files=generated_files,
                 file_blocks=file_blocks,
                 repo_files_content=repo_files_content,
@@ -718,10 +734,14 @@ def verify_completion_node(ctx: Context):
     max_attempts = int(ctx.state.get("max_nudge_attempts", MAX_VERIFICATION_ATTEMPTS))
     _, client = _ensure_model_client(ctx, rt)
 
-    with trace_node_span(
-        "maca.node.verify_completion",
-        {"maca.task_name": tc.task_name, "maca.attempt": attempt + 1},
+    with (
+        trace_node_span(
+            "maca.node.verify_completion",
+            {"maca.task_name": tc.task_name, "maca.attempt": attempt + 1},
+        ),
+        bind_task_context(tc),
     ):
+        tc.record_attempt("verify_completion", attempt + 1)
         console.print(
             f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
         )
@@ -791,6 +811,274 @@ def verify_completion_node(ctx: Context):
         )
 
 
+def _qa_result_score(result: Any) -> Tuple[int, int, int, int]:
+    """Rank QA BuildTestResult lexicographically so fix loops stay monotonic."""
+    compiled = 1 if getattr(result, "compiled", False) else 0
+    built = 1 if getattr(result, "built", False) else 0
+    tests_run = int(getattr(result, "tests_run", 0) or 0)
+    failures = int(getattr(result, "failures", 0) or 0)
+    errors = int(getattr(result, "errors", 0) or 0)
+    passed_count = max(0, tests_run - failures - errors)
+    broken = failures + errors
+    return (compiled, built, passed_count, -broken)
+
+
+@node(name="qa_test")
+def qa_test_node(ctx: Context):
+    """Stage 2c: Mandatory QA compile, build & automated test gate before Reviewer engages."""
+    rt = _get_or_create_runtime(ctx)
+    tc = _load_task_context(ctx, rt)
+    plan = str(ctx.state.get("plan") or "")
+    spec = str(ctx.state.get("spec") or plan)
+    generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
+    qa_attempt = int(ctx.state.get("qa_attempt", 0))
+    max_qa_attempts = int(ctx.state.get("max_qa_attempts", config.QA_MAX_ATTEMPTS))
+    qa_feedback = str(ctx.state.get("qa_feedback") or "")
+    allow_pre_rev = bool(ctx.state.get("qa_allow_pre_revision", True))
+    _, client = _ensure_model_client(ctx, rt)
+
+    with (
+        trace_node_span(
+            "maca.node.qa_test",
+            {"maca.task_name": tc.task_name, "maca.attempt": qa_attempt + 1},
+        ),
+        bind_task_context(tc),
+    ):
+        tc.record_attempt("qa_gate", qa_attempt + 1)
+        if qa_attempt == 0:
+            rt.orchestrator.display.show_step_header(
+                "Step 2.5: QA Engineer Build & Test Gate...",
+                subtitle="Writing tests and verifying compile, build, and automated tests before review",
+            )
+
+        verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
+            task_description=tc.task,
+            spec=spec,
+            generated_files=generated_files,
+            client=client,
+            task_context=tc,
+            model_override=ctx.state.get("model_override"),
+            attempt=qa_attempt + 1,
+            qa_feedback=qa_feedback,
+            allow_code_revision_before_run=allow_pre_rev,
+        )
+        ctx.state["qa_feedback"] = ""
+        ctx.state["qa_allow_pre_revision"] = False
+
+        if updated_files:
+            file_blocks = rt.orchestrator.workspace.compute_file_blocks(
+                generated_files, repo_files_content
+            )
+            ctx.state["file_blocks"] = file_blocks
+
+        ctx.state["generated_files"] = generated_files
+        if test_result is not None:
+            ctx.state["qa_report"] = test_result.to_dict()
+        _save_task_context(ctx, tc)
+
+        if verdict == "passed":
+            console.print(
+                "[bold green]QA Gate PASSED: code compiles, builds, and all tests pass! Advancing to Reviewer.[/bold green]"
+            )
+            _update_store(
+                rt,
+                ctx.state.get("task_id"),
+                stage="qa_passed",
+                generated_files=list(generated_files.keys()),
+                qa_report=tc.qa_report or None,
+            )
+            yield Event(
+                actions=EventActions(route="passed"),
+                output={
+                    "stage": "qa_passed",
+                    "attempt": qa_attempt + 1,
+                    "tests_run": test_result.tests_run if test_result else 0,
+                },
+            )
+            return
+
+        if qa_attempt >= max_qa_attempts - 1:
+            console.print(
+                "[bold red]QA Gate FAILED after maximum attempts. Reviewer will NOT be engaged and changes remain in staging.[/bold red]"
+            )
+            ctx.state["qa_failed"] = True
+            ctx.state["is_approved"] = False
+            ctx.state["qa_diagnosis"] = diagnosis or {}
+            _update_store(
+                rt,
+                ctx.state.get("task_id"),
+                stage="qa_failed",
+                generated_files=list(generated_files.keys()),
+                qa_report=tc.qa_report or None,
+            )
+            yield Event(
+                actions=EventActions(route="qa_failed"),
+                output={
+                    "stage": "qa_failed",
+                    "attempt": qa_attempt + 1,
+                    "summary": test_result.summary if test_result else "QA gate failed",
+                },
+            )
+            return
+
+        # Monotonic regression guard: if a fix attempt made compile/build/tests strictly worse
+        # than the best snapshot so far, revert staged files and restore the baseline diagnosis
+        # so subsequent attempts build on the best state instead of spiraling into broken APIs.
+        current_output = (
+            f"{test_result.stdout}\n{test_result.stderr}".strip() if test_result is not None else ""
+        )
+        if test_result is not None:
+            cur_score = _qa_result_score(test_result)
+            best_score_raw = ctx.state.get("qa_best_score")
+            best_files_raw = ctx.state.get("qa_best_files")
+            if (
+                isinstance(best_score_raw, (list, tuple))
+                and len(best_score_raw) == 4
+                and isinstance(best_files_raw, dict)
+                and best_files_raw
+                and cur_score < tuple(best_score_raw)
+            ):
+                best_tuple = tuple(int(x) for x in best_score_raw)
+                best_snapshot = {str(k): str(v) for k, v in best_files_raw.items()}
+                console.print(
+                    "[bold yellow]QA fix regressed test results — reverting to best snapshot "
+                    f"(passed={best_tuple[2]}, broken={-best_tuple[3]}) before next retry.[/bold yellow]"
+                )
+                generated_files.clear()
+                generated_files.update(best_snapshot)
+                rt.orchestrator.workspace.flush_to_staging(tc.task_name, best_snapshot)
+                ctx.state["generated_files"] = generated_files
+                ctx.state["file_blocks"] = rt.orchestrator.workspace.compute_file_blocks(
+                    generated_files, repo_files_content
+                )
+                best_diag = ctx.state.get("qa_best_diagnosis")
+                diagnosis = (
+                    dict(best_diag)
+                    if isinstance(best_diag, dict) and best_diag
+                    else dict(diagnosis or {})
+                )
+                best_out = str(ctx.state.get("qa_best_output") or "")
+                if best_out:
+                    current_output = best_out
+                prev_instr = str(diagnosis.get("fix_instructions") or "").strip()
+                regression_note = (
+                    "REGRESSION WARNING: Your previous edit broke working tests "
+                    f"(regressed from {best_tuple[2]} passing / {-best_tuple[3]} broken to "
+                    f"{cur_score[2]} passing / {-cur_score[3]} broken) and was REVERTED. "
+                    "Make ONLY minimal, targeted fixes to the failing logic without altering "
+                    "working modules, method names, or constructor signatures."
+                )
+                diagnosis["fix_instructions"] = (
+                    f"{regression_note}\n\n{prev_instr}" if prev_instr else regression_note
+                )
+                target = str(diagnosis.get("target") or "CODER").upper()
+                verdict = "fix_tests" if target == "QA" else "fix_code"
+            else:
+                ctx.state["qa_best_score"] = list(cur_score)
+                ctx.state["qa_best_files"] = dict(generated_files)
+                ctx.state["qa_best_diagnosis"] = dict(diagnosis or {})
+                ctx.state["qa_best_output"] = current_output
+
+        ctx.state["qa_attempt"] = qa_attempt + 1
+        ctx.state["qa_diagnosis"] = diagnosis or {}
+        ctx.state["qa_last_output"] = current_output
+
+        if verdict == "fix_tests":
+            raw_fix = str(
+                (diagnosis or {}).get("fix_instructions")
+                or (test_result.summary if test_result else "Fix failing automated tests.")
+            )
+            last_err = str(ctx.state.get("qa_last_output") or "")
+            ctx.state["qa_feedback"] = (
+                f"{raw_fix}\n\nLatest Failing Test Output:\n{last_err[-2000:]}"
+                if last_err
+                else raw_fix
+            )
+            yield Event(
+                actions=EventActions(route="fix_tests"),
+                output={"stage": "qa_fix_tests", "attempt": qa_attempt + 1},
+            )
+            return
+
+        if str((diagnosis or {}).get("target") or "").upper() == "BOTH":
+            raw_fix = str((diagnosis or {}).get("fix_instructions") or "")
+            last_err = str(ctx.state.get("qa_last_output") or "")
+            ctx.state["qa_feedback"] = (
+                f"{raw_fix}\n\nLatest Failing Test Output:\n{last_err[-2000:]}"
+                if last_err
+                else raw_fix
+            )
+        yield Event(
+            actions=EventActions(route="fix_code"),
+            output={"stage": "qa_fix_code", "attempt": qa_attempt + 1},
+        )
+
+
+@node(name="qa_fix_tests")
+def qa_fix_tests_node(ctx: Context):
+    """Stage 2d: Pass QA test-fix feedback cleanly back into qa_test_node."""
+    tc = _load_task_context(ctx, _get_or_create_runtime(ctx))
+    with trace_node_span("maca.node.qa_fix_tests", {"maca.task_name": tc.task_name}):
+        console.print(
+            "[bold yellow]QA Engineer is revising automated tests based on failure diagnosis...[/bold yellow]"
+        )
+        return {"stage": "qa_revising_tests"}
+
+
+@node(name="coder_qa_fix")
+def coder_qa_fix_node(ctx: Context):
+    """Stage 2e: Nudge Coder to fix compile, build, test, or testability issues flagged by QA."""
+    rt = _get_or_create_runtime(ctx)
+    tc = _load_task_context(ctx, rt)
+    plan = str(ctx.state.get("plan") or "")
+    spec = str(ctx.state.get("spec") or plan)
+    coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
+    generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
+    repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
+    diagnosis: Dict[str, Any] = dict(ctx.state.get("qa_diagnosis") or {})
+    last_output = str(ctx.state.get("qa_last_output") or "")
+    model_name, client = _ensure_model_client(ctx, rt)
+
+    with (
+        trace_node_span("maca.node.coder_qa_fix", {"maca.task_name": tc.task_name}),
+        bind_task_context(tc),
+    ):
+        effective_task = format_bootstrap_task_description(
+            tc.task,
+            tc.bootstrap_config,
+            include_root_layout=bool(tc.bootstrap_config),
+            task_context=tc,
+            role="code",
+        )
+        nudge_prompt = build_qa_code_fix_nudge(diagnosis, last_output)
+        compact_spec = spec[:1800] if len(spec) > 1800 else spec
+        updated_blocks = rt.coding_stage.nudge_coder(
+            coder_type=coder_type,
+            task_description=effective_task,
+            plan=plan[:1500] if len(plan) > 1500 else plan,
+            spec=compact_spec,
+            generated_files=generated_files,
+            file_blocks=file_blocks,
+            repo_files_content=repo_files_content,
+            feedback_text=nudge_prompt,
+            nudge_prompt=nudge_prompt,
+            client=client,
+            model_name=model_name,
+            task_context=tc,
+            banner="[bold yellow]QA Engineer requested source code fixes — nudging Coder Agent...[/bold yellow]",
+            spinner_text="[bold yellow]Coder Agent is fixing QA build/test failures...",
+            summary_label="fix QA build/test failures",
+            exclude_test_files=True,
+            attempt=max(1, int(ctx.state.get("qa_attempt", 1))),
+        )
+        ctx.state["file_blocks"] = updated_blocks
+        ctx.state["generated_files"] = generated_files
+        _save_task_context(ctx, tc)
+        return {"stage": "qa_code_fixed", "files": sorted(generated_files.keys())}
+
+
 @node(name="stage_pre_review")
 def stage_pre_review_node(ctx: Context):
     """Stage 3a: Persist staged code changes in .maca/<task>/staging before review."""
@@ -825,10 +1113,14 @@ def reviewer_node(ctx: Context):
     max_attempts = int(ctx.state.get("max_review_attempts", MAX_REVIEW_ATTEMPTS))
     model_name, client = _ensure_model_client(ctx, rt)
 
-    with trace_node_span(
-        "maca.node.reviewer",
-        {"maca.task_name": tc.task_name, "maca.attempt": r_attempt + 1},
+    with (
+        trace_node_span(
+            "maca.node.reviewer",
+            {"maca.task_name": tc.task_name, "maca.attempt": r_attempt + 1},
+        ),
+        bind_task_context(tc),
     ):
+        tc.record_attempt("review", r_attempt + 1)
         console.print(
             f"[bold yellow]Running Reviewer Agent (Attempt {r_attempt + 1})...[/bold yellow]"
         )
@@ -912,7 +1204,10 @@ def coder_revision_node(ctx: Context):
     reviewer_response = str(ctx.state.get("review_feedback") or "")
     model_name, client = _ensure_model_client(ctx, rt)
 
-    with trace_node_span("maca.node.coder_revision", {"maca.task_name": tc.task_name}):
+    with (
+        trace_node_span("maca.node.coder_revision", {"maca.task_name": tc.task_name}),
+        bind_task_context(tc),
+    ):
         effective_task = format_bootstrap_task_description(
             tc.task,
             tc.bootstrap_config,
@@ -939,6 +1234,13 @@ def coder_revision_node(ctx: Context):
         )
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
+        # Reset QA attempt counter and best snapshot so Reviewer changes re-verify cleanly
+        ctx.state["qa_attempt"] = 0
+        ctx.state["qa_allow_pre_revision"] = False
+        ctx.state["qa_best_score"] = None
+        ctx.state["qa_best_files"] = None
+        ctx.state["qa_best_diagnosis"] = None
+        ctx.state["qa_best_output"] = ""
         _save_task_context(ctx, tc)
         return {"stage": "revised", "files": sorted(generated_files.keys())}
 
@@ -987,11 +1289,23 @@ def promote_and_finalize_node(ctx: Context):
                 task_description=tc.task,
             )
 
-        rt.orchestrator.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)
+        if is_approved:
+            rt.orchestrator.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)
+        elif hasattr(rt.orchestrator.display, "show_task_failed"):
+            fail_reason = (
+                "QA Build & Test Gate failed; files remain in staging and were not promoted."
+                if ctx.state.get("qa_failed")
+                else "Code review did not approve changes; files remain in staging."
+            )
+            rt.orchestrator.display.show_task_failed(fail_reason)
         files_list = ", ".join(generated_files.keys()) if generated_files else "None"
         _record_conversation_summary(rt.orchestrator, tc, plan, files_list, is_approved=is_approved)
 
-        final_status = "completed" if is_approved else "revision_failed"
+        final_status = (
+            "completed"
+            if is_approved
+            else ("qa_failed" if ctx.state.get("qa_failed") else "revision_failed")
+        )
         _update_store(
             rt,
             task_id,
@@ -1041,10 +1355,20 @@ def create_maca_workflow(name: str = "maca_workflow") -> Workflow:
             Edge(from_node=spec_approval_hitl_node, to_node=coder_node, route="approved"),
             Edge(from_node=coder_node, to_node=verify_completion_node),
             Edge(from_node=verify_completion_node, to_node=coder_node, route="nudge"),
-            Edge(from_node=verify_completion_node, to_node=stage_pre_review_node, route="done"),
+            Edge(from_node=verify_completion_node, to_node=qa_test_node, route="done"),
+            Edge(from_node=qa_test_node, to_node=coder_qa_fix_node, route="fix_code"),
+            Edge(from_node=coder_qa_fix_node, to_node=qa_test_node),
+            Edge(from_node=qa_test_node, to_node=qa_fix_tests_node, route="fix_tests"),
+            Edge(from_node=qa_fix_tests_node, to_node=qa_test_node),
+            Edge(from_node=qa_test_node, to_node=stage_pre_review_node, route="passed"),
+            Edge(
+                from_node=qa_test_node,
+                to_node=promote_and_finalize_node,
+                route="qa_failed",
+            ),
             Edge(from_node=stage_pre_review_node, to_node=reviewer_node),
             Edge(from_node=reviewer_node, to_node=coder_revision_node, route="revise"),
-            Edge(from_node=coder_revision_node, to_node=reviewer_node),
+            Edge(from_node=coder_revision_node, to_node=qa_test_node),
             Edge(from_node=reviewer_node, to_node=promote_and_finalize_node, route="done"),
         ],
     )

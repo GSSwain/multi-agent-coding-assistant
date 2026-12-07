@@ -119,6 +119,8 @@ SELECTED_OLLAMA_FLASH_ATTENTION="1"
 SELECTED_TOTAL_MEM_GB=""
 SELECTED_OS_HEADROOM_GB="$HEADROOM_GB"
 SELECTED_MODEL_BUDGET_GB=""
+SELECTED_SUPPORTED="1"
+SELECTED_REASON=""
 
 SELECTOR_USED=0
 if [ -n "$PYTHON_BIN" ] && [ -f "$SELECTOR_SCRIPT" ]; then
@@ -126,7 +128,9 @@ if [ -n "$PYTHON_BIN" ] && [ -f "$SELECTOR_SCRIPT" ]; then
   if [ -n "$CLI_MODEL" ]; then
     SELECTOR_ARGS+=("--model" "$CLI_MODEL")
   fi
-  if SELECTOR_OUT="$("$PYTHON_BIN" "$SELECTOR_SCRIPT" "${SELECTOR_ARGS[@]}" 2>/dev/null)"; then
+  SELECTOR_RC=0
+  SELECTOR_OUT="$("$PYTHON_BIN" "$SELECTOR_SCRIPT" "${SELECTOR_ARGS[@]}" 2>/dev/null)" || SELECTOR_RC=$?
+  if [ -n "$SELECTOR_OUT" ]; then
     while IFS='=' read -r key val; do
       [ -z "$key" ] && continue
       key="${key#export }"
@@ -143,9 +147,15 @@ if [ -n "$PYTHON_BIN" ] && [ -f "$SELECTOR_SCRIPT" ]; then
         SELECTED_TOTAL_MEM_GB) SELECTED_TOTAL_MEM_GB="$val" ;;
         SELECTED_OS_HEADROOM_GB) SELECTED_OS_HEADROOM_GB="$val" ;;
         SELECTED_MODEL_BUDGET_GB) SELECTED_MODEL_BUDGET_GB="$val" ;;
+        SELECTED_SUPPORTED) SELECTED_SUPPORTED="$val" ;;
+        SELECTED_REASON) SELECTED_REASON="$val" ;;
       esac
     done <<< "$SELECTOR_OUT"
-    if [ -n "$SELECTED_OLLAMA_MODEL" ]; then
+    if [ "$SELECTED_SUPPORTED" = "0" ] || [ "$SELECTOR_RC" -eq 2 ]; then
+      echo "Error: ${SELECTED_REASON:-Insufficient system memory (<6 GB): please use a machine with at least 8 GB RAM.}" >&2
+      exit 1
+    fi
+    if [ "$SELECTOR_RC" -eq 0 ] && [ -n "$SELECTED_OLLAMA_MODEL" ]; then
       SELECTOR_USED=1
     fi
   fi
@@ -161,29 +171,35 @@ if [ "$SELECTOR_USED" -ne 1 ]; then
     SELECTED_MODEL_BUDGET_GB="$(LC_ALL=C awk -v t="$SELECTED_TOTAL_MEM_GB" -v h="$HEADROOM_GB" 'BEGIN { b = t - h; if (b < 0) b = 0; printf "%.1f", b }')"
     TIER_RESULT="$(LC_ALL=C awk -v t="$SELECTED_TOTAL_MEM_GB" -v h="$HEADROOM_GB" 'BEGIN {
       eff = t - (h - 10.0)
-      if (eff >= 40.0) {
-        print "gemma4:26b-a4b-it-q8_0 32768"
-      } else if (eff >= 28.0) {
-        print "gemma4:26b 16384"
-      } else if (eff >= 12.0) {
-        print "gemma4:e4b 16384"
+      if (eff < 6.0) {
+        print "UNSUPPORTED 0"
+      } else if (eff > 36.0) {
+        print "gemma4:31b-it-q4_K_M 131072"
+      } else if (eff > 24.0) {
+        print "gemma4:26b-a4b-it-q4_K_M 65536"
+      } else if (eff > 10.0) {
+        print "gemma4:12b-it-q4_K_M 32768"
+      } else if (eff >= 8.0) {
+        print "gemma4:e4b-it-q4_K_M 16384"
       } else {
-        print "gemma4:e2b 8192"
+        print "gemma4:e2b-it-q4_K_M 16384"
       }
     }')"
     read -r TIER_MODEL TIER_NUM_CTX <<< "$TIER_RESULT"
   else
     SELECTED_MODEL_BUDGET_GB=""
-    TIER_MODEL="gemma4:e2b"
-    if [ -n "$CLI_MODEL" ]; then
-      TIER_NUM_CTX="16384"
-    else
-      TIER_NUM_CTX="8192"
-    fi
+    TIER_MODEL="gemma4:e2b-it-q4_K_M"
+    TIER_NUM_CTX="16384"
   fi
 
   if [ -n "$CLI_MODEL" ]; then
     SELECTED_OLLAMA_MODEL="$CLI_MODEL"
+    if [ "${TIER_NUM_CTX:-0}" -lt 16384 ]; then
+      TIER_NUM_CTX="16384"
+    fi
+  elif [ "$TIER_MODEL" = "UNSUPPORTED" ]; then
+    echo "Error: Insufficient system memory (${SELECTED_TOTAL_MEM_GB} GB < 6 GB): do not run a local Gemma 4 model on this machine. Please use a machine with at least 8 GB RAM." >&2
+    exit 1
   else
     SELECTED_OLLAMA_MODEL="$TIER_MODEL"
   fi
@@ -209,7 +225,7 @@ case "${SELECTED_OLLAMA_FLASH_ATTENTION:-1}" in
 esac
 
 SELECTED_OLLAMA_KV_CACHE_TYPE="${SELECTED_OLLAMA_KV_CACHE_TYPE:-q8_0}"
-SELECTED_OLLAMA_NUM_CTX="${SELECTED_OLLAMA_NUM_CTX:-8192}"
+SELECTED_OLLAMA_NUM_CTX="${SELECTED_OLLAMA_NUM_CTX:-16384}"
 
 export OLLAMA_FLASH_ATTENTION="$SELECTED_OLLAMA_FLASH_ATTENTION"
 export OLLAMA_KV_CACHE_TYPE="$SELECTED_OLLAMA_KV_CACHE_TYPE"

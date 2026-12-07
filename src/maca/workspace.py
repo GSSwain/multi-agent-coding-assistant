@@ -458,6 +458,12 @@ class WorkspaceManager:
             **details,
         }
         task_data["current_stage"] = stage
+        ctx_payload = details.get("context")
+        if isinstance(ctx_payload, dict):
+            if isinstance(ctx_payload.get("execution_stats"), dict):
+                task_data["execution_stats"] = ctx_payload["execution_stats"]
+            if isinstance(ctx_payload.get("model_calls"), list):
+                task_data["model_calls"] = ctx_payload["model_calls"]
 
         # Write JSON meta file
         with open(meta_file, "w", encoding="utf-8") as f:

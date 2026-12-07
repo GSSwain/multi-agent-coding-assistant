@@ -18,6 +18,7 @@ from maca.stages.common import (
     record_step_progress,
 )
 from maca.task_dag import SubTask, TaskDAG, parse_spec_subtasks
+from maca.test_runner import is_test_file_path
 from maca.todo import read_todo_file, write_todo_file
 
 console = Console()
@@ -81,6 +82,10 @@ class CodingStage:
         model_name: str,
         task_context: TaskContext,
         nudge: Optional[str] = None,
+        skip_research: bool = False,
+        complexity: Optional[str] = None,
+        phase: Optional[str] = None,
+        attempt: int = 1,
     ) -> Tuple[Dict[str, str], Dict[str, Any], str]:
         simple_coder_cls = _get_orch_attr("SimpleCoderAgent", SimpleCoderAgent)
         spec_coder_cls = _get_orch_attr("SpecCoderAgent", SpecCoderAgent)
@@ -103,6 +108,15 @@ class CodingStage:
 
         effective_task = task_description if not nudge else f"{task_description}\n\nNudge: {nudge}"
 
+        run_extra: Dict[str, Any] = {}
+        if skip_research:
+            run_extra["skip_research"] = True
+        if complexity:
+            run_extra["complexity"] = complexity
+        if phase:
+            run_extra["phase"] = phase
+        if attempt > 1:
+            run_extra["attempt"] = attempt
         if coder_type == "SIMPLE":
             coder_response = coder.run(
                 task_description=effective_task,
@@ -111,6 +125,7 @@ class CodingStage:
                 history=self.orch.conversation_history,
                 task_name=task_context.task_name,
                 nudge=nudge,
+                **run_extra,
             )
         else:
             coder_response = coder.run(
@@ -120,6 +135,7 @@ class CodingStage:
                 history=self.orch.conversation_history,
                 task_name=task_context.task_name,
                 nudge=nudge,
+                **run_extra,
             )
         files = coder.parse_files(coder_response)
         file_blocks = self.orch.workspace.compute_file_blocks(files, repo_files_content)
@@ -168,6 +184,9 @@ class CodingStage:
         banner: str,
         spinner_text: str,
         summary_label: str,
+        skip_research: bool = True,
+        exclude_test_files: bool = False,
+        attempt: int = 1,
     ) -> Dict[str, Any]:
         """Run a delta-context coder follow-up pass and merge any updated files."""
         delta_files = build_delta_file_context(repo_files_content, generated_files, feedback_text)
@@ -183,7 +202,16 @@ class CodingStage:
                 model_name=model_name,
                 task_context=task_context,
                 nudge=nudge_prompt,
+                skip_research=skip_research,
+                phase="fix",
+                attempt=attempt,
             )
+            if exclude_test_files and updated_files:
+                updated_files = {
+                    fp: content
+                    for fp, content in updated_files.items()
+                    if not is_test_file_path(fp)
+                }
             if updated_files:
                 return self.apply_coder_update(
                     updated_files=updated_files,
@@ -435,6 +463,7 @@ class CodingStage:
                 f"[bold yellow]Executing {subtask.id} ({subtask.complexity} -> {sub_model_name})...",
                 spinner="dots",
             ):
+                # Consult Researcher once on T1 and reuse findings across T2..TN to avoid redundant lookups
                 sub_files, _, sub_response = self.run_coder_step(
                     coder_type=sub_coder_type,
                     task_description=subtask_prompt,
@@ -444,6 +473,8 @@ class CodingStage:
                     client=sub_client,
                     model_name=sub_model_name,
                     task_context=task_context,
+                    skip_research=(idx > 1),
+                    complexity=subtask.complexity,
                 )
 
             last_response = sub_response

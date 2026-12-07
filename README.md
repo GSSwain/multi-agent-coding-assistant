@@ -16,13 +16,14 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Medium:** Google Gemini 4 Hydrogen (`gemini-4-hydrogen`), falling back to Claude → local Gemma.
   - **Complex / Very Complex:** Anthropic Claude (`claude-opus-5-5`), falling back to Gemini 4 Neon (`gemini-4-neon`) → local Gemma.
   - **Per-subtask local-first DAG:** `SpecAgent` annotates discrete sub-tasks (`T1`, `T2`, …) with `[COMPLEXITY: ...]`, `[DEPENDS: ...]`, and `[FILES: ...]` in `spec.md` (editable during HITL approval). `TaskDAG` executes sub-tasks sequentially in topological dependency order via `SpecCoder`, keeping routine `SIMPLE` sub-tasks local on Gemma 4 with full spec context even within larger `MEDIUM`/`COMPLEX` specs.
-- **8-Agent autonomous workflow with point-to-point research:**
+- **9-Agent autonomous workflow with point-to-point research & mandatory QA gate:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
   - **Clarifier & Agentic Brownfield Discovery** (`TechDiscoveryAgent` analyzes file-type counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles to identify primary tech & frameworks, cached in `.maca/repo-tech.md` with strict version fidelity and user confirmation on ambiguous prompts; greenfield framework Q&A uses 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
   - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries via `httpx` + `markitdown` without permission prompts, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
-  - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + human approval gate for `MEDIUM`+)
+  - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + `QAEngineer` `Automated Testing Specification` + human approval gate for `MEDIUM`+)
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
-  - **Reviewer** (line-block audit of `.maca/<task>/staging/` ↔ revision loop → atomic workspace promotion)
+  - **QA Engineer** (`QAEngineerAgent` writes tests, can request Coder testability revisions, consults `Researcher` for testing best practices/commands, and executes isolated subprocess compile + build + test checks in `.maca/<task>/test_report.md` before Reviewer is ever engaged)
+  - **Reviewer** (audits both source and test code in `.maca/<task>/staging/` ↔ revision + QA re-verification loop → atomic workspace promotion)
 - **Model-cutoff awareness & pre-flight token budgeting:** compares both greenfield and detected brownfield versions against the active model's training cutoff, injects concise version-specific official examples into every agent when post-cutoff, compacts older conversation turns, and enforces head+tail context budgets via Ollama `/api/show` and configurable cloud windows.
 - **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, dry-run fallback on read-only paths, and `--mock` offline simulation.
 
@@ -71,8 +72,8 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 | Stage | Key Agents & Services | Deep-Dive |
 | :--- | :--- | :--- |
 | **Stage 0: Intake, Resume & Routing** | Workspace Permission Gate, `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
-| **Stage 1: Planning & Specification** | `TechDiscoveryAgent`, `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
-| **Stage 2: Coding & Verification** | `TaskDAG` (`maca.task_dag`), `SimpleCoderAgent` / `SpecCoderAgent`, `ResearcherAgent`, `CodeCompletionVerifierAgent`, `DeltaContext`, `format_compact_todo` | [Stage 2](docs/architecture.md#stage-2-coding-and-completion-verification-codingstage) |
+| **Stage 1: Planning & Specification** | `TechDiscoveryAgent`, `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, `QAEngineerAgent` (test plan), Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
+| **Stage 2: Coding, Verification & QA Gate** | `TaskDAG` (`maca.task_dag`), `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `QAEngineerAgent`, `test_runner` (isolated compile/build/test), `ResearcherAgent` | [Stage 2](docs/architecture.md#stage-2-coding-verification-and-qa-buildtest-gate-codingstage--qastage) |
 | **Stage 3: Review & Promotion** | Pre-Review Staging, `ReviewerAgent`, `ResearcherAgent`, Coder Revision Loop, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
 
 ---
@@ -105,16 +106,18 @@ Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run ch
 
 ### 3. Memory-Aware Local Gemma 4 Selection
 
-`setup_gemma.sh` / `setup_gemma.ps1` detect host RAM, reserve **10 GB OS headroom**, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, and save settings to `~/.maca/local_model.env` (`MACA_LOCAL_MODEL_CONFIG`):
+`setup_gemma.sh` / `setup_gemma.ps1` detect host RAM, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select explicit `Q4_K_M` Gemma 4 tags with scaled context lengths (minimum `16384`), and save settings to `~/.maca/local_model.env` (`MACA_LOCAL_MODEL_CONFIG`):
 
-| System RAM | Budget (10 GB Headroom) | Selected Model | Approx. Size | `OLLAMA_NUM_CTX` |
-| :--- | :--- | :--- | :--- | :--- |
-| `>= 40 GB` | `>= 30 GB` | `gemma4:26b-a4b-it-q8_0` | ~28 GB | `32768` |
-| `28–39 GB` | `18–29 GB` | `gemma4:26b` (`Q4_K_M`) | ~16 GB | `16384` |
-| `12–27 GB` | `2–17 GB` | `gemma4:e4b` | ~5 GB | `16384` |
-| `< 12 GB` | `< 2 GB` | `gemma4:e2b` | ~4 GB | `8192` |
+| System RAM | Selected Model (`Q4_K_M`) | `OLLAMA_NUM_CTX` | Notes |
+| :--- | :--- | :--- | :--- |
+| `> 36 GB` | `gemma4:31b-it-q4_K_M` | `131072` | 31B dense (128K context) |
+| `> 24 GB` to `36 GB` | `gemma4:26b-a4b-it-q4_K_M` | `65536` | 26B-A4B MoE (64K context) |
+| `> 10 GB` to `24 GB` | `gemma4:12b-it-q4_K_M` | `32768` | 12B workstation (32K context) |
+| `8 GB` to `10 GB` | `gemma4:e4b-it-q4_K_M` | `16384` | E4B edge (16K context) |
+| `6 GB` to `< 8 GB` | `gemma4:e2b-it-q4_K_M` | `16384` | E2B edge (16K context) |
+| `< 6 GB` | *(not supported)* | — | Refuses local run; recommends a machine with >= 8 GB RAM |
 
-Override via flags (`./local/scripts/setup_gemma.sh --model gemma4:e4b --headroom-gb 12` or `.\local\scripts\setup_gemma.ps1 -Model "gemma4:e4b" -HeadroomGb 12`), env vars (`OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --model gemma4:e4b --write-config`.
+Override via flags (`./local/scripts/setup_gemma.sh --model gemma4:12b-it-q4_K_M --headroom-gb 12` or `.\local\scripts\setup_gemma.ps1 -Model "gemma4:12b-it-q4_K_M" -HeadroomGb 12`), env vars (`OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --model gemma4:12b-it-q4_K_M --write-config`.
 
 ### 4. Configure API Keys & Runtime Settings
 
@@ -136,6 +139,8 @@ export MACA_GEMINI_CONTEXT_WINDOW="50000"
 export MACA_CLAUDE_CONTEXT_WINDOW="50000"
 export MACA_CONTEXT_OUTPUT_RESERVE_RATIO="0.30"     # Clamped 0.05..0.80
 export MACA_CONTEXT_BUDGET_ENABLED="true"
+export MACA_ADAPTIVE_THINKING="true"                # Per-call Ollama thinking (false/low/medium/high)
+export OLLAMA_THINK=""                              # Optional global override (false|true|low|medium|high)
 export MACA_KNOWLEDGE_DIR="$HOME/.maca/knowledge"
 export MACA_KNOWLEDGE_TTL_HOURS="24"
 export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override

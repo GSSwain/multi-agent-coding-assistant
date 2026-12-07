@@ -9,6 +9,7 @@ from maca.context import TaskContext
 from maca.stages.coding import CodingStage
 from maca.stages.common import build_agent_payload
 from maca.stages.planning import PlanningStage
+from maca.stages.qa import QAStage
 from maca.stages.review import ReviewStage
 
 
@@ -19,11 +20,13 @@ class WorkflowPipeline:
         self.orch = orchestrator
         self.planning_stage = PlanningStage(orchestrator)
         self.coding_stage = CodingStage(orchestrator)
+        self.qa_stage = QAStage(orchestrator)
         self.review_stage = ReviewStage(orchestrator)
         self.adk_runner = MacaAdkRunner(
             orchestrator,
             planning_stage=self.planning_stage,
             coding_stage=self.coding_stage,
+            qa_stage=self.qa_stage,
             review_stage=self.review_stage,
         )
 

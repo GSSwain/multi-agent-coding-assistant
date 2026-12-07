@@ -196,6 +196,21 @@ Verify add_job and get_job.
         self.assertEqual(tasks[1].depends_on, ("T1",))
         self.assertEqual(tasks[2].depends_on, ("T2",))
 
+    def test_parser_ignores_untagged_requirement_ids(self):
+        """Non-task requirement IDs (R1, UC1, AC1) without complexity/depends tags must not pollute DAG."""
+        spec = """# Spec
+## Functional Requirements
+- **R1**: Job definition with unique ID and payload.
+- **R2**: SQLite persistence layer.
+- **UC1**: Enqueue and dequeue a job.
+
+## Implementation Sub-Tasks
+- **T1**: Define models [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: models.py]
+- **T2**: Implement SQLite store [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: store.py]
+"""
+        tasks = parse_spec_subtasks(spec)
+        self.assertEqual([t.id for t in tasks], ["T1", "T2"])
+
     def test_spec_agent_simplifies_complex_and_test_subtasks_agentically(self):
         initial_spec = """# Spec
 ## Implementation Tasks
@@ -329,6 +344,9 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
             model_name,
             task_context,
             nudge=None,
+            skip_research=False,
+            complexity=None,
+            phase=None,
         ):
             observed_calls.append(
                 {
@@ -337,6 +355,7 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
                     "client_type": type(client).__name__,
                     "seen_files": sorted(repo_files_content.keys()),
                     "prompt": task_description,
+                    "skip_research": skip_research,
                 }
             )
             if "Sub-Task T1" in task_description:

@@ -8,6 +8,7 @@ from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
 from maca.orchestrator import Orchestrator
+from maca.test_runner import BuildTestResult
 
 
 class BehaviorTests(unittest.TestCase):
@@ -335,9 +336,15 @@ class BehaviorTests(unittest.TestCase):
             mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
             mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
             mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
+            mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
             mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             mock.patch.object(orch, "_is_coder_done", is_done_mock),
         ):
+            qa_inst = mock_qa_cls.return_value
+            qa_inst.generate_tests.return_value = ({"test_file1.py": "pass"}, None, "ok")
+            qa_inst.run_tests.return_value = BuildTestResult(
+                compiled=True, built=True, tests_passed=True, tests_run=1, summary="OK"
+            )
             planner_inst = mock_planner_cls.return_value
             planner_inst.list_files.return_value = []
             planner_inst.run.return_value = mock_plan
@@ -395,9 +402,15 @@ class BehaviorTests(unittest.TestCase):
             mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
             mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
             mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
+            mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
             mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
         ):
+            qa_inst = mock_qa_cls.return_value
+            qa_inst.generate_tests.return_value = ({"test_file1.py": "pass"}, None, "ok")
+            qa_inst.run_tests.return_value = BuildTestResult(
+                compiled=True, built=True, tests_passed=True, tests_run=1, summary="OK"
+            )
             planner_inst = mock_planner_cls.return_value
             planner_inst.list_files.return_value = []
             planner_inst.run.return_value = mock_plan

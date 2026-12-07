@@ -295,6 +295,57 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
             }
         )
 
+    if sys_lower.startswith("you are a senior qa engineer"):
+        if "diagnos" in sys_lower:
+            return json.dumps(
+                {
+                    "target": "CODER",
+                    "root_cause": "Mock diagnosed failure in generated source code.",
+                    "fix_instructions": "Fix the syntax or logic error reported in stderr.",
+                }
+            )
+        if (
+            "automated testing specification" in sys_lower
+            or "reviewing a technical specification" in sys_lower
+        ):
+            if is_spring_boot or is_spring_framework or is_plain_java:
+                return (
+                    "## Automated Testing Specification\n"
+                    "- Test Framework: JUnit 5\n"
+                    "- Test command: `./mvnw test`\n"
+                    "- Coverage: Verify application context startup and REST controller responses."
+                )
+            return (
+                "## Automated Testing Specification\n"
+                "- Test Framework: Python `unittest`\n"
+                "- Test command: `python -m unittest discover -s . -v`\n"
+                "- Testability Requirements: Keep modules importable without side effects and "
+                "support isolated temporary directories / persistent in-memory SQLite connections.\n"
+                "- Coverage: Verify happy paths, edge cases, and error handling."
+            )
+        if is_spring_boot or is_spring_framework or is_plain_java:
+            return """[FILE: src/test/java/com/example/demo/DemoApplicationTests.java]
+```java
+package com.example.demo;
+
+class DemoApplicationTests {
+    void contextLoads() {}
+}
+```"""
+        return """[FILE: test_generated.py]
+```python
+import unittest
+
+
+class TestGeneratedSuite(unittest.TestCase):
+    def test_generated_module_smoke(self):
+        self.assertTrue(callable(unittest.TestCase))
+
+
+if __name__ == "__main__":
+    unittest.main()
+```"""
+
     if "researcher" in sys_lower:
         return (
             "- Verified against official documentation and detected repository tech stack.\n"

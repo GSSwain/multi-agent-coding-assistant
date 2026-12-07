@@ -6,6 +6,7 @@ from maca.agents.clarifier import ClarifierAgent
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
 from maca.agents.planner import PlannerAgent
+from maca.agents.qa import QAEngineerAgent
 from maca.agents.reviewer import ReviewerAgent
 from maca.agents.spec import SpecAgent
 from maca.agents.task_classifier import TaskClassifierAgent
@@ -24,6 +25,7 @@ __all__ = [
     "Orchestrator",
     "PlannerAgent",
     "Prompt",
+    "QAEngineerAgent",
     "ReviewerAgent",
     "SimpleCoderAgent",
     "SpecAgent",

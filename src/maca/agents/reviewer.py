@@ -30,7 +30,10 @@ class ReviewerAgent(BaseAgent):
             "Flag any incorrect language substitutions (e.g. generating Python for a Spring Boot task) or deprecated/incorrect APIs as a critical failure and provide the corrected files in the requested language.\n"
             "6. Build Completeness & Wrappers: For bootstrapped projects, verify required build & wrapper files are present "
             "(e.g. `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.properties`, `settings.gradle*` for Gradle; "
-            "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json`/`tsconfig.json` for Node/TS; `pyproject.toml` for Python).\n\n"
+            "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json`/`tsconfig.json` for Node/TS; `pyproject.toml` for Python).\n"
+            "7. Automated Test Quality & Coverage (MANDATORY): Audit BOTH production source code AND automated test code together. "
+            "Verify that tests meaningfully exercise requirements, error paths, and edge cases from the specification. "
+            "REJECT missing tests, trivial/no-op assertions (`assert True`), skipped/disabled tests, or tests that mock away the core behavior under test.\n\n"
             "If you find issues that violate these clean code principles or correctness, explain the issues clearly, "
             "and output the corrected files.\n\n"
             "CRITICAL: You MUST write the file identifier line in the EXACT format: [FILE: path/to/file.ext]\n"
@@ -59,6 +62,19 @@ class ReviewerAgent(BaseAgent):
                 formatted += f"{code}\n"
         return formatted
 
+    @staticmethod
+    def _compact_spec_for_review(plan_or_spec: str, files_chars: int) -> str:
+        """Keep the spec concise when reviewing large multi-file codebases."""
+        if files_chars <= 14_000 or len(plan_or_spec) <= 4_500:
+            return plan_or_spec
+        head = plan_or_spec[:2_600].rstrip()
+        marker = "## Automated Testing Specification"
+        idx = plan_or_spec.find(marker)
+        if idx != -1 and idx >= 2_600:
+            test_section = plan_or_spec[idx : idx + 1_600].rstrip()
+            return f"{head}\n\n[...middle of specification omitted to preserve full file context...]\n\n{test_section}"
+        return f"{head}\n\n[...specification truncated to preserve full file context...]"
+
     def _build_prompt(
         self,
         task_description: str,
@@ -66,19 +82,37 @@ class ReviewerAgent(BaseAgent):
         history: Optional[List[str]] = None,
         plan_or_spec: Optional[str] = None,
         file_blocks: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+        qa_report: Optional[Dict[str, Any]] = None,
     ) -> str:
         history_context = self._format_history(history)
         files_context = self._format_files_context(generated_files)
         blocks_context = self._format_blocks_context(file_blocks)
         spec_context = ""
         if plan_or_spec:
-            spec_context = f"\n\nImplementation Plan/Specification:\n{plan_or_spec}"
+            effective_spec = self._compact_spec_for_review(plan_or_spec, len(files_context))
+            spec_context = f"\n\nImplementation Plan/Specification:\n{effective_spec}"
+        qa_context = ""
+        if qa_report:
+            qa_context = (
+                "\n\nQA Build & Automated Test Verification Report:\n"
+                f"- Passed: {qa_report.get('passed')}\n"
+                f"- Compiled: {qa_report.get('compiled')} | Built: {qa_report.get('built')} | Tests Passed: {qa_report.get('tests_passed')}\n"
+                f"- Tests Run: {qa_report.get('tests_run', 0)} (failures={qa_report.get('failures', 0)}, errors={qa_report.get('errors', 0)})\n"
+                f"- Command: {qa_report.get('test_command', '')}\n"
+                f"- Summary: {qa_report.get('summary', '')}"
+            )
+
+        manifest_lines = [f"- {fp}" for fp in sorted(generated_files.keys())]
+        manifest_block = (
+            "\n\nGenerated Files Manifest:\n" + "\n".join(manifest_lines) if manifest_lines else ""
+        )
 
         return (
-            f"User Task: {task_description}{history_context}{spec_context}\n\n"
-            f"Generated Files to Review:\n{files_context}"
+            f"User Task: {task_description}{history_context}{spec_context}{qa_context}{manifest_block}\n\n"
+            f"Generated Files to Review (Source + Automated Tests):\n{files_context}"
             f"{blocks_context}\n\n"
-            "Please review the code changes and specific line blocks for correctness, logical bugs, and clean code practices. "
+            "Please review BOTH the production source code and automated test code for correctness, "
+            "meaningful test coverage, edge cases, logical bugs, and clean code practices. "
             "Suggest improvements and output corrected files if needed."
         )
 
@@ -90,6 +124,7 @@ class ReviewerAgent(BaseAgent):
         plan_or_spec: Optional[str] = None,
         file_blocks: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         task_name: Optional[str] = None,
+        qa_report: Optional[Dict[str, Any]] = None,
     ) -> str:
         research_trace = self.consult_researcher(
             query=f"Verify official standards, APIs, and best practices for reviewing: {task_description}",
@@ -104,6 +139,7 @@ class ReviewerAgent(BaseAgent):
             history=history,
             plan_or_spec=plan_or_spec,
             file_blocks=file_blocks,
+            qa_report=qa_report,
         )
         if research_trace is not None:
             prompt = f"{prompt}\n\n{format_research_context(research_trace)}"

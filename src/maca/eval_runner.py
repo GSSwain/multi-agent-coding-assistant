@@ -19,6 +19,7 @@ from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
 from maca.rich_compat import Console, Table
 from maca.tech_discovery import REPO_TECH_FILENAME, load_cached_repo_tech
+from maca.test_runner import is_test_file_path
 
 console = Console()
 
@@ -38,6 +39,7 @@ class EvalCaseScore:
     actual_status: str
     tech_discovery_accuracy: float = 1.0
     subtask_dag_accuracy: float = 1.0
+    qa_gate_accuracy: float = 1.0
     details: List[str] = field(default_factory=list)
 
 
@@ -334,6 +336,71 @@ def _check_subtask_dag(
     return passed / checks, issues
 
 
+def _check_qa_gate(
+    orch: Orchestrator,
+    workspace: Path,
+    task_name: str,
+    generated_files: Dict[str, str],
+    state_cfg: Dict[str, Any],
+) -> tuple[float, List[str]]:
+    """Score mandatory QA test-plan spec section, isolated test execution, and artifacts."""
+    expected_qa = state_cfg.get("expected_qa_gate")
+    if not isinstance(expected_qa, dict) or not expected_qa:
+        return 1.0, []
+
+    issues: List[str] = []
+    checks = 0
+    passed = 0
+
+    tasks = orch.task_store.load_tasks()
+    task_record = tasks[0] if tasks else {}
+    qa_report = task_record.get("qa_report") if isinstance(task_record, dict) else None
+
+    if expected_qa.get("require_test_plan_in_spec") and task_name:
+        checks += 1
+        spec_path = workspace / ".maca" / task_name / "spec.md"
+        if (
+            spec_path.is_file()
+            and "automated testing specification" in spec_path.read_text(encoding="utf-8").lower()
+        ):
+            passed += 1
+        else:
+            issues.append("Missing 'Automated Testing Specification' section in spec.md")
+
+    if expected_qa.get("require_qa_passed"):
+        checks += 1
+        if (
+            isinstance(qa_report, dict)
+            and bool(qa_report.get("passed"))
+            and int(qa_report.get("tests_run") or 0) >= 1
+        ):
+            passed += 1
+        else:
+            issues.append(f"Expected passing qa_report with tests_run>=1, got: {qa_report}")
+
+    if expected_qa.get("require_test_report_artifact") and task_name:
+        checks += 1
+        report_p = workspace / ".maca" / task_name / "test_report.md"
+        qa_todo_p = workspace / ".maca" / task_name / "qa.todo"
+        if report_p.is_file() and report_p.stat().st_size > 0 and qa_todo_p.is_file():
+            passed += 1
+        else:
+            issues.append("Missing test_report.md or qa.todo QA artifacts")
+
+    if expected_qa.get("require_test_files_promoted"):
+        checks += 1
+        if any(is_test_file_path(fp) for fp in generated_files):
+            passed += 1
+        else:
+            issues.append(
+                f"Expected automated test file in generated files: {sorted(generated_files)}"
+            )
+
+    if checks == 0:
+        return 1.0, issues
+    return passed / checks, issues
+
+
 def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
@@ -437,6 +504,11 @@ def run_eval_suite(
                 )
                 details.extend(dag_issues)
 
+                qa_score, qa_issues = _check_qa_gate(
+                    orch, workspace, result.task_name, result.generated_files, state_cfg
+                )
+                details.extend(qa_issues)
+
                 case_passed = (
                     status_score >= thresholds.get("status_match_score", 1.0)
                     and hitl_score >= thresholds.get("hitl_compliance_score", 1.0)
@@ -444,6 +516,7 @@ def run_eval_suite(
                     and artifact_score >= thresholds.get("artifact_integrity_score", 1.0)
                     and tech_score >= thresholds.get("tech_discovery_accuracy_score", 1.0)
                     and dag_score >= thresholds.get("subtask_dag_accuracy_score", 1.0)
+                    and qa_score >= thresholds.get("qa_gate_accuracy_score", 1.0)
                 )
                 case_scores.append(
                     EvalCaseScore(
@@ -457,6 +530,7 @@ def run_eval_suite(
                         actual_status=result.status,
                         tech_discovery_accuracy=tech_score,
                         subtask_dag_accuracy=dag_score,
+                        qa_gate_accuracy=qa_score,
                         details=details,
                     )
                 )
@@ -488,6 +562,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     table.add_column("Artifacts", style="magenta")
     table.add_column("Tech", style="blue")
     table.add_column("DAG", style="cyan")
+    table.add_column("QA", style="green")
     table.add_column("Time", style="white")
     table.add_column("Result", style="bold")
 
@@ -501,6 +576,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
             f"{c.artifact_integrity:.2f}",
             f"{c.tech_discovery_accuracy:.2f}",
             f"{c.subtask_dag_accuracy:.2f}",
+            f"{c.qa_gate_accuracy:.2f}",
             f"{c.duration_seconds:.2f}s",
             badge,
         )

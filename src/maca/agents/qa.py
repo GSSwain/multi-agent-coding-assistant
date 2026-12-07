@@ -1,0 +1,559 @@
+"""Dedicated Automated QA Engineer Agent (`QAEngineerAgent`).
+
+Responsibilities:
+1. Prepare/review the mandatory ``## Automated Testing Specification`` in Stage 1
+   (consulting ``ResearcherAgent`` for latest language/framework testing trends,
+   idioms, and test runner commands).
+2. Generate idiomatic automated tests in Stage 2 after coding completes, and
+   request source-code revisions from the Coder if the generated code is not
+   test-friendly (``[NEEDS_CODE_REVISION: ...]``).
+3. Execute compile, build, and automated tests in an isolated subprocess sandbox
+   via ``maca.test_runner.run_build_and_tests``.
+4. Diagnose compile/build/test failures and route targeted fixes to either the
+   Coder (``CODER``), QA tests (``QA``), or both (``BOTH``) until everything
+   passes before Stage 3 (Reviewer) is engaged.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from maca.agents.base import BaseAgent
+from maca.delta_context import build_delta_file_context
+from maca.repo_summarizer import summarize_file_source
+from maca.research_trace import format_research_context
+from maca.test_runner import (
+    BuildTestResult,
+    get_installed_python_test_tools,
+    is_test_file_path,
+    run_build_and_tests,
+)
+from maca.todo import write_todo_file
+
+_CODE_REVISION_RE = re.compile(
+    r"\[NEEDS_CODE_REVISION\s*:\s*(.*?)\]",
+    re.IGNORECASE | re.DOTALL,
+)
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+class QAEngineerAgent(BaseAgent):
+    """Automated QA Engineer Agent owning test plans, test authoring, isolated runs, and triage."""
+
+    def __init__(
+        self,
+        model_client: Any,
+        repo_path: str = ".",
+        allowed_directory: Optional[str] = None,
+    ):
+        super().__init__(
+            "QAEngineer",
+            model_client,
+            repo_path=repo_path,
+            allowed_directory=allowed_directory,
+        )
+
+    def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
+        return self._build_test_gen_system_instruction()
+
+    def _build_prompt(self, *args: Any, **kwargs: Any) -> str:
+        return str(kwargs.get("task_description") or (args[0] if args else ""))
+
+    def _build_test_plan_system_instruction(self) -> str:
+        return (
+            "You are a Senior QA Engineer Agent reviewing a technical specification before implementation.\n"
+            "Your job is to produce a concise, concrete `## Automated Testing Specification` markdown section "
+            "that ensures the generated code will be testable, compile cleanly, and pass automated tests.\n\n"
+            "REQUIREMENTS:\n"
+            "1. Specify the exact test framework and runnable command using the format:\n"
+            "   `Test command: `<exact command>`` (e.g., `python -m unittest discover -s . -v`, `pytest`, `npm test`, `go test ./...`).\n"
+            "   ONLY use test frameworks and plugins listed as installed in [Available Local Test Environment]. "
+            "For Python projects, prefer built-in `unittest` (`unittest.TestCase` and `unittest.IsolatedAsyncioTestCase` for async code, "
+            "run with `python -m unittest discover -s . -v`) unless pytest plugins are explicitly installed.\n"
+            "2. List a focused unit & integration test matrix covering happy paths, error handling, and edge cases.\n"
+            "3. Call out concrete **Testability Requirements** for the Coder so the code is easy to test deterministically "
+            "(e.g., dependency injection for storage/clocks/clients, persistent connection handling for `:memory:` SQLite databases, "
+            "no hard-coded global singletons, clean public method signatures).\n"
+            "4. Respect the target language, framework, and pinned versions from [Technology & Build Context].\n"
+            "5. Do NOT write source code or full test implementations yet—output ONLY the `## Automated Testing Specification` section."
+        )
+
+    def _build_test_gen_system_instruction(self) -> str:
+        return (
+            "You are a Senior QA Engineer Agent writing runnable automated tests for staged implementation code.\n\n"
+            "RULES:\n"
+            "1. Inspect the exact class names, method signatures, constructors, return types, and imports in the "
+            "provided source files. NEVER invent methods or constructor arguments that do not exist in the source files.\n"
+            "2. Write meaningful, deterministic, self-contained tests covering happy paths, error paths, and edge cases "
+            "from the specification. Never write empty/no-op assertions (`assert True`) or skip core behavior.\n"
+            "3. ONLY import test libraries/plugins confirmed as installed in [Available Local Test Environment]. "
+            "For Python async tests without `pytest-asyncio`, use stdlib `unittest.IsolatedAsyncioTestCase` or `asyncio.run(...)`.\n"
+            "4. For time-sensitive logic (rate limiters, timestamps, TTLs), use deterministic time injection, mocks, "
+            "or reasonable floating-point tolerances (`places=2` / `delta=0.05`) so tests never flake on microsecond jitter.\n"
+            "4. For databases/filesystems, use `tempfile.TemporaryDirectory()` or proper connection cleanup so tests stay isolated.\n"
+            "   For Python `src/<pkg>/` layouts, `src/` is automatically on `PYTHONPATH` — import via `<pkg>.<module>` (NOT `src.<pkg>.<module>`).\n"
+            "5. TESTABILITY GATE: If the source code has a genuine bug or is NOT test-friendly (e.g., broken imports, "
+            "missing required methods from spec, `:memory:` SQLite dropping tables between calls, un-injectable hard-coded globals), "
+            "include a single tag explaining exactly what the Coder must fix:\n"
+            "   `[NEEDS_CODE_REVISION: <concise, actionable bug or testability fix for the Coder>]`\n"
+            "   You may ALSO output the test files you expect to pass once the Coder applies that fix.\n"
+            "6. CRITICAL FILE FORMAT: Output ONLY test files (do NOT overwrite production source files) using the exact header:\n"
+            "[FILE: path/to/test_file.ext]\n"
+            "```language\n"
+            "complete runnable test file contents\n"
+            "```\n"
+            "Do NOT use markdown headers like '## FILE:' or ellipsis placeholders."
+        )
+
+    def _build_diagnosis_system_instruction(self) -> str:
+        return (
+            "You are a Senior QA Engineer Agent diagnosing a build, compilation, or automated test failure.\n"
+            "Inspect EVERY failing test in the failure output alongside the staged source and test files, and decide who must fix it:\n"
+            "- `CODER`: syntax/compile error in source code, missing import in source, logic bug in source "
+            "(e.g., returning stale pre-UPDATE status, `:memory:` SQLite losing tables between calls), or contract mismatch vs spec.\n"
+            "- `QA`: bug in test code ONLY (e.g., overly tight `assertAlmostEqual` float precision on time-based refill, "
+            "calling `get_next_job()` twice on a capacity=1 bucket without waiting/refilling, wrong fixture/mock setup).\n"
+            "- `BOTH`: genuine bugs exist in BOTH source code AND test code (e.g., a source bug in one module AND flaky/wrong assertions in tests).\n\n"
+            "Respond ONLY with valid JSON:\n"
+            "{\n"
+            '  "target": "CODER" | "QA" | "BOTH",\n'
+            '  "root_cause": "<1-2 sentence exact root cause covering all failing test groups>",\n'
+            '  "fix_instructions": "<concrete file-by-file instructions referencing exact filenames, functions, and fixes>"\n'
+            "}"
+        )
+
+    @staticmethod
+    def _filter_code_files(files: Dict[str, str]) -> Dict[str, str]:
+        """Keep source and test code files while omitting docs/config noise to stay within context budget."""
+        skip_suffixes = (".md", ".txt", ".rst", ".lock", ".json", ".yaml", ".yml")
+        skip_names = {".gitignore", "license", "pyproject.toml"}
+        filtered = {
+            fp: content
+            for fp, content in files.items()
+            if not fp.lower().endswith(skip_suffixes)
+            and fp.split("/")[-1].lower() not in skip_names
+        }
+        return filtered or files
+
+    @staticmethod
+    def _extract_compact_spec(spec: str, max_chars: int = 2200) -> str:
+        """Keep the Automated Testing Specification section plus a compact spec header."""
+        if not spec or len(spec) <= max_chars:
+            return spec
+        marker = "## automated testing specification"
+        idx = spec.lower().find(marker)
+        if idx != -1:
+            header = spec[: min(800, idx)].strip()
+            test_sec = spec[idx : idx + max_chars].strip()
+            return f"{header}\n\n...\n\n{test_sec}"
+        return spec[:max_chars]
+
+    def _format_files(self, files: Dict[str, str], *, heading: str) -> str:
+        if not files:
+            return ""
+        chunks = [f"\n\n{heading}:"]
+        for fp, content in sorted(files.items()):
+            chunks.append(f"--- FILE: {fp} ---\n{content}")
+        return "\n\n".join(chunks)
+
+    def prepare_test_plan(
+        self,
+        task_description: str,
+        plan: str,
+        spec: str,
+        *,
+        task_name: Optional[str] = None,
+    ) -> str:
+        """Prepare/review the ``## Automated Testing Specification`` section for ``spec.md``."""
+        research_trace = self.consult_researcher(
+            query=(
+                f"Latest automated testing frameworks, best practices, and test runner commands for: "
+                f"{task_description}"
+            ),
+            stage="qa_test_plan",
+            context_summary=spec[:1200] if spec else plan[:1200],
+            task_name=task_name,
+        )
+        research_block = (
+            f"\n\n{format_research_context(research_trace)}" if research_trace is not None else ""
+        )
+        prompt = (
+            f"User Task: {task_description}\n\n"
+            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            f"Implementation Plan:\n{plan}\n\n"
+            f"Draft Technical Specification:\n{spec}"
+            f"{research_block}\n\n"
+            "Please produce the `## Automated Testing Specification` markdown section for this spec."
+        )
+        test_plan = self._generate(
+            prompt,
+            self._build_test_plan_system_instruction(),
+            phase="qa_test_plan",
+        ).strip()
+        if test_plan and not test_plan.lstrip().startswith("#"):
+            test_plan = f"## Automated Testing Specification\n\n{test_plan}"
+
+        self.record_research_outcome(
+            research_trace,
+            test_plan,
+            task_name=task_name,
+            output_artifacts=["spec.md#automated-testing"],
+        )
+        if task_name:
+            todo_text = (
+                f"# Todo Progress for task: {task_name} (qa)\n"
+                "- [x] Review spec and prepare Automated Testing Specification\n"
+                "- [ ] Write automated tests for staged implementation\n"
+                "- [ ] Run isolated compile, build, and test verification\n"
+            )
+            write_todo_file(self.repo_path, task_name, "qa", todo_text)
+        return test_plan
+
+    @staticmethod
+    def _select_testable_modules(source_files: Dict[str, str]) -> List[str]:
+        """Return substantive production modules worth dedicated per-module test files."""
+        code_files = QAEngineerAgent._filter_code_files(source_files)
+        code_exts = (".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rs")
+        selected: List[str] = []
+        for fp in sorted(code_files.keys()):
+            lower = fp.lower()
+            if not lower.endswith(code_exts):
+                continue
+            basename = lower.rsplit("/", 1)[-1]
+            line_count = len((code_files[fp] or "").splitlines())
+            if basename == "__init__.py" and line_count < 30:
+                continue
+            if basename in {"exceptions.py", "errors.py", "constants.py"} and line_count < 25:
+                continue
+            selected.append(fp)
+        return selected
+
+    @staticmethod
+    def _suggested_test_path(source_path: str) -> str:
+        """Suggest a clean test filename for a source module path."""
+        stem = source_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if source_path.lower().endswith(".py"):
+            return f"tests/test_{stem}.py"
+        return f"tests/test_{stem}"
+
+    def generate_tests(
+        self,
+        task_description: str,
+        spec: str,
+        source_files: Dict[str, str],
+        *,
+        existing_tests: Optional[Dict[str, str]] = None,
+        failure_feedback: str = "",
+        task_name: Optional[str] = None,
+        attempt: int = 1,
+    ) -> Tuple[Dict[str, str], Optional[str], str]:
+        """Author or revise automated tests and optionally request a source-code revision."""
+        research_trace = (
+            None
+            if failure_feedback
+            else self.consult_researcher(
+                query=(
+                    f"Idiomatic automated testing patterns and assertions for: {task_description}"
+                ),
+                stage="qa_test_gen",
+                context_summary=", ".join(sorted(source_files.keys())),
+                task_name=task_name,
+            )
+        )
+        research_block = (
+            f"\n\n{format_research_context(research_trace)}" if research_trace is not None else ""
+        )
+        code_sources = self._filter_code_files(source_files)
+        total_source_chars = sum(len(c) for c in code_sources.values())
+        testable_modules = self._select_testable_modules(source_files)
+
+        # Modular per-file test generation for multi-module projects prevents monolithic
+        # test-authoring prompts from timing out on local models.
+        if (
+            not failure_feedback
+            and not existing_tests
+            and len(testable_modules) >= 2
+            and total_source_chars > 3000
+        ):
+            combined_tests: Dict[str, str] = {}
+            revision_notes: List[str] = []
+            responses: List[str] = []
+            compact_spec = self._extract_compact_spec(spec, max_chars=1600)
+            env_info = get_installed_python_test_tools()
+
+            for target_fp in testable_modules:
+                suggested_test = self._suggested_test_path(target_fp)
+                supporting_summaries: Dict[str, str] = {}
+                for other_fp, other_content in sorted(code_sources.items()):
+                    if other_fp == target_fp:
+                        continue
+                    summary = summarize_file_source(other_fp, other_content, max_lines=30)
+                    supporting_summaries[other_fp] = summary if summary else other_content[:800]
+                support_block = self._format_files(
+                    supporting_summaries, heading="Supporting Module Interfaces"
+                )
+                mod_prompt = (
+                    f"User Task: {task_description}\n\n"
+                    f"[Available Local Test Environment]:\n{env_info}\n\n"
+                    f"Technical Specification & Test Plan:\n{compact_spec}"
+                    f"{research_block}"
+                    f"\n\nTarget Source Module to Test:\n--- FILE: {target_fp} ---\n{code_sources[target_fp]}"
+                    f"{support_block}\n\n"
+                    f"Write ONE focused, complete, runnable automated test file for `{target_fp}` "
+                    f"using `[FILE: {suggested_test}]` format. Cover happy paths, error paths, and edge cases "
+                    "matching the exact classes, constructors, and methods shown above. "
+                    "If `{target_fp}` has a genuine bug or testability flaw, include `[NEEDS_CODE_REVISION: ...]`."
+                )
+                mod_resp = self._generate(
+                    mod_prompt,
+                    self._build_test_gen_system_instruction(),
+                    phase="qa_test_gen",
+                    attempt=attempt,
+                )
+                responses.append(mod_resp)
+                parsed = self.parse_files(mod_resp)
+                for fp, content in parsed.items():
+                    if is_test_file_path(fp) or fp not in source_files:
+                        combined_tests[fp] = content
+                rev_m = _CODE_REVISION_RE.search(mod_resp)
+                if rev_m:
+                    note = rev_m.group(1).strip()
+                    if note and note.lower() not in {"none", "n/a", "no"}:
+                        revision_notes.append(f"[{target_fp}] {note}")
+
+            combined_response = "\n\n".join(responses)
+            combined_revision = "\n".join(revision_notes) if revision_notes else None
+            self.record_research_outcome(
+                research_trace,
+                combined_response,
+                task_name=task_name,
+                output_artifacts=sorted(combined_tests.keys()),
+            )
+            return combined_tests, combined_revision, combined_response
+        feedback_block = (
+            f"\n\nPrevious Test Failure / Review Feedback to Fix:\n{failure_feedback}"
+            if failure_feedback
+            else ""
+        )
+        if failure_feedback:
+            delta_ctx = build_delta_file_context(
+                {},
+                self._filter_code_files({**source_files, **(existing_tests or {})}),
+                failure_feedback,
+            )
+            focused_sources = {fp: c for fp, c in delta_ctx.items() if not is_test_file_path(fp)}
+            focused_tests = {
+                fp: c
+                for fp, c in (existing_tests or {}).items()
+                if fp in delta_ctx or not any(is_test_file_path(k) for k in delta_ctx)
+            }
+            source_block = self._format_files(
+                focused_sources or self._filter_code_files(source_files),
+                heading="Relevant Production Source Files",
+            )
+            existing_paths_block = ""
+            if existing_tests:
+                paths_list = "\n".join(f"- {fp}" for fp in sorted(existing_tests.keys()))
+                existing_paths_block = (
+                    "\n\nExisting Test File Paths (MUST reuse these exact `[FILE: ...]` paths — "
+                    f"do NOT invent new duplicate test filenames):\n{paths_list}"
+                )
+            existing_block = existing_paths_block + self._format_files(
+                focused_tests or (existing_tests or {}),
+                heading="Failing Automated Test Files to Fix",
+            )
+            compact_spec = self._extract_compact_spec(spec, max_chars=1400)
+        else:
+            source_block = self._format_files(
+                self._filter_code_files(source_files), heading="Staged Production Source Files"
+            )
+            existing_block = self._format_files(
+                existing_tests or {}, heading="Existing Automated Test Files"
+            )
+            compact_spec = self._extract_compact_spec(spec, max_chars=2000)
+
+        prompt = (
+            f"User Task: {task_description}\n\n"
+            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            f"Technical Specification & Test Plan:\n{compact_spec}"
+            f"{research_block}"
+            f"{source_block}"
+            f"{existing_block}"
+            f"{feedback_block}\n\n"
+            "Write complete, runnable automated test file(s) using `[FILE: path]` format. "
+            "If the production source code has a testability flaw or bug preventing clean testing, "
+            "include `[NEEDS_CODE_REVISION: ...]` with exact instructions for the Coder."
+        )
+        response = self._generate(
+            prompt,
+            self._build_test_gen_system_instruction(),
+            phase="qa_test_fix" if failure_feedback else "qa_test_gen",
+            attempt=attempt,
+        )
+        parsed_files = self.parse_files(response)
+        # Safety: QA owns test files only; never silently overwrite production source files
+        test_files = {
+            fp: content
+            for fp, content in parsed_files.items()
+            if is_test_file_path(fp) or fp not in source_files
+        }
+        # On fix turns when tests already exist, prefer updating existing test paths in-place
+        # so QA does not pile up duplicate test files with conflicting expectations.
+        if failure_feedback and existing_tests and test_files:
+            in_place = {fp: content for fp, content in test_files.items() if fp in existing_tests}
+            if in_place:
+                test_files = in_place
+        rev_match = _CODE_REVISION_RE.search(response)
+        code_revision = rev_match.group(1).strip() if rev_match else None
+        if code_revision and code_revision.lower() in {"none", "n/a", "no"}:
+            code_revision = None
+
+        self.record_research_outcome(
+            research_trace,
+            response,
+            task_name=task_name,
+            output_artifacts=sorted(test_files.keys()),
+        )
+        return test_files, code_revision, response
+
+    def run_tests(
+        self,
+        repo_path: str,
+        generated_files: Dict[str, str],
+        *,
+        spec_text: str = "",
+        tech_context: Optional[Dict[str, Any]] = None,
+        timeout_seconds: float = 60.0,
+        require_tests_run: bool = True,
+    ) -> BuildTestResult:
+        """Execute compile, build, and automated tests in an isolated subprocess sandbox."""
+        return run_build_and_tests(
+            repo_path=repo_path,
+            generated_files=generated_files,
+            spec_text=spec_text,
+            tech_context=tech_context,
+            timeout_seconds=timeout_seconds,
+            require_tests_run=require_tests_run,
+        )
+
+    def diagnose_failure(
+        self,
+        task_description: str,
+        spec: str,
+        generated_files: Dict[str, str],
+        test_result: BuildTestResult,
+        *,
+        task_name: Optional[str] = None,
+        attempt: int = 1,
+    ) -> Dict[str, str]:
+        """Diagnose a compile/build/test failure and route the fix to CODER, QA, or BOTH."""
+        combined_err = f"{test_result.stdout}\n{test_result.stderr}".strip()
+
+        # Deterministic fast-path for compile/build failures
+        if not test_result.compiled or not test_result.built:
+            test_paths = [fp for fp in generated_files if is_test_file_path(fp)]
+            src_paths = [fp for fp in generated_files if not is_test_file_path(fp)]
+            mentions_test = any(fp in combined_err for fp in test_paths)
+            mentions_src = any(fp in combined_err for fp in src_paths)
+            target = "QA" if (mentions_test and not mentions_src) else "CODER"
+            return {
+                "target": target,
+                "root_cause": test_result.summary or "Compilation or build failed.",
+                "fix_instructions": (
+                    f"Fix compilation/build failure ({test_result.compile_command or test_result.build_command}):\n"
+                    f"{combined_err[-2000:]}"
+                ),
+            }
+
+        # Deterministic fast-path when zero tests were discovered
+        if (
+            test_result.tests_run == 0
+            and test_result.exit_code != 0
+            and "0 tests" in test_result.summary
+        ):
+            return {
+                "target": "QA",
+                "root_cause": "No runnable tests were discovered by the test runner.",
+                "fix_instructions": (
+                    "Create discoverable automated tests (e.g., `test_*.py` with `unittest.TestCase` "
+                    "subclasses and `test_*` methods) matching the test runner command."
+                ),
+            }
+
+        code_files = self._filter_code_files(generated_files)
+        delta_files = build_delta_file_context({}, code_files, combined_err)
+        relevant_files = delta_files if delta_files else code_files
+        prompt = (
+            f"User Task: {task_description}\n\n"
+            f"Specification Excerpt:\n{self._extract_compact_spec(spec, max_chars=900)}\n\n"
+            f"Build/Test Result Summary: {test_result.summary}\n"
+            f"Command: {test_result.test_command}\n"
+            f"Exit Code: {test_result.exit_code}\n\n"
+            f"Failure Output:\n{combined_err[-4000:]}"
+            f"{self._format_files(relevant_files, heading='Relevant Staged Code & Test Files')}\n\n"
+            "Return ONLY raw valid JSON (no prose outside JSON; escape newlines as \\n inside strings) "
+            "with keys `target` (`CODER` | `QA` | `BOTH`), `root_cause`, and `fix_instructions`."
+        )
+        raw = self._generate(
+            prompt,
+            self._build_diagnosis_system_instruction(),
+            phase="qa_diagnose",
+            attempt=attempt,
+        )
+        parsed = self._parse_diagnosis_json(raw)
+        if parsed:
+            return parsed
+
+        # Heuristic fallback when model output is not valid JSON
+        src_files = [fp for fp in generated_files if not is_test_file_path(fp)]
+        in_source = any(
+            f'File "{fp}"' in combined_err or f"/{fp}" in combined_err or f"\\{fp}" in combined_err
+            for fp in src_files
+        )
+        target = "CODER" if in_source else "QA"
+        return {
+            "target": target,
+            "root_cause": test_result.summary,
+            "fix_instructions": f"{test_result.summary}\n\nTraceback:\n{combined_err[-2500:]}",
+        }
+
+    @staticmethod
+    def _parse_diagnosis_json(raw_text: str) -> Optional[Dict[str, str]]:
+        if not raw_text:
+            return None
+        candidate = raw_text.strip()
+        fence_m = _JSON_FENCE_RE.search(candidate)
+        if fence_m:
+            candidate = fence_m.group(1).strip()
+        else:
+            start = candidate.find("{")
+            end = candidate.rfind("}")
+            if start != -1 and end > start:
+                candidate = candidate[start : end + 1]
+        try:
+            data = json.loads(candidate)
+        except Exception:
+            try:
+                data = json.loads(candidate, strict=False)
+            except Exception:
+                return None
+        if not isinstance(data, dict):
+            return None
+        raw_target = str(data.get("target") or "").strip().upper()
+        if raw_target not in {"CODER", "QA", "BOTH"}:
+            return None
+        root_cause = str(data.get("root_cause") or "").strip()
+        raw_fix = data.get("fix_instructions")
+        if isinstance(raw_fix, list):
+            fix_instructions = "\n".join(f"- {item}" for item in raw_fix if str(item).strip())
+        else:
+            fix_instructions = str(raw_fix or "").strip()
+        if not fix_instructions:
+            fix_instructions = root_cause or "Fix the failing build/test error."
+        return {
+            "target": raw_target,
+            "root_cause": root_cause or "Automated test failure",
+            "fix_instructions": fix_instructions,
+        }

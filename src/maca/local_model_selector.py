@@ -13,14 +13,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 OS_HEADROOM_GB: float = 10.0
+MIN_SUPPORTED_MEMORY_GB: float = 6.0
+RECOMMENDED_MIN_MEMORY_GB: float = 8.0
 DEFAULT_KV_CACHE_TYPE: str = "q8_0"
 DEFAULT_FLASH_ATTENTION: bool = True
+MIN_NUM_CTX: int = 16384
 DEFAULT_OVERRIDE_NUM_CTX: int = 16384
 
+MODEL_31B: str = "gemma4:31b-it-q4_K_M"
+MODEL_26B: str = "gemma4:26b-a4b-it-q4_K_M"
+MODEL_12B: str = "gemma4:12b-it-q4_K_M"
+MODEL_E4B: str = "gemma4:e4b-it-q4_K_M"
+MODEL_E2B: str = "gemma4:e2b-it-q4_K_M"
+# Backwards-compatible aliases
 MODEL_Q8_26B: str = "gemma4:26b-a4b-it-q8_0"
-MODEL_Q4_26B: str = "gemma4:26b"
-MODEL_E4B: str = "gemma4:e4b"
-MODEL_E2B: str = "gemma4:e2b"
+MODEL_Q4_26B: str = MODEL_26B
 
 BYTES_PER_GIB: float = float(1024**3)
 
@@ -39,6 +46,7 @@ class LocalModelSelection:
     tier: str
     reason: str
     overridden: bool = False
+    supported: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize selection details to a plain JSON-compatible dictionary."""
@@ -53,6 +61,7 @@ class LocalModelSelection:
             "tier": self.tier,
             "reason": self.reason,
             "overridden": self.overridden,
+            "supported": self.supported,
         }
 
 
@@ -160,63 +169,99 @@ def detect_total_memory_gb() -> Optional[float]:
 
 
 def _select_tier(total_memory_gb: Optional[float], headroom_gb: float) -> LocalModelSelection:
-    """Select the optimal Gemma 4 tier while reserving OS headroom."""
+    """Select the optimal Gemma 4 Q4_K_M tier and context window for host RAM."""
     if total_memory_gb is None:
         return LocalModelSelection(
             total_memory_gb=None,
             os_headroom_gb=headroom_gb,
             model_budget_gb=0.0,
             model=MODEL_E2B,
-            num_ctx=8192,
+            num_ctx=MIN_NUM_CTX,
             kv_cache_type=DEFAULT_KV_CACHE_TYPE,
             flash_attention=DEFAULT_FLASH_ATTENTION,
             tier="unknown_fallback",
-            reason="Unable to detect system memory; defaulting to lightweight gemma4:e2b.",
+            reason=f"Unable to detect system memory; defaulting to {MODEL_E2B} with 16K context.",
             overridden=False,
+            supported=True,
         )
 
     total_rounded = round(float(total_memory_gb), 2)
     budget_gb = round(max(0.0, total_rounded - headroom_gb), 2)
     effective_total = total_rounded - (headroom_gb - OS_HEADROOM_GB)
 
-    if effective_total >= 40.0:
+    if effective_total < MIN_SUPPORTED_MEMORY_GB:
         return LocalModelSelection(
             total_memory_gb=total_rounded,
             os_headroom_gb=headroom_gb,
             model_budget_gb=budget_gb,
-            model=MODEL_Q8_26B,
+            model="",
+            num_ctx=0,
+            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+            flash_attention=DEFAULT_FLASH_ATTENTION,
+            tier="<6GB_unsupported",
+            reason=(
+                f"Insufficient system memory ({total_rounded:.1f} GB < 6 GB): do not run a local "
+                "Gemma 4 model on this machine. Please use a machine with at least 8 GB RAM."
+            ),
+            overridden=False,
+            supported=False,
+        )
+
+    if effective_total > 36.0:
+        return LocalModelSelection(
+            total_memory_gb=total_rounded,
+            os_headroom_gb=headroom_gb,
+            model_budget_gb=budget_gb,
+            model=MODEL_31B,
+            num_ctx=131072,
+            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+            flash_attention=DEFAULT_FLASH_ATTENTION,
+            tier=">36GB",
+            reason=f">36 GB tier: selects {MODEL_31B} with 128K (131072) context.",
+            overridden=False,
+            supported=True,
+        )
+    if effective_total > 24.0:
+        return LocalModelSelection(
+            total_memory_gb=total_rounded,
+            os_headroom_gb=headroom_gb,
+            model_budget_gb=budget_gb,
+            model=MODEL_26B,
+            num_ctx=65536,
+            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+            flash_attention=DEFAULT_FLASH_ATTENTION,
+            tier="24-36GB",
+            reason=f"24-36 GB tier: selects {MODEL_26B} with 64K (65536) context.",
+            overridden=False,
+            supported=True,
+        )
+    if effective_total > 10.0:
+        return LocalModelSelection(
+            total_memory_gb=total_rounded,
+            os_headroom_gb=headroom_gb,
+            model_budget_gb=budget_gb,
+            model=MODEL_12B,
             num_ctx=32768,
             kv_cache_type=DEFAULT_KV_CACHE_TYPE,
             flash_attention=DEFAULT_FLASH_ATTENTION,
-            tier=">=40GB",
-            reason=">=40 GB tier: selects gemma4:26b-a4b-it-q8_0 (~28 GB) with 32K context.",
+            tier="10-24GB",
+            reason=f"10-24 GB tier: selects {MODEL_12B} with 32K (32768) context.",
             overridden=False,
+            supported=True,
         )
-    if effective_total >= 28.0:
-        return LocalModelSelection(
-            total_memory_gb=total_rounded,
-            os_headroom_gb=headroom_gb,
-            model_budget_gb=budget_gb,
-            model=MODEL_Q4_26B,
-            num_ctx=16384,
-            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
-            flash_attention=DEFAULT_FLASH_ATTENTION,
-            tier="28-39GB",
-            reason="28-39 GB tier: selects gemma4:26b (Q4_K_M, ~16 GB) with 16K context.",
-            overridden=False,
-        )
-    if effective_total >= 12.0:
+    if effective_total >= 8.0:
         return LocalModelSelection(
             total_memory_gb=total_rounded,
             os_headroom_gb=headroom_gb,
             model_budget_gb=budget_gb,
             model=MODEL_E4B,
-            num_ctx=16384,
+            num_ctx=MIN_NUM_CTX,
             kv_cache_type=DEFAULT_KV_CACHE_TYPE,
             flash_attention=DEFAULT_FLASH_ATTENTION,
-            tier="12-27GB",
-            reason="12-27 GB tier: selects gemma4:e4b (~5 GB) with 16K context.",
+            tier="8-10GB",
+            reason=f"8-10 GB tier: selects {MODEL_E4B} with 16K (16384) context.",
             overridden=False,
+            supported=True,
         )
 
     return LocalModelSelection(
@@ -224,12 +269,13 @@ def _select_tier(total_memory_gb: Optional[float], headroom_gb: float) -> LocalM
         os_headroom_gb=headroom_gb,
         model_budget_gb=budget_gb,
         model=MODEL_E2B,
-        num_ctx=8192,
+        num_ctx=MIN_NUM_CTX,
         kv_cache_type=DEFAULT_KV_CACHE_TYPE,
         flash_attention=DEFAULT_FLASH_ATTENTION,
-        tier="<12GB",
-        reason="<12 GB tier: selects gemma4:e2b (~4 GB) with 8K context.",
+        tier="6-8GB",
+        reason=f"6-8 GB tier: selects {MODEL_E2B} with 16K (16384) context.",
         overridden=False,
+        supported=True,
     )
 
 
@@ -249,7 +295,7 @@ def select_gemma_model(
     override_clean = (override_model or "").strip()
     if override_clean:
         override_ctx = (
-            tier_selection.num_ctx
+            max(MIN_NUM_CTX, tier_selection.num_ctx)
             if tier_selection.total_memory_gb is not None
             else DEFAULT_OVERRIDE_NUM_CTX
         )
@@ -264,6 +310,7 @@ def select_gemma_model(
             tier="override",
             reason=f"Explicit model override requested: {override_clean}.",
             overridden=True,
+            supported=True,
         )
 
     return tier_selection
@@ -339,6 +386,8 @@ def format_selection_shell(selection: LocalModelSelection) -> str:
         ("SELECTED_TOTAL_MEM_GB", total_str),
         ("SELECTED_OS_HEADROOM_GB", f"{selection.os_headroom_gb:.1f}"),
         ("SELECTED_MODEL_BUDGET_GB", f"{selection.model_budget_gb:.1f}"),
+        ("SELECTED_SUPPORTED", "1" if selection.supported else "0"),
+        ("SELECTED_REASON", selection.reason),
     ]
     return "\n".join(f"{k}={shlex.quote(v)}" for k, v in pairs)
 
@@ -350,13 +399,15 @@ def format_selection_human(selection: LocalModelSelection) -> str:
         if selection.total_memory_gb is not None
         else "unknown"
     )
+    model_display = selection.model if selection.supported and selection.model else "UNSUPPORTED"
     return "\n".join(
         [
             f"Detected Total Memory : {total_str}",
             f"Reserved OS Headroom  : {selection.os_headroom_gb:.1f} GB",
             f"Model Memory Budget   : {selection.model_budget_gb:.1f} GB",
             f"Selected Tier         : {selection.tier}",
-            f"Selected Gemma Model  : {selection.model}",
+            f"Supported             : {'yes' if selection.supported else 'no'}",
+            f"Selected Gemma Model  : {model_display}",
             f"Context Length        : {selection.num_ctx}",
             f"KV Cache Type         : {selection.kv_cache_type}",
             f"Flash Attention       : {'enabled' if selection.flash_attention else 'disabled'}",
@@ -425,7 +476,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         override_model=override_model,
     )
 
-    if args.write_config:
+    if args.write_config and selection.supported:
         write_local_model_config(selection, path=args.config_path)
 
     if args.format == "json":
@@ -434,6 +485,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(format_selection_shell(selection))
     else:
         print(format_selection_human(selection))
+
+    if not selection.supported:
+        return 2
 
     return 0
 

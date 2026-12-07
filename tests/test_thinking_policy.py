@@ -1,0 +1,302 @@
+"""Unit tests for adaptive per-call Ollama thinking policy (Issue #75)."""
+
+import io
+import json
+import unittest
+import urllib.error
+from unittest import mock
+
+from maca import maca_config as config
+from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from maca.agents.planner import PlannerAgent
+from maca.agents.qa import QAEngineerAgent
+from maca.models.local_gemma import LocalGemmaClient
+from maca.thinking_policy import (
+    format_cli_think_flag,
+    parse_thinking_level,
+    resolve_thinking_level,
+    resolve_thinking_timeout,
+)
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return None
+
+    def read(self):
+        return self._raw
+
+
+class TestThinkingPolicyResolution(unittest.TestCase):
+    def test_parse_thinking_level_accepts_booleans_and_effort_strings(self):
+        self.assertIs(parse_thinking_level(False), False)
+        self.assertIs(parse_thinking_level(True), True)
+        self.assertIs(parse_thinking_level("false"), False)
+        self.assertIs(parse_thinking_level("0"), False)
+        self.assertIs(parse_thinking_level("true"), True)
+        self.assertEqual(parse_thinking_level("LOW"), "low")
+        self.assertEqual(parse_thinking_level("medium"), "medium")
+        self.assertEqual(parse_thinking_level("High"), "high")
+        self.assertIsNone(parse_thinking_level(""))
+        self.assertIsNone(parse_thinking_level("unknown"))
+        self.assertEqual(format_cli_think_flag(False), "false")
+        self.assertEqual(format_cli_think_flag(True), "true")
+        self.assertEqual(format_cli_think_flag("medium"), "medium")
+
+    def test_role_phase_and_complexity_policy_matrix(self):
+        self.assertIs(resolve_thinking_level("ComplexityEvaluator", phase="classify"), False)
+        self.assertIs(resolve_thinking_level("Clarifier"), False)
+        self.assertIs(resolve_thinking_level("Researcher"), False)
+        self.assertIs(resolve_thinking_level("CodeCompletionVerifier"), False)
+        self.assertEqual(resolve_thinking_level("Planner"), "medium")
+        self.assertEqual(resolve_thinking_level("SpecWriter"), "medium")
+        self.assertEqual(resolve_thinking_level("Reviewer"), "medium")
+
+        # Coder scales with complexity and escalates on fixes
+        self.assertIs(resolve_thinking_level("SpecCoder", complexity="SIMPLE"), False)
+        self.assertIs(resolve_thinking_level("SpecCoder", complexity="MEDIUM"), False)
+        self.assertEqual(resolve_thinking_level("SpecCoder", complexity="COMPLEX"), "high")
+        self.assertEqual(resolve_thinking_level("SpecCoder", complexity="VERY_COMPLEX"), "high")
+        self.assertEqual(
+            resolve_thinking_level("SpecCoder", complexity="SIMPLE", phase="fix"), "high"
+        )
+
+        # QA scales by phase
+        self.assertIs(resolve_thinking_level("QAEngineer", phase="qa_test_plan"), False)
+        self.assertIs(resolve_thinking_level("QAEngineer", phase="qa_test_gen"), False)
+        self.assertEqual(resolve_thinking_level("QAEngineer", phase="qa_test_fix"), "medium")
+        self.assertEqual(resolve_thinking_level("QAEngineer", phase="qa_diagnose"), "high")
+
+    def test_global_override_and_adaptive_disable(self):
+        self.assertIs(
+            resolve_thinking_level("QAEngineer", phase="qa_diagnose", global_override=False),
+            False,
+        )
+        self.assertEqual(
+            resolve_thinking_level("Clarifier", global_override="high"),
+            "high",
+        )
+        self.assertIsNone(resolve_thinking_level("Planner", adaptive_enabled=False))
+
+    def test_timeout_scales_by_thinking_level_and_honors_overrides(self):
+        import os
+
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("OLLAMA_TIMEOUT_")}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(resolve_thinking_timeout(False), 180.0)
+            self.assertEqual(resolve_thinking_timeout("low"), 300.0)
+            self.assertEqual(resolve_thinking_timeout("medium"), 600.0)
+            self.assertEqual(resolve_thinking_timeout(True), 600.0)
+            self.assertEqual(resolve_thinking_timeout("high"), 1200.0)
+            # Explicit global timeout caps medium/high while keeping fast cap for False
+            self.assertEqual(resolve_thinking_timeout(False, explicit_global_timeout=240.0), 180.0)
+            self.assertEqual(resolve_thinking_timeout("high", explicit_global_timeout=240.0), 240.0)
+
+        with mock.patch.dict(os.environ, {"OLLAMA_TIMEOUT_THINK_HIGH": "900"}, clear=False):
+            self.assertEqual(resolve_thinking_timeout("high", explicit_global_timeout=240.0), 900.0)
+
+    def test_retry_attempts_explore_up_and_down_thinking_ladder(self):
+        # Starting at False: False -> low -> medium -> high
+        self.assertIs(resolve_thinking_level("SpecCoder", complexity="SIMPLE", attempt=1), False)
+        self.assertEqual(resolve_thinking_level("SpecCoder", complexity="SIMPLE", attempt=2), "low")
+        self.assertEqual(
+            resolve_thinking_level("SpecCoder", complexity="SIMPLE", attempt=3), "medium"
+        )
+        self.assertEqual(
+            resolve_thinking_level("SpecCoder", complexity="SIMPLE", attempt=4), "high"
+        )
+        # Starting at medium (qa_test_fix / Reviewer): tries up (+1 high) then down (-1 low, -2 False)
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_test_fix", attempt=1), "medium"
+        )
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_test_fix", attempt=2), "high"
+        )
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_test_fix", attempt=3), "low"
+        )
+        self.assertIs(resolve_thinking_level("QAEngineer", phase="qa_test_fix", attempt=4), False)
+        # Starting at high (qa_diagnose / coder fix): steps down on retries to break over-thinking
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_diagnose", attempt=1), "high"
+        )
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_diagnose", attempt=2), "medium"
+        )
+        self.assertEqual(
+            resolve_thinking_level("QAEngineer", phase="qa_diagnose", attempt=3), "low"
+        )
+        self.assertIs(resolve_thinking_level("QAEngineer", phase="qa_diagnose", attempt=4), False)
+
+
+class TestLocalGemmaPerCallThink(unittest.TestCase):
+    def setUp(self):
+        self._old_mock = config.MOCK_GEMMA_FALLBACK
+        self._old_think = config.OLLAMA_THINK
+        self._old_adaptive = config.OLLAMA_ADAPTIVE_THINKING
+        config.MOCK_GEMMA_FALLBACK = False
+        config.OLLAMA_THINK = None
+        config.OLLAMA_ADAPTIVE_THINKING = True
+
+    def tearDown(self):
+        config.MOCK_GEMMA_FALLBACK = self._old_mock
+        config.OLLAMA_THINK = self._old_think
+        config.OLLAMA_ADAPTIVE_THINKING = self._old_adaptive
+
+    def test_local_gemma_sends_per_call_think_and_respects_global_override(self):
+        payloads = []
+
+        def fake_urlopen(req, timeout=10):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHttpResponse({"response": "ok"})
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.generate("hello", think="low")
+            self.assertEqual(payloads[-1]["think"], "low")
+
+            client.generate("classify", think=False)
+            self.assertIs(payloads[-1]["think"], False)
+
+            config.OLLAMA_THINK = "high"
+            client.generate("override", think="low")
+            self.assertEqual(payloads[-1]["think"], "high")
+
+    def test_http_400_falls_back_from_string_level_to_bool_then_omits_think(self):
+        attempts = []
+
+        def fake_urlopen(req, timeout=10):
+            body = json.loads(req.data.decode("utf-8"))
+            attempts.append(body.get("think", "<omitted>"))
+            if "think" in body:
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, io.BytesIO(b"invalid think")
+                )
+            return _FakeHttpResponse({"response": "recovered"})
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = client.generate("hello", think="medium")
+
+        self.assertEqual(out, "recovered")
+        self.assertEqual(attempts, ["medium", True, "<omitted>"])
+
+    def test_timeout_with_thinking_on_retries_once_with_think_false(self):
+        attempts = []
+
+        def fake_urlopen(req, timeout=10):
+            body = json.loads(req.data.decode("utf-8"))
+            attempts.append(body.get("think"))
+            if body.get("think") is not False:
+                raise TimeoutError("timed out")
+            return _FakeHttpResponse({"response": "fast_recovery"})
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = client.generate("hello", think="medium")
+
+        self.assertEqual(out, "fast_recovery")
+        self.assertEqual(attempts, ["medium", False])
+
+    def test_cli_fallback_passes_think_flag_and_retries_without_on_error(self):
+        cmds = []
+
+        def fake_run(cmd, **kwargs):
+            cmds.append(cmd)
+            res = mock.MagicMock()
+            if len(cmds) == 1:
+                res.returncode = 1
+                res.stdout = ""
+                res.stderr = "unknown flag: --think"
+            else:
+                res.returncode = 0
+                res.stdout = "cli ok"
+                res.stderr = ""
+            return res
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=OSError("http down")),
+            mock.patch("subprocess.run", side_effect=fake_run),
+        ):
+            out = client.generate("hello", think="low")
+
+        self.assertEqual(out, "cli ok")
+        self.assertIn("--think=low", cmds[0])
+        self.assertNotIn("--think=low", cmds[1])
+
+    def test_base_agent_forwards_role_and_phase_think_to_local_gemma(self):
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        observed = []
+
+        def fake_generate(prompt, system_instruction="", *, think=None):
+            observed.append(think)
+            return "ok"
+
+        with mock.patch.object(client, "generate", side_effect=fake_generate):
+            PlannerAgent(client)._generate("plan")
+            CodeCompletionVerifierAgent(client)._generate("verify")
+            QAEngineerAgent(client)._generate("diag", phase="qa_diagnose")
+
+        self.assertEqual(observed, ["medium", False, "high"])
+
+    def test_task_context_and_task_json_record_model_calls_thinking_duration_and_attempts(self):
+        import tempfile
+        from pathlib import Path
+
+        from maca.context import TaskContext, bind_task_context
+        from maca.workspace import WorkspaceManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            tc = TaskContext(task="Demo", task_name="demo-trace", repo_path=str(repo))
+            client = LocalGemmaClient()
+            client.model = "gemma4:12b-it-q4_K_M"
+
+            with mock.patch.object(client, "generate", return_value="ok"), bind_task_context(tc):
+                PlannerAgent(client)._generate("plan")
+                QAEngineerAgent(client)._generate("diag", phase="qa_diagnose")
+                tc.record_attempt("qa_gate", 2)
+                tc.record_attempt("review", 1)
+
+            self.assertEqual(len(tc.model_calls), 2)
+            self.assertEqual(tc.model_calls[0]["agent"], "Planner")
+            self.assertEqual(tc.model_calls[0]["model"], "gemma4:12b-it-q4_K_M")
+            self.assertEqual(tc.model_calls[0]["thinking_level"], "medium")
+            self.assertGreaterEqual(tc.model_calls[0]["duration_seconds"], 0.0)
+            self.assertEqual(tc.model_calls[1]["agent"], "QAEngineer")
+            self.assertEqual(tc.model_calls[1]["thinking_level"], "high")
+            self.assertEqual(tc.model_calls[1]["phase"], "qa_diagnose")
+
+            self.assertEqual(tc.execution_stats["total_model_calls"], 2)
+            self.assertEqual(tc.execution_stats["models_used"], ["gemma4:12b-it-q4_K_M"])
+            self.assertEqual(tc.execution_stats["attempts"], {"qa_gate": 2, "review": 1})
+
+            # Verify WorkspaceManager hoists execution_stats & model_calls to top level of task.json
+            ws = WorkspaceManager(str(repo))
+            ws.record_task_progress(
+                tc.task_name,
+                "qa_verification",
+                {"status": "PASSED", "context": tc.to_dict()},
+                task_description=tc.task,
+            )
+            saved = json.loads((repo / ".maca" / tc.task_name / "task.json").read_text("utf-8"))
+            self.assertEqual(saved["execution_stats"]["total_model_calls"], 2)
+            self.assertEqual(saved["execution_stats"]["attempts"]["qa_gate"], 2)
+            self.assertEqual(len(saved["model_calls"]), 2)
+            self.assertEqual(saved["model_calls"][0]["thinking_level"], "medium")
+
+
+if __name__ == "__main__":
+    unittest.main()

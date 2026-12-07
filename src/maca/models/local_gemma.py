@@ -4,21 +4,61 @@ import re
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
+from maca.thinking_policy import (
+    ThinkingLevel,
+    format_cli_think_flag,
+    parse_thinking_level,
+    resolve_thinking_timeout,
+)
 
 _CONTEXT_WINDOW_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
 _KNOWLEDGE_CUTOFF_CACHE: Dict[Tuple[str, str], Optional[str]] = {}
 _NUM_CTX_PATTERN = re.compile(r"\bnum_ctx\s+(\d+)\b")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_PROXY_ENV_VARS = (
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
 _OLLAMA_THINKING_BLOCK_RE = re.compile(
     r"^\s*Thinking\.\.\.\s*\n.*?\n\.\.\.done thinking\.\s*\n?",
     re.DOTALL,
 )
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True when *url* targets a local loopback host."""
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
+def open_ollama_url(req: urllib.request.Request, timeout: float) -> Any:
+    """Open an Ollama HTTP request, skipping proxies for loopback hosts.
+
+    Matches the ``ollama`` CLI (Go ``net/http``) convention so local
+    ``http://localhost:11434`` calls work even when ``HTTP_PROXY`` is set,
+    while remote ``OLLAMA_HOST`` URLs still respect configured proxies.
+    """
+    has_proxy_env = any(bool(os.environ.get(var, "").strip()) for var in _PROXY_ENV_VARS)
+    is_real_urlopen = getattr(urllib.request.urlopen, "__module__", "") == "urllib.request"
+    if has_proxy_env and is_real_urlopen and _is_loopback_url(req.full_url):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _strip_ollama_cli_thinking(raw_output: str) -> str:
@@ -136,7 +176,7 @@ class LocalGemmaClient:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=3) as response:
+                with open_ollama_url(req, timeout=3) as response:
                     payload = json.loads(response.read().decode("utf-8"))
                 discovered = _parse_ollama_show_context_window(payload)
                 _KNOWLEDGE_CUTOFF_CACHE[cache_key] = self._parse_ollama_show_release_date(payload)
@@ -153,16 +193,36 @@ class LocalGemmaClient:
             return env_num_ctx
         return int(config.CONTEXT_TOKEN_BUDGET)
 
-    def generate(self, prompt, system_instruction=""):
+    def generate(
+        self,
+        prompt,
+        system_instruction="",
+        *,
+        think: Optional[ThinkingLevel] = None,
+    ):
         if config.MOCK_GEMMA_FALLBACK:
             return self._generate_mock(prompt, system_instruction)
+
+        if not str(self.model or "").strip():
+            raise RuntimeError(
+                "Insufficient system memory (<6 GB) to run a local Gemma 4 model. "
+                "Please use a machine with at least 8 GB RAM (or set OLLAMA_MODEL explicitly)."
+            )
 
         # Combine system instruction and prompt
         full_prompt = prompt
         if system_instruction:
             full_prompt = f"{system_instruction}\n\nTask: {prompt}"
 
-        timeout_seconds = float(getattr(config, "OLLAMA_TIMEOUT_SECONDS", 120.0))
+        global_think = parse_thinking_level(getattr(config, "OLLAMA_THINK", None))
+        effective_think: Optional[ThinkingLevel] = (
+            global_think if global_think is not None else parse_thinking_level(think)
+        )
+        explicit_timeout = getattr(config, "OLLAMA_TIMEOUT_EXPLICIT", None)
+        timeout_seconds = resolve_thinking_timeout(
+            effective_think,
+            explicit_global_timeout=explicit_timeout,
+        )
 
         # 1. Try HTTP API
         try:
@@ -171,43 +231,73 @@ class LocalGemmaClient:
                 "prompt": full_prompt,
                 "stream": False,
             }
-            ollama_think = getattr(config, "OLLAMA_THINK", None)
-            if ollama_think is not None:
-                payload["think"] = ollama_think
+            if effective_think is not None:
+                payload["think"] = effective_think
             if config.OLLAMA_NUM_CTX > 0:
                 payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
-            req = urllib.request.Request(
-                f"{self.url}/api/generate",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
+
+            def _post_generate(body: Dict[str, Any], req_timeout: float = timeout_seconds) -> str:
+                request = urllib.request.Request(
+                    f"{self.url}/api/generate",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with open_ollama_url(request, timeout=req_timeout) as response:
                     res = json.loads(response.read().decode("utf-8"))
-                    return res.get("response", "")
+                    return str(res.get("response", ""))
+
+            try:
+                return _post_generate(payload)
+            except TimeoutError:
+                # Runaway thinking-token guard: if a thinking-ON call times out on a local
+                # model (and user didn't force a global OLLAMA_THINK override), retry once
+                # with think=False instead of aborting the whole workflow.
+                if global_think is None and "think" in payload and payload["think"] is not False:
+                    payload["think"] = False
+                    retry_timeout = resolve_thinking_timeout(
+                        False, explicit_global_timeout=explicit_timeout
+                    )
+                    return _post_generate(payload, req_timeout=retry_timeout)
+                raise
             except urllib.error.HTTPError as http_err:
                 if http_err.code == 400 and "think" in payload:
+                    # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
+                    if isinstance(payload["think"], str):
+                        payload["think"] = True
+                        try:
+                            return _post_generate(payload)
+                        except urllib.error.HTTPError as bool_err:
+                            if bool_err.code != 400:
+                                raise
+                    # Fallback 2: omit `think` for older Ollama servers or non-thinking models
                     payload.pop("think", None)
-                    retry_req = urllib.request.Request(
-                        f"{self.url}/api/generate",
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(retry_req, timeout=timeout_seconds) as response:
-                        res = json.loads(response.read().decode("utf-8"))
-                        return res.get("response", "")
+                    return _post_generate(payload)
                 raise
         except Exception as e:
+            # If the live HTTP call itself timed out, Ollama is reachable — do not
+            # spawn a duplicate CLI call (which uses Ollama's smaller default context).
+            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+            if is_timeout:
+                if config.MOCK_GEMMA_FALLBACK:
+                    return self._generate_mock(prompt, system_instruction)
+                raise RuntimeError(
+                    f"Ollama HTTP request timed out after {timeout_seconds:.0f}s "
+                    f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={effective_think}): {e}"
+                ) from e
+
             # 2. Try Subprocess CLI
             cli_err: Optional[str] = None
             try:
-                # Run: ollama run model "prompt"
+                # Run: ollama run [--think=<level>] model
                 # We pass prompt through stdin to avoid command line length limits
                 ollama_exe = shutil.which("ollama") or "ollama"
+                cmd = [ollama_exe, "run"]
+                if effective_think is not None:
+                    cmd.append(f"--think={format_cli_think_flag(effective_think)}")
+                cmd.append(self.model)
                 res = subprocess.run(
-                    [ollama_exe, "run", self.model],
+                    cmd,
                     input=full_prompt,
                     capture_output=True,
                     text=True,
@@ -215,6 +305,17 @@ class LocalGemmaClient:
                     errors="replace",
                     timeout=timeout_seconds,
                 )
+                if res.returncode != 0 and effective_think is not None:
+                    # Retry without --think if an older ollama CLI rejects the flag/level
+                    res = subprocess.run(
+                        [ollama_exe, "run", self.model],
+                        input=full_prompt,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=timeout_seconds,
+                    )
                 if res.returncode == 0:
                     return _strip_ollama_cli_thinking(res.stdout)
                 cli_err = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()

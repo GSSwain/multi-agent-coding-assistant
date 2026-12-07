@@ -1,8 +1,12 @@
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.agents.base import BaseAgent
+from maca.repo_summarizer import summarize_file_source
 from maca.todo import write_todo_file
+
+_MAX_RAW_FILES_CHARS = 12_000
+_SUMMARY_MAX_LINES = 35
 
 
 class CodeCompletionVerifierAgent(BaseAgent):
@@ -32,9 +36,51 @@ class CodeCompletionVerifierAgent(BaseAgent):
             "(including wrapper scripts such as `gradlew`/`gradlew.bat`/`gradle-wrapper.properties` for Gradle, "
             "`mvnw`/`mvnw.cmd`/`.mvn/wrapper/maven-wrapper.properties` for Maven, `package.json` for Node, `pyproject.toml` for Python) "
             "are present and properly implemented, adhering to any [Version-Specific Reference Examples]. "
+            "Always consult the Generated Files Manifest first — NEVER claim a file listed in the manifest is missing. "
+            "Note that automated test files are authored, executed, and verified in the dedicated QA stage immediately "
+            "following this check, so focus on whether the planned production modules, package/build files, and core "
+            "specification components are implemented. "
             "Respond with 'YES' if everything is completely implemented. "
-            "Otherwise, respond with 'NO' followed by a detailed list of what is missing."
+            "Otherwise, respond with 'NO' followed by a concise list of what is actually missing."
         )
+
+    @staticmethod
+    def _format_generated_files(generated_files: Dict[str, str]) -> str:
+        """Render an explicit file manifest plus raw or summarized file bodies.
+
+        When the total generated codebase exceeds ``_MAX_RAW_FILES_CHARS``, each
+        file is rendered via :func:`summarize_file_source` so every file stays
+        visible inside smaller local-model context windows instead of being
+        silently middle-truncated by pre-flight budget enforcement.
+        """
+        if not generated_files:
+            return "Generated Files Manifest (0 files):\n(none)\n"
+
+        sorted_items = sorted(generated_files.items())
+        manifest_lines: List[str] = [f"Generated Files Manifest ({len(sorted_items)} files):"]
+        total_chars = 0
+        for filepath, content in sorted_items:
+            line_count = len(content.splitlines()) if content else 0
+            manifest_lines.append(f"- {filepath} ({line_count} lines)")
+            total_chars += len(content)
+
+        use_summaries = total_chars > _MAX_RAW_FILES_CHARS
+        header = (
+            "Generated File Structural Summaries (compact view — all files exist on disk):"
+            if use_summaries
+            else "Generated Files:"
+        )
+
+        body_chunks: List[str] = []
+        for filepath, content in sorted_items:
+            if use_summaries:
+                summary = summarize_file_source(filepath, content, max_lines=_SUMMARY_MAX_LINES)
+                rendered = summary if summary else content[:800]
+            else:
+                rendered = content
+            body_chunks.append(f"--- FILE: {filepath} ---\n{rendered}")
+
+        return "\n".join(manifest_lines) + "\n\n" + header + "\n" + "\n\n".join(body_chunks)
 
     def _build_prompt(
         self,
@@ -44,14 +90,12 @@ class CodeCompletionVerifierAgent(BaseAgent):
         *args: Any,
         **kwargs: Any,
     ) -> str:
-        files_str = ""
-        for filepath, content in generated_files.items():
-            files_str += f"--- FILE: {filepath} ---\n{content}\n\n"
+        files_section = self._format_generated_files(generated_files)
 
         return (
             f"Task: {task_description}\n\n"
             f"Specification:\n{spec}\n\n"
-            f"Generated Files:\n{files_str}\n\n"
+            f"{files_section}\n\n"
             "Are all steps in the specification completely implemented? (Start your response with YES or NO)"
         )
 

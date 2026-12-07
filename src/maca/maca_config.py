@@ -8,6 +8,7 @@ from maca.local_model_selector import (
     load_local_model_config,
     select_gemma_model,
 )
+from maca.thinking_policy import ThinkingLevel, parse_thinking_level
 
 _gemini_key = None
 
@@ -95,20 +96,24 @@ OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KV_CACHE_TYPE, OLLAMA_FLASH_ATTENTION = (
     _resolve_ollama_settings()
 )
 
-_raw_ollama_think = os.environ.get("OLLAMA_THINK", "").strip().lower()
-OLLAMA_THINK: Optional[bool] = (
-    True
-    if _raw_ollama_think in ("1", "true", "yes", "on")
-    else False
-    if _raw_ollama_think in ("0", "false", "no", "off")
-    else None
-)
+OLLAMA_THINK: Optional[ThinkingLevel] = parse_thinking_level(os.environ.get("OLLAMA_THINK"))
+OLLAMA_ADAPTIVE_THINKING: bool = os.environ.get(
+    "MACA_ADAPTIVE_THINKING", "true"
+).strip().lower() not in ("0", "false", "no", "off")
 
 # Configurable timeouts (seconds) for local and cloud model API calls
-try:
-    OLLAMA_TIMEOUT_SECONDS = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "120"))
-except ValueError:
-    OLLAMA_TIMEOUT_SECONDS = 120.0
+_raw_ollama_timeout = os.environ.get("OLLAMA_TIMEOUT_SECONDS", "").strip()
+OLLAMA_TIMEOUT_EXPLICIT: Optional[float] = None
+if _raw_ollama_timeout:
+    try:
+        _parsed_ot = float(_raw_ollama_timeout)
+        if _parsed_ot > 0:
+            OLLAMA_TIMEOUT_EXPLICIT = _parsed_ot
+    except ValueError:
+        pass
+OLLAMA_TIMEOUT_SECONDS: float = (
+    OLLAMA_TIMEOUT_EXPLICIT if OLLAMA_TIMEOUT_EXPLICIT is not None else 120.0
+)
 
 try:
     GEMINI_TIMEOUT_SECONDS = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "90"))
@@ -241,6 +246,17 @@ if KNOWLEDGE_TTL_HOURS < 0:
 
 # Optional explicit model training knowledge cutoff override (YYYY-MM-DD or YYYY-MM)
 MODEL_KNOWLEDGE_CUTOFF: str = os.environ.get("MACA_MODEL_KNOWLEDGE_CUTOFF", "").strip()
+
+# Isolated QA build & automated test execution settings
+QA_TEST_TIMEOUT_SECONDS: float = _parse_float_env(
+    os.environ.get("MACA_QA_TEST_TIMEOUT_SECONDS"), 60.0
+)
+if QA_TEST_TIMEOUT_SECONDS <= 0:
+    QA_TEST_TIMEOUT_SECONDS = 60.0
+
+QA_MAX_ATTEMPTS: int = _parse_int_env(os.environ.get("MACA_QA_MAX_ATTEMPTS"), 5)
+if QA_MAX_ATTEMPTS <= 0:
+    QA_MAX_ATTEMPTS = 5
 
 
 def validate_config(complexity, selected_agent=None):

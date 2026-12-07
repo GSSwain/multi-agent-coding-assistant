@@ -1,4 +1,9 @@
+import time
+
+from maca import maca_config as config
+from maca.context import get_active_task_context
 from maca.models.local_gemma import LocalGemmaClient
+from maca.thinking_policy import resolve_thinking_level
 
 FRAMEWORK_KEYWORDS = [
     "spring",
@@ -63,7 +68,36 @@ class ComplexityEvaluator:
                 f"Task: {prompt}\n\n"
                 "Classification (SIMPLE, MEDIUM, COMPLEX, or VERY_COMPLEX):"
             )
-            response = self.gemma_client.generate(gemma_prompt, system_instruction).strip().upper()
+            think_level = resolve_thinking_level(
+                "ComplexityEvaluator",
+                phase="classify",
+                global_override=getattr(config, "OLLAMA_THINK", None),
+                adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
+            )
+            t0 = time.monotonic()
+            if isinstance(self.gemma_client, LocalGemmaClient) and think_level is not None:
+                response = (
+                    self.gemma_client.generate(gemma_prompt, system_instruction, think=think_level)
+                    .strip()
+                    .upper()
+                )
+            else:
+                response = (
+                    self.gemma_client.generate(gemma_prompt, system_instruction).strip().upper()
+                )
+            active_tc = get_active_task_context()
+            if active_tc is not None:
+                active_tc.record_model_call(
+                    agent="ComplexityEvaluator",
+                    model=str(getattr(self.gemma_client, "model", "gemma")),
+                    provider=type(self.gemma_client).__name__,
+                    duration_seconds=time.monotonic() - t0,
+                    thinking_level=think_level
+                    if isinstance(self.gemma_client, LocalGemmaClient)
+                    else None,
+                    phase="classify",
+                    status="ok",
+                )
 
             # Extract the keyword from response
             for val in ["VERY_COMPLEX", "COMPLEX", "MEDIUM", "SIMPLE"]:
