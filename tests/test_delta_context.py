@@ -137,6 +137,57 @@ class TestBuildDeltaFileContext(unittest.TestCase):
     def test_empty_inputs_return_empty_dict(self):
         self.assertEqual(build_delta_file_context({}, {}, "Fix auth.py"), {})
 
+    def test_java_one_hop_imports_included_in_full_and_unrelated_summarized(self):
+        generated_files = {
+            "src/main/java/com/example/tracker/service/BudgetService.java": (
+                "package com.example.tracker.service;\n"
+                "import com.example.tracker.dto.BudgetRequest;\n"
+                "import com.example.tracker.model.Category;\n"
+                "public class BudgetService {}\n"
+            ),
+            "src/main/java/com/example/tracker/dto/BudgetRequest.java": (
+                "package com.example.tracker.dto;\n"
+                "public record BudgetRequest(Category category, Double amount) {}\n"
+            ),
+            "src/main/java/com/example/tracker/model/Category.java": (
+                "package com.example.tracker.model;\npublic enum Category { FOOD, TRANSPORT }\n"
+            ),
+            "src/main/java/com/example/tracker/controller/SummaryController.java": (
+                "package com.example.tracker.controller;\npublic class SummaryController {}\n"
+            ),
+        }
+        delta = build_delta_file_context(
+            {},
+            generated_files,
+            "BudgetService.java:[37,37] no suitable method found for valueOf(Category)",
+        )
+        self.assertEqual(
+            delta["src/main/java/com/example/tracker/service/BudgetService.java"],
+            generated_files["src/main/java/com/example/tracker/service/BudgetService.java"],
+        )
+        self.assertEqual(
+            delta["src/main/java/com/example/tracker/dto/BudgetRequest.java"],
+            generated_files["src/main/java/com/example/tracker/dto/BudgetRequest.java"],
+        )
+        self.assertEqual(
+            delta["src/main/java/com/example/tracker/model/Category.java"],
+            generated_files["src/main/java/com/example/tracker/model/Category.java"],
+        )
+        unrelated = delta["src/main/java/com/example/tracker/controller/SummaryController.java"]
+        self.assertTrue(unrelated.startswith("# [UNCHANGED SUMMARY:"))
+        self.assertIn("SummaryController", unrelated)
+
+    def test_python_one_hop_imports_included_in_full(self):
+        generated_files = {
+            "app/service.py": "from app.models import Item\n\ndef make_item():\n    return Item()\n",
+            "app/models.py": "class Item:\n    pass\n",
+            "app/unrelated.py": "def unused():\n    return 0\n",
+        }
+        delta = build_delta_file_context({}, generated_files, "TypeError in app/service.py")
+        self.assertEqual(delta["app/service.py"], generated_files["app/service.py"])
+        self.assertEqual(delta["app/models.py"], generated_files["app/models.py"])
+        self.assertTrue(delta["app/unrelated.py"].startswith("# [UNCHANGED SUMMARY:"))
+
 
 class TestBuildTargetedDiffContext(unittest.TestCase):
     def test_new_file_returns_full_content(self):
