@@ -237,6 +237,79 @@ class ContinueTaskTests(unittest.TestCase):
             self.assertEqual(updated_tasks[0]["stage"], "completed")
             self.assertTrue(os.path.exists(os.path.join(tmpdir, "app.py")))
 
+    def test_resume_after_coding_reloads_staged_files_and_skips_regeneration(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            task_desc = "Build a service with staged files"
+            safe_name = "build-service-staged"
+            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            os.makedirs(task_dir, exist_ok=True)
+            plan_rel = f".maca/{safe_name}/plan.md"
+            spec_rel = f".maca/{safe_name}/spec.md"
+            with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
+                fh.write("1. Create service.py\n")
+            with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
+                fh.write("## Spec\n1. Create service.py\n")
+            orch.workspace.flush_to_staging(
+                safe_name,
+                {
+                    "service.py": "def run():\n    return 42\n",
+                    "test_service.py": (
+                        "import unittest\nfrom service import run\n"
+                        "class T(unittest.TestCase):\n"
+                        "    def test_run(self):\n        self.assertEqual(run(), 42)\n"
+                    ),
+                },
+            )
+            created = orch.task_store.create_task(
+                task_desc,
+                task_name=safe_name,
+                complexity="MEDIUM",
+            )
+            paused_task = orch.task_store.update_task(
+                created["task_id"],
+                stage="qa_passed",
+                status="in_progress",
+                plan_file=plan_rel,
+                spec_file=spec_rel,
+            )
+
+            with (
+                mock.patch.object(orch, "_is_gemini_online", return_value=True),
+                mock.patch.object(orch, "_is_claude_online", return_value=False),
+                mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
+                mock.patch.object(
+                    orch.pipeline.coding_stage,
+                    "execute_subtask_dag",
+                    side_effect=AssertionError(
+                        "should reuse staged files instead of re-running DAG"
+                    ),
+                ),
+                mock.patch.object(
+                    orch.pipeline.coding_stage,
+                    "run_coder_step",
+                    side_effect=AssertionError(
+                        "should reuse staged files instead of re-running coder"
+                    ),
+                ),
+                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
+            ):
+                qa_inst = mock_qa_cls.return_value
+                qa_inst.audit_test_coverage.return_value = ({}, None, "SCOPE_COMPLETE")
+                qa_inst.run_tests.return_value = BuildTestResult(
+                    compiled=True, built=True, tests_passed=True, tests_run=1, summary="OK"
+                )
+                reviewer_inst = mock_reviewer_cls.return_value
+                reviewer_inst.run.return_value = "APPROVED"
+                reviewer_inst.parse_files.return_value = {}
+                reviewer_inst.is_approved.return_value = True
+
+                orch.resume_task(paused_task)
+
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, "service.py")))
+
 
 if __name__ == "__main__":
     unittest.main()

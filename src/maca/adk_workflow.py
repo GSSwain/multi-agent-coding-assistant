@@ -664,65 +664,116 @@ def coder_node(ctx: Context):
             )
             ctx.state["nudge_prompt"] = None
         else:
-            subtasks = parse_spec_subtasks(spec, default_complexity=complexity)
-            if subtasks:
-                rt.orchestrator.display.show_step_header(
-                    "Step 2: Executing Sub-Task Dependency DAG...",
-                    subtitle=f"{len(subtasks)} sub-task(s) routed by per-task complexity",
-                )
-                generated_files, file_blocks, _ = rt.coding_stage.execute_subtask_dag(
-                    task_description=effective_task,
-                    plan=plan,
-                    spec=spec,
-                    repo_files_content=repo_files_content,
-                    default_client=client,
-                    default_model_name=model_name,
-                    task_context=tc,
-                    model_override=ctx.state.get("model_override"),
-                    subtasks=subtasks,
-                    deleted_files=deleted_files,
-                )
-                ctx.state["subtask_executions"] = list(tc.subtask_executions)
-                _update_store(
-                    rt,
-                    ctx.state.get("task_id"),
-                    stage="coding_dag",
-                    subtask_executions=list(tc.subtask_executions),
-                )
-            else:
-                coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
-                rt.orchestrator.display.show_step_header(f"Step 2: {coder_label} Agent starting...")
-                with console.status(
-                    f"[bold yellow]{coder_label} Agent is implementing the solution...",
-                    spinner="dots",
-                ):
-                    generated_files, file_blocks, coder_resp = rt.coding_stage.run_coder_step(
-                        coder_type=coder_type,
+            is_resume = bool(ctx.state.get("is_resume", False))
+            task_record = ctx.state.get("task_record")
+            resumed_stage = (
+                str(task_record.get("stage") or "").strip().lower()
+                if isinstance(task_record, dict)
+                else ""
+            )
+            post_coding_stages = {
+                "coding_dag",
+                "coded",
+                "verified",
+                "qa_verification",
+                "qa_passed",
+                "reviewed",
+            }
+            staged_paths = (
+                rt.orchestrator.workspace.list_staging_files(tc.task_name)
+                if (is_resume and not generated_files and resumed_stage in post_coding_stages)
+                else []
+            )
+            if staged_paths:
+                reloaded: Dict[str, str] = {}
+                for rel_path in staged_paths:
+                    content = rt.orchestrator.workspace.read_staging_file(tc.task_name, rel_path)
+                    if not content.startswith("Error reading staged file"):
+                        reloaded[rel_path] = content
+                if reloaded:
+                    generated_files = reloaded
+                    file_blocks = rt.orchestrator.workspace.compute_file_blocks(
+                        generated_files, repo_files_content
+                    )
+                    rt.orchestrator.display.show_step_header(
+                        "Step 2: Resuming with staged implementation...",
+                        subtitle=(
+                            f"Reloaded {len(generated_files)} staged file(s) from "
+                            f".maca/{tc.task_name}/staging (skipping re-generation)"
+                        ),
+                    )
+                    tc.refresh_todo_status()
+                    tc.update_agent(
+                        "coder",
+                        completed=True,
+                        summary=f"Resumed {len(generated_files)} staged files",
+                        details={
+                            "files": list(generated_files.keys()),
+                            "file_blocks": file_blocks,
+                        },
+                    )
+            if not generated_files:
+                subtasks = parse_spec_subtasks(spec, default_complexity=complexity)
+                if subtasks:
+                    rt.orchestrator.display.show_step_header(
+                        "Step 2: Executing Sub-Task Dependency DAG...",
+                        subtitle=f"{len(subtasks)} sub-task(s) routed by per-task complexity",
+                    )
+                    generated_files, file_blocks, _ = rt.coding_stage.execute_subtask_dag(
                         task_description=effective_task,
                         plan=plan,
                         spec=spec,
                         repo_files_content=repo_files_content,
-                        client=client,
-                        model_name=model_name,
+                        default_client=client,
+                        default_model_name=model_name,
                         task_context=tc,
+                        model_override=ctx.state.get("model_override"),
+                        subtasks=subtasks,
+                        deleted_files=deleted_files,
                     )
-                rt.coding_stage.apply_deletions_from_response(
-                    response_text=coder_resp,
-                    updated_files=generated_files,
-                    generated_files=generated_files,
-                    repo_files_content=repo_files_content,
-                    task_context=tc,
-                    deleted_files=deleted_files,
-                )
-                if generated_files:
-                    rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
-                tc.refresh_todo_status()
-                tc.update_agent(
-                    "coder",
-                    completed=True,
-                    summary=f"Generated {len(generated_files)} files",
-                    details={"files": list(generated_files.keys()), "file_blocks": file_blocks},
-                )
+                    ctx.state["subtask_executions"] = list(tc.subtask_executions)
+                    _update_store(
+                        rt,
+                        ctx.state.get("task_id"),
+                        stage="coding_dag",
+                        subtask_executions=list(tc.subtask_executions),
+                    )
+                else:
+                    coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
+                    rt.orchestrator.display.show_step_header(
+                        f"Step 2: {coder_label} Agent starting..."
+                    )
+                    with console.status(
+                        f"[bold yellow]{coder_label} Agent is implementing the solution...",
+                        spinner="dots",
+                    ):
+                        generated_files, file_blocks, coder_resp = rt.coding_stage.run_coder_step(
+                            coder_type=coder_type,
+                            task_description=effective_task,
+                            plan=plan,
+                            spec=spec,
+                            repo_files_content=repo_files_content,
+                            client=client,
+                            model_name=model_name,
+                            task_context=tc,
+                        )
+                    rt.coding_stage.apply_deletions_from_response(
+                        response_text=coder_resp,
+                        updated_files=generated_files,
+                        generated_files=generated_files,
+                        repo_files_content=repo_files_content,
+                        task_context=tc,
+                        deleted_files=deleted_files,
+                    )
+                    if generated_files:
+                        rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
+                    tc.refresh_todo_status()
+                    tc.update_agent(
+                        "coder",
+                        completed=True,
+                        summary=f"Generated {len(generated_files)} files",
+                        details={"files": list(generated_files.keys()), "file_blocks": file_blocks},
+                    )
 
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
