@@ -614,6 +614,39 @@ def run_build_and_tests(
         combined = f"{out}\n{err}"
         tests_run, failures, errors, skipped = _parse_test_counts(combined)
 
+        # If discovery found 0 tests (e.g. `*_test.py` naming or tests inside namespace
+        # subdirectories without `__init__.py`, which `unittest discover` skips by default),
+        # retry directly against discovered Python test files before failing on 0 tests.
+        if tests_run == 0 and not timed_out and py_files and rc in (0, 5):
+            py_test_files = [
+                fp
+                for fp in py_files
+                if is_test_file_path(fp)
+                and os.path.basename(fp).lower() not in {"__init__.py", "conftest.py"}
+            ]
+            if py_test_files:
+                direct_cmd = [sys.executable, "-m", "unittest", "-v", *py_test_files]
+                d_rc, d_out, d_err, d_to = _run_isolated_command(
+                    direct_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+                )
+                d_combined = f"{d_out}\n{d_err}"
+                d_run, d_fail, d_errors, d_skip = _parse_test_counts(d_combined)
+                if d_run > 0 or d_rc != 0 or d_to:
+                    test_cmd_str = " ".join(direct_cmd)
+                    rc, out, err, timed_out = d_rc, d_out, d_err, d_to
+                    tests_run, failures, errors, skipped = d_run, d_fail, d_errors, d_skip
+                elif importlib.util.find_spec("pytest") is not None:
+                    pytest_cmd = [sys.executable, "-m", "pytest", "-v", *py_test_files]
+                    p_rc, p_out, p_err, p_to = _run_isolated_command(
+                        pytest_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+                    )
+                    p_combined = f"{p_out}\n{p_err}"
+                    p_run, p_fail, p_errors, p_skip = _parse_test_counts(p_combined)
+                    if p_run > 0 or p_rc not in (0, 5) or p_to:
+                        test_cmd_str = " ".join(pytest_cmd)
+                        rc, out, err, timed_out = p_rc, p_out, p_err, p_to
+                        tests_run, failures, errors, skipped = p_run, p_fail, p_errors, p_skip
+
         if timed_out:
             return BuildTestResult(
                 compiled=True,

@@ -93,6 +93,27 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.tests_run, 0)
             self.assertIn("0 tests", res.summary)
 
+    def test_suffix_test_file_in_namespace_subdir_is_discovered_and_run(self):
+        """Regression test: `src/test/greet_test.py` (no `__init__.py`, `*_test.py` suffix)
+        must be discovered and executed rather than failing with 0 tests."""
+        with tempfile.TemporaryDirectory(prefix="maca-runner-ns-") as tmpdir:
+            files = {
+                "src/main/python/greet.py": "def greet(name: str) -> str:\n    return f'Hello, {name}!'\n",
+                "src/test/greet_test.py": (
+                    "import unittest\n"
+                    "from src.main.python.greet import greet\n\n"
+                    "class TestGreet(unittest.TestCase):\n"
+                    "    def test_greet(self):\n"
+                    "        self.assertEqual(greet('Alice'), 'Hello, Alice!')\n"
+                ),
+            }
+            res = run_build_and_tests(tmpdir, files, require_tests_run=True)
+            self.assertTrue(res.passed, res.summary + "\n" + res.stderr)
+            self.assertTrue(res.tests_passed)
+            self.assertEqual(res.tests_run, 1)
+            self.assertEqual(res.failures, 0)
+            self.assertEqual(res.errors, 0)
+
     def test_timeout_kills_hung_test_process_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="maca-runner-timeout-") as tmpdir:
             files = {
