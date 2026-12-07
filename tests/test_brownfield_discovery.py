@@ -52,6 +52,18 @@ class _StaticClient:
             return "1. [MODIFY] src/app.py - add /health endpoint\n2. [NEW] tests/test_health.py"
         if "technical specification agent" in sys_l:
             return "# Spec\nAdd GET /health endpoint returning 200 OK using existing FastAPI app."
+        if sys_l.startswith("you are a senior qa engineer"):
+            if "automated testing specification" in sys_l:
+                return "## Automated Testing Specification\n- Test command: `python -m unittest discover -s . -v`"
+            return (
+                "[FILE: test_health_smoke.py]\n"
+                "```python\n"
+                "import unittest\n"
+                "class TestHealthSmoke(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(200, 200)\n"
+                "```\n"
+            )
         if "verifier" in sys_l:
             return "YES"
         if "reviewer" in sys_l:

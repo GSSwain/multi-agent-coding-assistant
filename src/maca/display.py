@@ -175,6 +175,33 @@ class OrchestratorDisplay:
                 f"[bold green]✓ Moved {len(summary_records)} approved file(s) from staging into {repo_path}[/bold green]"
             )
 
+    def show_qa_report(self, result: Any, attempt: int = 1) -> None:
+        passed = bool(getattr(result, "passed", False))
+        border = "green" if passed else "red"
+        verdict = "PASSED" if passed else "FAILED"
+        lines = [
+            f"Verdict: {verdict}",
+            f"Compiled: {getattr(result, 'compiled', False)} | Built: {getattr(result, 'built', False)} | Tests Passed: {getattr(result, 'tests_passed', False)}",
+            f"Tests Run: {getattr(result, 'tests_run', 0)} (failures={getattr(result, 'failures', 0)}, errors={getattr(result, 'errors', 0)}, skipped={getattr(result, 'skipped', 0)})",
+            f"Duration: {float(getattr(result, 'duration_seconds', 0.0)):.2f}s",
+            f"Summary: {getattr(result, 'summary', '')}",
+        ]
+        self.console.print(
+            Panel(
+                "\n".join(lines),
+                title=f"QA Build & Test Gate (Attempt {attempt})",
+                border_style=border,
+            )
+        )
+
+    def show_task_failed(self, reason: str) -> None:
+        self.console.print(
+            Panel(
+                f"[bold red]{reason}[/bold red]",
+                border_style="red",
+            )
+        )
+
     def show_task_completed(self, is_dry_run: bool = False):
         if is_dry_run:
             self.console.print(

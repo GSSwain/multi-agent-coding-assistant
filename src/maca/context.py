@@ -1,9 +1,30 @@
+import contextlib
+import contextvars
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from maca.todo import get_all_todo_statuses
+
+_ACTIVE_TASK_CONTEXT: contextvars.ContextVar[Optional["TaskContext"]] = contextvars.ContextVar(
+    "maca_active_task_context", default=None
+)
+
+
+def get_active_task_context() -> Optional["TaskContext"]:
+    """Return the currently bound ``TaskContext`` for automatic call traceability."""
+    return _ACTIVE_TASK_CONTEXT.get()
+
+
+@contextlib.contextmanager
+def bind_task_context(task_context: Optional["TaskContext"]) -> Iterator[Optional["TaskContext"]]:
+    """Bind ``task_context`` into the active contextvar scope for model call recording."""
+    token = _ACTIVE_TASK_CONTEXT.set(task_context)
+    try:
+        yield task_context
+    finally:
+        _ACTIVE_TASK_CONTEXT.reset(token)
 
 
 @dataclass
@@ -27,6 +48,9 @@ class TaskContext:
     model_coverage: Dict[str, Any] = field(default_factory=dict)
     version_examples: Dict[str, str] = field(default_factory=dict)
     subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
+    qa_report: Dict[str, Any] = field(default_factory=dict)
+    model_calls: List[Dict[str, Any]] = field(default_factory=list)
+    execution_stats: Dict[str, Any] = field(default_factory=dict)
     history_summary: str = ""
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -94,6 +118,87 @@ class TaskContext:
         }
         self.updated_at = now
 
+    def record_model_call(
+        self,
+        *,
+        agent: str,
+        model: str,
+        provider: str,
+        duration_seconds: float,
+        thinking_level: Any = None,
+        complexity: Optional[str] = None,
+        phase: Optional[str] = None,
+        input_tokens_est: Optional[int] = None,
+        context_budget_tokens: Optional[int] = None,
+        trimmed: bool = False,
+        status: str = "ok",
+        error: str = "",
+    ) -> Dict[str, Any]:
+        """Record a model invocation for task.json traceability and update summary stats."""
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        prior_same_agent = sum(
+            1
+            for entry in self.model_calls
+            if isinstance(entry, dict) and entry.get("agent") == agent
+        )
+        record: Dict[str, Any] = {
+            "call_index": len(self.model_calls) + 1,
+            "agent": agent,
+            "agent_attempt": prior_same_agent + 1,
+            "phase": phase or "",
+            "complexity": complexity or "",
+            "provider": provider,
+            "model": model,
+            "thinking_level": thinking_level,
+            "duration_seconds": round(float(duration_seconds), 3),
+            "input_tokens_est": input_tokens_est,
+            "context_budget_tokens": context_budget_tokens,
+            "trimmed": bool(trimmed),
+            "status": status,
+            "error": error[:300] if error else "",
+            "timestamp": now,
+        }
+        self.model_calls.append(record)
+        self._refresh_execution_stats()
+        self.updated_at = now
+        return record
+
+    def record_attempt(self, stage_key: str, attempt: int) -> None:
+        """Record the attempt count for a looping workflow stage (e.g., qa_gate, review)."""
+        attempts = dict(self.execution_stats.get("attempts") or {})
+        attempts[stage_key] = max(int(attempts.get(stage_key, 0)), int(attempt))
+        self.execution_stats["attempts"] = attempts
+        self.updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def _refresh_execution_stats(self) -> None:
+        """Recompute summary execution stats from ``model_calls`` while preserving attempt counts."""
+        existing_attempts = dict(self.execution_stats.get("attempts") or {})
+        total_duration = 0.0
+        models_used: List[str] = []
+        calls_by_agent: Dict[str, int] = {}
+        calls_by_thinking: Dict[str, int] = {}
+        for entry in self.model_calls:
+            if not isinstance(entry, dict):
+                continue
+            total_duration += float(entry.get("duration_seconds") or 0.0)
+            model_name = str(entry.get("model") or "").strip()
+            if model_name and model_name not in models_used:
+                models_used.append(model_name)
+            agent_name = str(entry.get("agent") or "unknown")
+            calls_by_agent[agent_name] = calls_by_agent.get(agent_name, 0) + 1
+            think_val = entry.get("thinking_level")
+            think_key = "default" if think_val is None else str(think_val).lower()
+            calls_by_thinking[think_key] = calls_by_thinking.get(think_key, 0) + 1
+
+        self.execution_stats = {
+            "total_model_calls": len(self.model_calls),
+            "total_model_duration_seconds": round(total_duration, 3),
+            "models_used": models_used,
+            "calls_by_agent": calls_by_agent,
+            "calls_by_thinking": calls_by_thinking,
+            "attempts": existing_attempts,
+        }
+
     def refresh_todo_status(self) -> Dict[str, Any]:
         """Refresh the per-agent todo status from disk."""
         self.todo_status = get_all_todo_statuses(self.repo_path, self.task_name)
@@ -117,6 +222,9 @@ class TaskContext:
             "model_coverage": self.model_coverage,
             "version_examples": self.version_examples,
             "subtask_executions": self.subtask_executions,
+            "qa_report": self.qa_report,
+            "model_calls": self.model_calls,
+            "execution_stats": self.execution_stats,
             "history_summary": self.history_summary,
             "updated_at": self.updated_at,
         }
@@ -160,6 +268,9 @@ class TaskContext:
             model_coverage=dict(data.get("model_coverage") or {}),
             version_examples=dict(data.get("version_examples") or {}),
             subtask_executions=list(data.get("subtask_executions") or []),
+            qa_report=dict(data.get("qa_report") or {}),
+            model_calls=list(data.get("model_calls") or []),
+            execution_stats=dict(data.get("execution_stats") or {}),
             history_summary=str(data.get("history_summary") or ""),
             updated_at=data.get("updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         )

@@ -102,6 +102,7 @@ class MacaAdkRunner:
         enable_telemetry: bool = True,
         planning_stage: Any = None,
         coding_stage: Any = None,
+        qa_stage: Any = None,
         review_stage: Any = None,
     ):
         self.orch = orchestrator
@@ -110,6 +111,7 @@ class MacaAdkRunner:
         self.enable_telemetry = enable_telemetry
         self.planning_stage = planning_stage
         self.coding_stage = coding_stage
+        self.qa_stage = qa_stage
         self.review_stage = review_stage
 
     async def run_async(
@@ -133,6 +135,7 @@ class MacaAdkRunner:
             self.orch,
             planning_stage=self.planning_stage,
             coding_stage=self.coding_stage,
+            qa_stage=self.qa_stage,
             review_stage=self.review_stage,
         )
         session_service = create_session_service(

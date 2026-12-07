@@ -1,0 +1,540 @@
+"""Unit and integration tests for Issue #58: QAEngineerAgent, isolated compile/build/test
+runner, testability revision loop, failure-to-fix loop, and strict pre-Reviewer QA gate.
+"""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from maca import maca_config as config
+from maca.adk_workflow import create_maca_workflow
+from maca.agents.qa import QAEngineerAgent
+from maca.orchestrator import Orchestrator
+from maca.permissions import PERMISSIONS_FILE_ENV
+from maca.test_runner import BuildTestResult, is_test_file_path, run_build_and_tests
+
+
+class TestIsolatedTestRunner(unittest.TestCase):
+    def test_valid_python_module_and_unittest_pass_in_isolation(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-pass-") as tmpdir:
+            files = {
+                "math_ops.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
+                "test_math_ops.py": (
+                    "import unittest\n"
+                    "from math_ops import add\n\n"
+                    "class TestMathOps(unittest.TestCase):\n"
+                    "    def test_add(self):\n"
+                    "        self.assertEqual(add(2, 3), 5)\n"
+                ),
+            }
+            res = run_build_and_tests(tmpdir, files)
+            self.assertTrue(res.passed)
+            self.assertTrue(res.compiled)
+            self.assertTrue(res.built)
+            self.assertTrue(res.tests_passed)
+            self.assertEqual(res.tests_run, 1)
+            self.assertEqual(res.failures, 0)
+            self.assertEqual(res.errors, 0)
+            # Isolated sandbox must NEVER mutate target workspace root
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
+
+    def test_syntax_error_fails_compile_gate(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-syntax-") as tmpdir:
+            res = run_build_and_tests(tmpdir, {"broken.py": "def broken(:\n    pass\n"})
+            self.assertFalse(res.passed)
+            self.assertFalse(res.compiled)
+            self.assertNotEqual(res.exit_code, 0)
+
+    def test_invalid_pyproject_fails_build_gate(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-toml-") as tmpdir:
+            res = run_build_and_tests(
+                tmpdir,
+                {
+                    "pyproject.toml": "[project\nname = broken",
+                    "app.py": "x = 1\n",
+                },
+            )
+            self.assertFalse(res.passed)
+            self.assertTrue(res.compiled)
+            self.assertFalse(res.built)
+
+    def test_failing_unittest_reports_failure_count_and_stderr(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-fail-") as tmpdir:
+            files = {
+                "calc.py": "def double(x: int) -> int:\n    return x + 1\n",
+                "test_calc.py": (
+                    "import unittest\n"
+                    "from calc import double\n\n"
+                    "class TestCalc(unittest.TestCase):\n"
+                    "    def test_double(self):\n"
+                    "        self.assertEqual(double(4), 8)\n"
+                ),
+            }
+            res = run_build_and_tests(tmpdir, files)
+            self.assertFalse(res.passed)
+            self.assertTrue(res.compiled)
+            self.assertFalse(res.tests_passed)
+            self.assertEqual(res.tests_run, 1)
+            self.assertEqual(res.failures, 1)
+            self.assertIn("AssertionError", res.stderr)
+
+    def test_zero_tests_discovered_fails_when_tests_required(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-zero-") as tmpdir:
+            res = run_build_and_tests(
+                tmpdir,
+                {"app.py": "def greet() -> str:\n    return 'hi'\n"},
+                require_tests_run=True,
+            )
+            self.assertFalse(res.passed)
+            self.assertFalse(res.tests_passed)
+            self.assertEqual(res.tests_run, 0)
+            self.assertIn("0 tests", res.summary)
+
+    def test_timeout_kills_hung_test_process_cleanly(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-timeout-") as tmpdir:
+            files = {
+                "test_hang.py": (
+                    "import time, unittest\n"
+                    "class TestHang(unittest.TestCase):\n"
+                    "    def test_sleep(self):\n"
+                    "        time.sleep(30)\n"
+                )
+            }
+            res = run_build_and_tests(tmpdir, files, timeout_seconds=1.5)
+            self.assertFalse(res.passed)
+            self.assertTrue(res.timed_out)
+            self.assertEqual(res.exit_code, 124)
+
+    def test_path_traversal_in_generated_files_is_ignored(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-escape-") as tmpdir:
+            escape_target = Path(tmpdir).parent / "maca_should_not_exist.txt"
+            if escape_target.exists():
+                escape_target.unlink()
+            run_build_and_tests(
+                tmpdir,
+                {"../maca_should_not_exist.txt": "pwned", "app.py": "x = 1\n"},
+                require_tests_run=False,
+            )
+            self.assertFalse(escape_target.exists())
+
+    def test_unrecognized_pytest_plugin_flag_recovers_cleanly(self):
+        with tempfile.TemporaryDirectory(prefix="maca-runner-pytest-fallback-") as tmpdir:
+            files = {
+                "math_ops.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
+                "test_math_ops.py": (
+                    "import unittest\n"
+                    "from math_ops import add\n\n"
+                    "class TestMathOps(unittest.TestCase):\n"
+                    "    def test_add(self):\n"
+                    "        self.assertEqual(add(2, 3), 5)\n"
+                ),
+            }
+            spec = "## Automated Testing Specification\n- Test command: `pytest --nonexistent-plugin-flag=auto -v`\n"
+            res = run_build_and_tests(tmpdir, files, spec_text=spec)
+            self.assertTrue(res.passed, msg=f"Expected fallback recovery, got: {res}")
+            self.assertEqual(res.tests_run, 1)
+
+    def test_is_test_file_path_patterns(self):
+        self.assertTrue(is_test_file_path("test_queue.py"))
+        self.assertTrue(is_test_file_path("tests/unit/storage.py"))
+        self.assertTrue(is_test_file_path("src/test/java/AppTest.java"))
+        self.assertTrue(is_test_file_path("pkg/limiter_test.go"))
+        self.assertFalse(is_test_file_path("src/queue_engine.py"))
+
+
+class TestQAEngineerAgentUnit(unittest.TestCase):
+    def setUp(self):
+        self.old_researcher = config.RESEARCHER_MODE
+        config.RESEARCHER_MODE = "off"
+
+    def tearDown(self):
+        config.RESEARCHER_MODE = self.old_researcher
+
+    def test_prepare_test_plan_consults_researcher_and_writes_todo(self):
+        with tempfile.TemporaryDirectory(prefix="maca-qa-plan-") as tmpdir:
+            client = mock.MagicMock()
+            client.generate.return_value = (
+                "## Automated Testing Specification\n"
+                "- Test command: `python -m unittest discover -s . -v`\n"
+                "- Keep SQLite `:memory:` connections persistent."
+            )
+            qa = QAEngineerAgent(client, repo_path=tmpdir)
+            with mock.patch.object(qa, "consult_researcher", return_value=None) as mock_res:
+                plan_section = qa.prepare_test_plan(
+                    "Build job queue", "1. Build queue", "# Spec", task_name="job-queue"
+                )
+            mock_res.assert_called_once()
+            self.assertEqual(mock_res.call_args.kwargs["stage"], "qa_test_plan")
+            self.assertIn("Automated Testing Specification", plan_section)
+            todo_path = Path(tmpdir) / ".maca" / "job-queue" / "qa.todo"
+            self.assertTrue(todo_path.is_file())
+
+    def test_generate_tests_parses_code_revision_and_protects_source_files(self):
+        client = mock.MagicMock()
+        client.generate.return_value = (
+            "[NEEDS_CODE_REVISION: SQLiteJobStore must reuse a single connection for ':memory:' DBs]\n\n"
+            "[FILE: storage.py]\n```python\n# should be ignored by QA\n```\n\n"
+            "[FILE: test_storage.py]\n```python\nimport unittest\nclass T(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, 1)\n```\n"
+        )
+        qa = QAEngineerAgent(client)
+        test_files, code_rev, _ = qa.generate_tests(
+            "Build storage",
+            "# Spec",
+            source_files={"storage.py": "class SQLiteJobStore: pass\n"},
+        )
+        self.assertIn("test_storage.py", test_files)
+        self.assertNotIn("storage.py", test_files)
+        self.assertIsNotNone(code_rev)
+        assert code_rev is not None
+        self.assertIn(":memory:", code_rev)
+
+    def test_diagnose_failure_routes_compile_and_json_targets(self):
+        client = mock.MagicMock()
+        qa = QAEngineerAgent(client)
+
+        # Compile failure in source fast-paths to CODER without LLM call
+        comp_fail = BuildTestResult(
+            compiled=False,
+            built=False,
+            tests_passed=False,
+            compile_command="python -m py_compile",
+            stderr='File "queue_engine.py", line 10: SyntaxError',
+            summary="Compilation failed",
+        )
+        diag_comp = qa.diagnose_failure(
+            "Task", "# Spec", {"queue_engine.py": "def x(:", "test_q.py": "pass"}, comp_fail
+        )
+        self.assertEqual(diag_comp["target"], "CODER")
+        client.generate.assert_not_called()
+
+        # Test failure uses LLM JSON diagnosis
+        client.generate.return_value = json.dumps(
+            {
+                "target": "QA",
+                "root_cause": "Float tolerance too tight for clock refill",
+                "fix_instructions": "Use places=2 in assertAlmostEqual",
+            }
+        )
+        test_fail = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            test_command="python -m unittest",
+            exit_code=1,
+            tests_run=3,
+            failures=1,
+            stderr="AssertionError: 1.000003 != 1.0",
+            summary="Tests failed",
+        )
+        diag_qa = qa.diagnose_failure(
+            "Task", "# Spec", {"limiter.py": "pass", "test_q.py": "pass"}, test_fail
+        )
+        self.assertEqual(diag_qa["target"], "QA")
+        self.assertIn("places=2", diag_qa["fix_instructions"])
+
+
+class TestQAWorkflowGateIntegration(unittest.TestCase):
+    def setUp(self):
+        self.old_mock = config.MOCK_GEMMA_FALLBACK
+        self.old_perm_env = os.environ.get(PERMISSIONS_FILE_ENV)
+        self.old_researcher = config.RESEARCHER_MODE
+        self.old_max_qa = config.QA_MAX_ATTEMPTS
+        config.MOCK_GEMMA_FALLBACK = True
+        config.RESEARCHER_MODE = "off"
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="maca-qa-wf-")
+        self.repo = Path(self.tmpdir.name)
+        os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".maca" / "perms.json")
+
+    def tearDown(self):
+        config.MOCK_GEMMA_FALLBACK = self.old_mock
+        config.RESEARCHER_MODE = self.old_researcher
+        config.QA_MAX_ATTEMPTS = self.old_max_qa
+        if self.old_perm_env is None:
+            os.environ.pop(PERMISSIONS_FILE_ENV, None)
+        else:
+            os.environ[PERMISSIONS_FILE_ENV] = self.old_perm_env
+        self.tmpdir.cleanup()
+
+    def test_workflow_graph_contains_qa_gate_edges_before_reviewer(self):
+        wf = create_maca_workflow()
+        edges = {(e.from_node.name, e.to_node.name, e.route) for e in wf.edges}
+        self.assertIn(("verify_completion", "qa_test", "done"), edges)
+        self.assertIn(("qa_test", "coder_qa_fix", "fix_code"), edges)
+        self.assertIn(("qa_test", "qa_fix_tests", "fix_tests"), edges)
+        self.assertIn(("qa_test", "stage_pre_review", "passed"), edges)
+        self.assertIn(("qa_test", "promote_and_finalize", "qa_failed"), edges)
+        self.assertIn(("coder_revision", "qa_test", None), edges)
+
+    def test_reviewer_never_engaged_when_qa_gate_fails(self):
+        config.QA_MAX_ATTEMPTS = 2
+        orch = Orchestrator(repo_path=str(self.repo))
+
+        broken_coder_resp = "[FILE: broken.py]\n```python\ndef add(a, b):\n    return a - b\n```\n"
+        real_test_resp = (
+            "[FILE: test_broken.py]\n```python\n"
+            "import unittest\nfrom broken import add\n\n"
+            "class TestBroken(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n"
+            "```\n"
+        )
+
+        with (
+            mock.patch.object(orch.pipeline.review_stage, "run_reviewer_step") as mock_reviewer,
+            mock.patch("maca.agents.coder.SimpleCoderAgent.run", return_value=broken_coder_resp),
+            mock.patch(
+                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                return_value=(
+                    {"test_broken.py": real_test_resp.split("```python\n")[1].split("```")[0]},
+                    None,
+                    real_test_resp,
+                ),
+            ),
+        ):
+            result = orch.run_task(
+                "Create add function in broken.py",
+                model_override="gemma",
+                skip_permission_gate=True,
+                interactive=False,
+            )
+
+        self.assertEqual(result.status, "qa_failed")
+        self.assertFalse(result.is_approved)
+        # Strict gate: Reviewer MUST NOT be engaged when tests fail!
+        mock_reviewer.assert_not_called()
+        # No broken files promoted to workspace root
+        non_maca = [p.name for p in self.repo.iterdir() if p.name != ".maca"]
+        self.assertEqual(non_maca, [])
+        # Test report recorded in .maca/<task>/test_report.md
+        report_path = self.repo / ".maca" / result.task_name / "test_report.md"
+        self.assertTrue(report_path.is_file())
+        self.assertIn("FAILED", report_path.read_text(encoding="utf-8"))
+
+    def test_failing_real_unittest_triggers_coder_fix_then_passes_to_reviewer(self):
+        """Real subprocess unittest catches bug -> routes to Coder -> fix passes -> Reviewer approves."""
+        config.QA_MAX_ATTEMPTS = 3
+        orch = Orchestrator(repo_path=str(self.repo))
+
+        coder_responses = [
+            "[FILE: calc.py]\n```python\ndef add(a: int, b: int) -> int:\n    return a - b\n```\n",
+            "[FILE: calc.py]\n```python\ndef add(a: int, b: int) -> int:\n    return a + b\n```\n",
+        ]
+        test_code = (
+            "import unittest\n"
+            "from calc import add\n\n"
+            "class TestCalc(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n"
+        )
+
+        with (
+            mock.patch("maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses),
+            mock.patch(
+                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                return_value=({"test_calc.py": test_code}, None, "ok"),
+            ),
+            mock.patch(
+                "maca.agents.qa.QAEngineerAgent.diagnose_failure",
+                return_value={
+                    "target": "CODER",
+                    "root_cause": "add() subtracts instead of adding",
+                    "fix_instructions": "Change return a - b to return a + b in calc.py",
+                },
+            ),
+            mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
+        ):
+            result = orch.run_task(
+                "Create add function in calc.py",
+                model_override="gemma",
+                skip_permission_gate=True,
+                interactive=False,
+            )
+
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.is_approved)
+        self.assertTrue((self.repo / "calc.py").is_file())
+        self.assertTrue((self.repo / "test_calc.py").is_file())
+        self.assertIn("return a + b", (self.repo / "calc.py").read_text(encoding="utf-8"))
+        report = (self.repo / ".maca" / result.task_name / "test_report.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("PASSED", report)
+
+    def test_qa_testability_revision_request_nudges_coder_before_pass(self):
+        """QA flags source as not test-friendly -> Coder revises -> tests pass -> Reviewer approves."""
+        config.QA_MAX_ATTEMPTS = 3
+        orch = Orchestrator(repo_path=str(self.repo))
+
+        coder_responses = [
+            "[FILE: svc.py]\n```python\ndef get_val():\n    return 0\n```\n",
+            "[FILE: svc.py]\n```python\ndef get_val(seed: int = 42) -> int:\n    return seed\n```\n",
+        ]
+        test_code = (
+            "import unittest\n"
+            "from svc import get_val\n\n"
+            "class TestSvc(unittest.TestCase):\n"
+            "    def test_injectable_seed(self):\n"
+            "        self.assertEqual(get_val(99), 99)\n"
+        )
+        qa_gen_calls = [
+            ({"test_svc.py": test_code}, "Accept injectable seed parameter in get_val()", "rev"),
+            ({"test_svc.py": test_code}, None, "ok"),
+        ]
+
+        with (
+            mock.patch(
+                "maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
+            ) as mock_coder,
+            mock.patch("maca.agents.qa.QAEngineerAgent.generate_tests", side_effect=qa_gen_calls),
+            mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
+        ):
+            result = orch.run_task(
+                "Create svc.py",
+                model_override="gemma",
+                skip_permission_gate=True,
+                interactive=False,
+            )
+
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.is_approved)
+        self.assertEqual(mock_coder.call_count, 2)
+        self.assertIn("seed: int = 42", (self.repo / "svc.py").read_text(encoding="utf-8"))
+
+    def test_completion_verifier_uses_manifest_and_summaries_for_large_codebase(self):
+        """CodeCompletionVerifier emits full manifest + compact summaries for large multi-file outputs."""
+        from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+
+        client = mock.MagicMock()
+        verifier = CodeCompletionVerifierAgent(client, repo_path=str(self.repo))
+
+        big_body = "\n".join(f"        value_{i} = {i} * 2" for i in range(300))
+        files = {
+            "pkg/a.py": f"class Alpha:\n    def run_a(self):\n{big_body}\n",
+            "pkg/rate_limiter.py": f"class TokenBucket:\n    def acquire(self):\n{big_body}\n",
+            "pkg/z.py": f"class Zeta:\n    def run_z(self):\n{big_body}\n",
+        }
+        prompt = verifier._build_prompt("Build job queue", "## Spec\nImplement TokenBucket", files)
+
+        self.assertIn("Generated Files Manifest (3 files):", prompt)
+        self.assertIn("- pkg/rate_limiter.py", prompt)
+        self.assertIn("Generated File Structural Summaries", prompt)
+        self.assertIn("class TokenBucket", prompt)
+        self.assertIn("def acquire", prompt)
+        self.assertLess(len(prompt), 8000)
+
+    def test_qa_fix_updates_existing_tests_in_place_and_parses_multiline_json(self):
+        """QA fix turns reuse existing test paths and parse unescaped multiline JSON cleanly."""
+        client = mock.MagicMock()
+        client.generate.return_value = (
+            "[FILE: tests/test_core.py]\n```python\nimport unittest\n```\n\n"
+            "[FILE: tests/test_core_duplicate.py]\n```python\nimport unittest\n```\n"
+        )
+        qa = QAEngineerAgent(client, repo_path=str(self.repo))
+        updated, _, _ = qa.generate_tests(
+            task_description="Fix tests",
+            spec="Spec",
+            source_files={"pkg/core.py": "def f(): return 1\n"},
+            existing_tests={"tests/test_core.py": "import unittest\n"},
+            failure_feedback="Fix assertion in tests/test_core.py",
+        )
+        self.assertEqual(list(updated.keys()), ["tests/test_core.py"])
+
+        raw_multiline = (
+            '{"target": "CODER", "root_cause": "bug", "fix_instructions": "line1\nline2"}'
+        )
+        parsed = QAEngineerAgent._parse_diagnosis_json(raw_multiline)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["target"], "CODER")
+        self.assertIn("line2", parsed["fix_instructions"])
+
+    def test_qa_regression_guard_reverts_worse_coder_edit_and_protects_tests(self):
+        """A destructive Coder fix attempt is reverted to the best snapshot and cannot overwrite tests."""
+        config.QA_MAX_ATTEMPTS = 4
+        orch = Orchestrator(repo_path=str(self.repo))
+
+        # Attempt 1: 1/2 tests pass (mul works, add buggy)
+        # Attempt 2 (Coder regression): breaks BOTH add & mul AND tries to overwrite test_math.py!
+        # Attempt 3 (after rollback to Attempt 1): fixes add cleanly -> 2/2 pass -> Reviewer approves!
+        coder_responses = [
+            "[FILE: mathmod.py]\n```python\ndef add(a, b): return a - b\ndef mul(a, b): return a * b\n```\n",
+            (
+                "[FILE: mathmod.py]\n```python\ndef add(a, b): return 0\ndef mul(a, b): return 0\n```\n"
+                "[FILE: test_math.py]\n```python\n# coder tried to sabotage test\n```\n"
+            ),
+            "[FILE: mathmod.py]\n```python\ndef add(a, b): return a + b\ndef mul(a, b): return a * b\n```\n",
+        ]
+        test_code = (
+            "import unittest\n"
+            "from mathmod import add, mul\n\n"
+            "class TestMath(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n"
+            "    def test_mul(self):\n"
+            "        self.assertEqual(mul(2, 3), 6)\n"
+        )
+        with (
+            mock.patch(
+                "maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
+            ) as mock_coder,
+            mock.patch(
+                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                return_value=({"test_math.py": test_code}, None, "ok"),
+            ),
+            mock.patch(
+                "maca.agents.qa.QAEngineerAgent.diagnose_failure",
+                return_value={
+                    "target": "CODER",
+                    "root_cause": "add returns a - b",
+                    "fix_instructions": "Fix add() in mathmod.py to return a + b",
+                },
+            ),
+            mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
+        ):
+            result = orch.run_task(
+                "Create mathmod.py with add and mul",
+                model_override="gemma",
+                skip_permission_gate=True,
+                interactive=False,
+            )
+
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.is_approved)
+        self.assertEqual(mock_coder.call_count, 3)
+        # Third Coder call must receive REGRESSION WARNING from rollback
+        third_call_kwargs = mock_coder.call_args_list[2].kwargs
+        self.assertIn("REGRESSION WARNING", third_call_kwargs.get("nudge", ""))
+        # Test file was NOT overwritten by Coder's sabotage attempt
+        self.assertIn("self.assertEqual(add(2, 3), 5)", (self.repo / "test_math.py").read_text())
+
+    def test_qa_generates_tests_per_module_for_multi_module_projects(self):
+        """Multi-module source trees author one focused test file per module to avoid monolithic timeouts."""
+        client = mock.MagicMock()
+        client.generate.side_effect = [
+            "[FILE: tests/test_db.py]\n```python\nimport unittest\n```\n",
+            "[FILE: tests/test_limiter.py]\n```python\nimport unittest\n```\n",
+        ]
+        qa = QAEngineerAgent(client, repo_path=str(self.repo))
+        pad = "\n".join(f"    # line {i}" for i in range(120))
+        sources = {
+            "src/pkg/__init__.py": "from .db import DB\n",
+            "src/pkg/db.py": f"class DB:\n    def save(self): pass\n{pad}\n",
+            "src/pkg/limiter.py": f"class Limiter:\n    def allow(self): return True\n{pad}\n",
+        }
+        old_mode = config.RESEARCHER_MODE
+        config.RESEARCHER_MODE = "off"
+        try:
+            tests, rev, _ = qa.generate_tests("Build pkg", "Spec", sources)
+        finally:
+            config.RESEARCHER_MODE = old_mode
+
+        self.assertIsNone(rev)
+        self.assertEqual(sorted(tests.keys()), ["tests/test_db.py", "tests/test_limiter.py"])
+        self.assertEqual(client.generate.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

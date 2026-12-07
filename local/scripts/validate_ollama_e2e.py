@@ -42,11 +42,20 @@ MOCK_MARKERS = (
 )
 
 
+def _open_ollama_url(req: urllib.request.Request, timeout: float):
+    """Open an Ollama HTTP request using MACA's loopback-safe opener when available."""
+    try:
+        from maca.models.local_gemma import open_ollama_url
+    except ImportError:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return open_ollama_url(req, timeout=timeout)
+
+
 def fetch_ollama_models(ollama_url: str, timeout: float = 5.0) -> List[str]:
     """Query Ollama ``/api/tags`` and return installed model names."""
     tags_url = f"{ollama_url.rstrip('/')}/api/tags"
     req = urllib.request.Request(tags_url, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_ollama_url(req, timeout=timeout) as resp:
         if resp.status not in (200, 204):
             raise RuntimeError(f"Ollama /api/tags returned HTTP {resp.status}")
         data = json.loads(resp.read().decode("utf-8"))
@@ -172,7 +181,7 @@ def warmup_ollama_model(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_ollama_url(req, timeout=timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
             data = json.loads(resp.read().decode("utf-8"))
@@ -186,7 +195,7 @@ def warmup_ollama_model(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(retry_req, timeout=timeout) as resp:
+                with _open_ollama_url(retry_req, timeout=timeout) as resp:
                     if resp.status != 200:
                         raise RuntimeError(f"Ollama warmup returned HTTP {resp.status}")
                     data = json.loads(resp.read().decode("utf-8"))

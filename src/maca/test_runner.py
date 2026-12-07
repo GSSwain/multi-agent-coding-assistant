@@ -1,0 +1,690 @@
+"""Isolated subprocess compile, build, and automated test runner for MACA's QA gate.
+
+Materializes staged files overlaid on top of the existing workspace inside a
+temporary sandbox directory (never mutating the target workspace before review),
+runs language-appropriate compile/build checks followed by the test suite in a
+separate process group with strict timeout and orphan-process cleanup, and
+returns structured pass/fail diagnostics.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_SKIP_COPY_DIRS = frozenset(
+    {
+        ".git",
+        ".maca",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        "node_modules",
+        "dist",
+        "build",
+        "target",
+    }
+)
+
+_SAFE_TEST_BINARIES = frozenset(
+    {
+        "python",
+        "python3",
+        "pytest",
+        "uv",
+        "npm",
+        "npx",
+        "pnpm",
+        "yarn",
+        "node",
+        "go",
+        "cargo",
+        "mvn",
+        "./mvnw",
+        "mvnw",
+        "gradle",
+        "./gradlew",
+        "gradlew",
+        "dotnet",
+        "ctest",
+    }
+)
+
+_UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?", re.IGNORECASE)
+_UNITTEST_FAIL_RE = re.compile(r"failures=(\d+)", re.IGNORECASE)
+_UNITTEST_ERR_RE = re.compile(r"errors=(\d+)", re.IGNORECASE)
+_UNITTEST_SKIP_RE = re.compile(r"skipped=(\d+)", re.IGNORECASE)
+
+_PYTEST_PASSED_RE = re.compile(r"(\d+)\s+passed\b", re.IGNORECASE)
+_PYTEST_FAILED_RE = re.compile(r"(\d+)\s+failed\b", re.IGNORECASE)
+_PYTEST_ERROR_RE = re.compile(r"(\d+)\s+errors?\b", re.IGNORECASE)
+_PYTEST_SKIPPED_RE = re.compile(r"(\d+)\s+skipped\b", re.IGNORECASE)
+
+_SPEC_TEST_CMD_RE = re.compile(
+    r"(?:test\s+command|run\s+tests?(?:\s+with)?|verification\s+command)\s*[:\-]\s*`([^`\n]+)`",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class BuildTestResult:
+    """Structured outcome of isolated compilation, build, and automated test execution."""
+
+    compiled: bool
+    built: bool
+    tests_passed: bool
+    compile_command: str = ""
+    build_command: str = ""
+    test_command: str = ""
+    exit_code: int = 0
+    tests_run: int = 0
+    failures: int = 0
+    errors: int = 0
+    skipped: int = 0
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+    duration_seconds: float = 0.0
+    summary: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return self.compiled and self.built and self.tests_passed and not self.timed_out
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "compiled": self.compiled,
+            "built": self.built,
+            "tests_passed": self.tests_passed,
+            "compile_command": self.compile_command,
+            "build_command": self.build_command,
+            "test_command": self.test_command,
+            "exit_code": self.exit_code,
+            "tests_run": self.tests_run,
+            "failures": self.failures,
+            "errors": self.errors,
+            "skipped": self.skipped,
+            "timed_out": self.timed_out,
+            "duration_seconds": round(self.duration_seconds, 3),
+            "summary": self.summary,
+        }
+
+    def to_markdown(self, *, attempt: int = 1) -> str:
+        verdict = "PASSED" if self.passed else "FAILED"
+        lines = [
+            f"# QA Automated Build & Test Report (Attempt {attempt})",
+            "",
+            f"- **Overall Verdict:** `{verdict}`",
+            f"- **Compiled:** `{self.compiled}`"
+            + (f" (`{self.compile_command}`)" if self.compile_command else ""),
+            f"- **Built:** `{self.built}`"
+            + (f" (`{self.build_command}`)" if self.build_command else ""),
+            f"- **Tests Passed:** `{self.tests_passed}`"
+            + (f" (`{self.test_command}`)" if self.test_command else ""),
+            f"- **Exit Code:** `{self.exit_code}`",
+            f"- **Tests Run:** `{self.tests_run}` (failures=`{self.failures}`, errors=`{self.errors}`, skipped=`{self.skipped}`)",
+            f"- **Timed Out:** `{self.timed_out}`",
+            f"- **Duration:** `{self.duration_seconds:.2f}s`",
+            f"- **Summary:** {self.summary}",
+            "",
+        ]
+        if self.stdout.strip():
+            lines.extend(
+                ["## Test Output (stdout)", "```text", self.stdout.strip()[-4000:], "```", ""]
+            )
+        if self.stderr.strip():
+            lines.extend(
+                ["## Diagnostics (stderr)", "```text", self.stderr.strip()[-4000:], "```", ""]
+            )
+        return "\n".join(lines)
+
+
+def _is_within_root(root: Path, target: Path) -> bool:
+    try:
+        os.path.commonpath([str(root.resolve()), str(target.resolve())])
+    except ValueError:
+        return False
+    return os.path.commonpath([str(root.resolve()), str(target.resolve())]) == str(root.resolve())
+
+
+def _materialize_isolated_sandbox(
+    sandbox_dir: Path,
+    repo_path: str,
+    generated_files: Dict[str, str],
+) -> List[str]:
+    """Copy existing repo files (excluding metadata/caches) and overlay ``generated_files``."""
+    repo_root = Path(repo_path).resolve()
+    if repo_root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(repo_root):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_COPY_DIRS]
+            rel_dir = Path(dirpath).relative_to(repo_root)
+            for fname in filenames:
+                src_file = Path(dirpath) / fname
+                dest_file = sandbox_dir / rel_dir / fname
+                if not _is_within_root(sandbox_dir, dest_file):
+                    continue
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(src_file, dest_file)
+                except OSError:
+                    pass
+
+    written: List[str] = []
+    for raw_rel, content in generated_files.items():
+        clean_rel = str(raw_rel).strip().replace("\\", "/").lstrip("/")
+        if not clean_rel or ".." in Path(clean_rel).parts:
+            continue
+        dest = (sandbox_dir / clean_rel).resolve()
+        if not _is_within_root(sandbox_dir, dest):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(str(content), encoding="utf-8")
+        written.append(clean_rel)
+
+    return sorted(written)
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a child process and its entire process group cleanly across OSes."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
+def _run_isolated_command(
+    cmd: Sequence[str],
+    *,
+    cwd: Path,
+    timeout_seconds: float = 60.0,
+) -> Tuple[int, str, str, bool]:
+    """Execute ``cmd`` in an isolated process group with strict timeout cleanup."""
+    env = os.environ.copy()
+    env["CI"] = "true"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    extra_paths = [str(cwd)]
+    src_dir = cwd / "src"
+    if src_dir.is_dir():
+        extra_paths.insert(0, str(src_dir))
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([existing_pp] if existing_pp else []))
+
+    popen_kwargs: Dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+    proc = subprocess.Popen(list(cmd), **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        return int(proc.returncode or 0), stdout or "", stderr or "", False
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=2)
+        except Exception:
+            stdout, stderr = "", ""
+        timeout_msg = f"Command timed out after {timeout_seconds:.0f}s: {' '.join(cmd)}"
+        merged_err = f"{stderr}\n{timeout_msg}".strip() if stderr else timeout_msg
+        return 124, stdout or "", merged_err, True
+
+
+def _parse_test_counts(output: str) -> Tuple[int, int, int, int]:
+    """Extract ``(tests_run, failures, errors, skipped)`` from unittest or pytest output."""
+    m_ran = _UNITTEST_RAN_RE.search(output)
+    if m_ran:
+        ran = int(m_ran.group(1))
+        m_fail = _UNITTEST_FAIL_RE.search(output)
+        m_err = _UNITTEST_ERR_RE.search(output)
+        m_skip = _UNITTEST_SKIP_RE.search(output)
+        return (
+            ran,
+            int(m_fail.group(1)) if m_fail else 0,
+            int(m_err.group(1)) if m_err else 0,
+            int(m_skip.group(1)) if m_skip else 0,
+        )
+
+    m_p = _PYTEST_PASSED_RE.search(output)
+    m_f = _PYTEST_FAILED_RE.search(output)
+    m_e = _PYTEST_ERROR_RE.search(output)
+    m_s = _PYTEST_SKIPPED_RE.search(output)
+    if any((m_p, m_f, m_e, m_s)):
+        passed = int(m_p.group(1)) if m_p else 0
+        failed = int(m_f.group(1)) if m_f else 0
+        errors = int(m_e.group(1)) if m_e else 0
+        skipped = int(m_s.group(1)) if m_s else 0
+        return passed + failed + errors + skipped, failed, errors, skipped
+
+    return 0, 0, 0, 0
+
+
+def get_installed_python_test_tools() -> str:
+    """Summarize Python test frameworks/plugins actually installed in ``sys.executable``."""
+    installed = ["unittest (stdlib, including IsolatedAsyncioTestCase for async tests)"]
+    missing = []
+    for mod_name, label in (
+        ("pytest", "pytest"),
+        ("pytest_asyncio", "pytest-asyncio"),
+        ("pytest_mock", "pytest-mock"),
+    ):
+        if importlib.util.find_spec(mod_name) is not None:
+            installed.append(label)
+        else:
+            missing.append(label)
+    summary = f"Installed Python test tools: {', '.join(installed)}."
+    if missing:
+        summary += (
+            f" NOT installed (do NOT require or pass CLI flags for these): {', '.join(missing)}."
+        )
+    return summary
+
+
+def _parse_safe_command(raw_cmd: str) -> Optional[List[str]]:
+    """Parse a command string into argv only if it uses an allowlisted safe binary."""
+    cleaned = (raw_cmd or "").strip()
+    if not cleaned or any(tok in cleaned for tok in ("&&", "||", ";", "|", "`", "$(", ">", "<")):
+        return None
+    try:
+        parts = shlex.split(cleaned)
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    head = parts[0]
+    if head in ("python", "python3"):
+        parts[0] = sys.executable
+        return parts
+    if head == "pytest" and importlib.util.find_spec("pytest") is not None:
+        return [sys.executable, "-m", "pytest", *parts[1:]]
+    if head in _SAFE_TEST_BINARIES:
+        return parts
+    return None
+
+
+def _extract_test_command_from_spec(spec_text: str) -> Optional[List[str]]:
+    if not spec_text:
+        return None
+    match = _SPEC_TEST_CMD_RE.search(spec_text)
+    if not match:
+        return None
+    return _parse_safe_command(match.group(1))
+
+
+def is_test_file_path(filepath: str) -> bool:
+    """Return True if ``filepath`` looks like an automated test source file."""
+    norm = filepath.replace("\\", "/").lower()
+    base = os.path.basename(norm)
+    if norm.startswith("tests/") or "/tests/" in norm or "/__tests__/" in norm:
+        return True
+    if base.startswith("test_") or base.endswith(
+        (
+            "_test.py",
+            "test.java",
+            "tests.java",
+            ".test.ts",
+            ".test.js",
+            ".spec.ts",
+            ".spec.js",
+            "_test.go",
+        )
+    ):
+        return True
+    return False
+
+
+def has_test_files(generated_files: Dict[str, str], repo_path: str = "") -> bool:
+    """Check whether any automated test files exist in staged output or target workspace."""
+    if any(is_test_file_path(fp) for fp in generated_files):
+        return True
+    if repo_path and os.path.isdir(repo_path):
+        for dirpath, dirnames, filenames in os.walk(repo_path):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_COPY_DIRS]
+            for fn in filenames:
+                rel = os.path.relpath(os.path.join(dirpath, fn), repo_path)
+                if is_test_file_path(rel):
+                    return True
+    return False
+
+
+def resolve_test_command(
+    sandbox_dir: Path,
+    *,
+    spec_text: str = "",
+    tech_context: Optional[Dict[str, Any]] = None,
+) -> Optional[List[str]]:
+    """Determine the safest executable test command for ``sandbox_dir``."""
+    # 1. Explicit brownfield discovered test command
+    if isinstance(tech_context, dict):
+        tc_cmd = tech_context.get("test_command")
+        if isinstance(tc_cmd, str) and tc_cmd.strip():
+            parsed = _parse_safe_command(tc_cmd)
+            if parsed and (
+                parsed[0] == sys.executable
+                or shutil.which(parsed[0])
+                or (sandbox_dir / parsed[0]).exists()
+            ):
+                return parsed
+
+    # 2. Spec-provided test command
+    spec_cmd = _extract_test_command_from_spec(spec_text)
+    if spec_cmd and (
+        spec_cmd[0] == sys.executable
+        or shutil.which(spec_cmd[0])
+        or (sandbox_dir / spec_cmd[0]).exists()
+    ):
+        return spec_cmd
+
+    # 3. Auto-detect by files in sandbox
+    py_files = list(sandbox_dir.rglob("*.py"))
+    if py_files:
+        # Prefer unittest discover when unittest files exist (zero external dependencies)
+        test_dir = "tests" if (sandbox_dir / "tests").is_dir() else "."
+        pyproject = sandbox_dir / "pyproject.toml"
+        uses_pytest = False
+        if pyproject.is_file():
+            try:
+                uses_pytest = (
+                    "pytest" in pyproject.read_text(encoding="utf-8", errors="replace").lower()
+                )
+            except OSError:
+                pass
+        if uses_pytest and shutil.which("pytest"):
+            return [sys.executable, "-m", "pytest", "-q"]
+        return [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"]
+
+    if (sandbox_dir / "go.mod").is_file() and shutil.which("go"):
+        return ["go", "test", "./..."]
+
+    if (sandbox_dir / "Cargo.toml").is_file() and shutil.which("cargo"):
+        return ["cargo", "test"]
+
+    if (sandbox_dir / "package.json").is_file() and shutil.which("npm"):
+        return ["npm", "test"]
+
+    if (sandbox_dir / "pom.xml").is_file():
+        if (sandbox_dir / "mvnw").is_file() and os.name == "posix" and shutil.which("mvn"):
+            return ["mvn", "test"]
+        if shutil.which("mvn"):
+            return ["mvn", "test"]
+
+    if (
+        (sandbox_dir / "build.gradle").is_file() or (sandbox_dir / "build.gradle.kts").is_file()
+    ) and shutil.which("gradle"):
+        return ["gradle", "test"]
+
+    return None
+
+
+def run_build_and_tests(
+    repo_path: str,
+    generated_files: Dict[str, str],
+    *,
+    spec_text: str = "",
+    tech_context: Optional[Dict[str, Any]] = None,
+    timeout_seconds: float = 60.0,
+    require_tests_run: bool = True,
+) -> BuildTestResult:
+    """Compile, build, and execute automated tests inside an isolated temporary sandbox."""
+    t0 = time.monotonic()
+
+    with tempfile.TemporaryDirectory(prefix="maca-qa-sandbox-") as tmpdir:
+        sandbox = Path(tmpdir)
+        _materialize_isolated_sandbox(sandbox, repo_path, generated_files)
+
+        py_files = sorted(str(p.relative_to(sandbox)) for p in sandbox.rglob("*.py") if p.is_file())
+        compile_cmd_str = ""
+        build_cmd_str = ""
+
+        # Step A: Compile gate (Python syntax + bytecode compilation across all .py files)
+        if py_files:
+            compile_cmd = [sys.executable, "-m", "py_compile", *py_files]
+            compile_cmd_str = " ".join(compile_cmd[:3]) + f" ({len(py_files)} files)"
+            c_rc, c_out, c_err, c_to = _run_isolated_command(
+                compile_cmd, cwd=sandbox, timeout_seconds=min(timeout_seconds, 30.0)
+            )
+            if c_rc != 0 or c_to:
+                return BuildTestResult(
+                    compiled=False,
+                    built=False,
+                    tests_passed=False,
+                    compile_command=compile_cmd_str,
+                    exit_code=c_rc,
+                    stdout=c_out,
+                    stderr=c_err,
+                    timed_out=c_to,
+                    duration_seconds=time.monotonic() - t0,
+                    summary=f"Compilation failed (exit {c_rc}): {(c_err or c_out).strip()[:300]}",
+                )
+
+        # Step B: Build gate (language-specific build check when applicable & tool available)
+        if (sandbox / "go.mod").is_file() and shutil.which("go"):
+            b_cmd = ["go", "build", "./..."]
+            build_cmd_str = " ".join(b_cmd)
+            b_rc, b_out, b_err, b_to = _run_isolated_command(
+                b_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+            )
+            if b_rc != 0 or b_to:
+                return BuildTestResult(
+                    compiled=False,
+                    built=False,
+                    tests_passed=False,
+                    compile_command=compile_cmd_str,
+                    build_command=build_cmd_str,
+                    exit_code=b_rc,
+                    stdout=b_out,
+                    stderr=b_err,
+                    timed_out=b_to,
+                    duration_seconds=time.monotonic() - t0,
+                    summary=f"Go build failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
+                )
+        elif (sandbox / "Cargo.toml").is_file() and shutil.which("cargo"):
+            b_cmd = ["cargo", "check"]
+            build_cmd_str = " ".join(b_cmd)
+            b_rc, b_out, b_err, b_to = _run_isolated_command(
+                b_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+            )
+            if b_rc != 0 or b_to:
+                return BuildTestResult(
+                    compiled=False,
+                    built=False,
+                    tests_passed=False,
+                    compile_command=compile_cmd_str,
+                    build_command=build_cmd_str,
+                    exit_code=b_rc,
+                    stdout=b_out,
+                    stderr=b_err,
+                    timed_out=b_to,
+                    duration_seconds=time.monotonic() - t0,
+                    summary=f"Cargo check failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
+                )
+        elif (sandbox / "pyproject.toml").is_file():
+            # Validate pyproject.toml syntax using Python's stdlib tomllib (3.11+)
+            try:
+                import tomllib
+
+                tomllib.loads((sandbox / "pyproject.toml").read_text(encoding="utf-8"))
+                build_cmd_str = "tomllib.loads(pyproject.toml)"
+            except Exception as exc:
+                return BuildTestResult(
+                    compiled=True,
+                    built=False,
+                    tests_passed=False,
+                    compile_command=compile_cmd_str,
+                    build_command="tomllib.loads(pyproject.toml)",
+                    exit_code=1,
+                    stderr=f"Invalid pyproject.toml: {exc}",
+                    duration_seconds=time.monotonic() - t0,
+                    summary=f"Invalid pyproject.toml: {exc}",
+                )
+
+        # Step C: Test execution gate
+        test_cmd = resolve_test_command(sandbox, spec_text=spec_text, tech_context=tech_context)
+        if not test_cmd:
+            # No executable test runner installed for this stack (e.g. Java project on machine without Maven/JDK)
+            return BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=not require_tests_run,
+                compile_command=compile_cmd_str,
+                build_command=build_cmd_str,
+                test_command="",
+                exit_code=0 if not require_tests_run else 2,
+                duration_seconds=time.monotonic() - t0,
+                summary=(
+                    "No compatible test runner available for this project stack."
+                    if require_tests_run
+                    else "Compile/build passed; no test runner required."
+                ),
+            )
+
+        test_cmd_str = " ".join(test_cmd)
+        rc, out, err, timed_out = _run_isolated_command(
+            test_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+        )
+        # If a spec/config pytest command failed due to an uninstalled plugin CLI flag (exit 4),
+        # retry cleanly with plain `python -m pytest -v` (or `unittest` if pytest is absent).
+        if (
+            rc == 4
+            and not timed_out
+            and "pytest" in test_cmd_str
+            and "unrecognized arguments" in err.lower()
+        ):
+            fallback_cmd = (
+                [sys.executable, "-m", "pytest", "-v"]
+                if importlib.util.find_spec("pytest") is not None
+                else [
+                    sys.executable,
+                    "-m",
+                    "unittest",
+                    "discover",
+                    "-s",
+                    "tests" if (sandbox / "tests").is_dir() else ".",
+                    "-v",
+                ]
+            )
+            test_cmd_str = " ".join(fallback_cmd)
+            rc, out, err, timed_out = _run_isolated_command(
+                fallback_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+            )
+        combined = f"{out}\n{err}"
+        tests_run, failures, errors, skipped = _parse_test_counts(combined)
+
+        if timed_out:
+            return BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command=build_cmd_str,
+                test_command=test_cmd_str,
+                exit_code=rc,
+                tests_run=tests_run,
+                failures=failures,
+                errors=errors,
+                skipped=skipped,
+                stdout=out,
+                stderr=err,
+                timed_out=True,
+                duration_seconds=time.monotonic() - t0,
+                summary=f"Test execution timed out after {timeout_seconds:.0f}s.",
+            )
+
+        if require_tests_run and tests_run == 0 and py_files and rc in (0, 5):
+            return BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command=build_cmd_str,
+                test_command=test_cmd_str,
+                exit_code=rc or 1,
+                tests_run=0,
+                stdout=out,
+                stderr=err or "No tests were discovered or executed.",
+                duration_seconds=time.monotonic() - t0,
+                summary="0 tests discovered/executed; automated tests are mandatory.",
+            )
+
+        if rc != 0:
+            return BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command=build_cmd_str,
+                test_command=test_cmd_str,
+                exit_code=rc,
+                tests_run=tests_run,
+                failures=failures,
+                errors=errors,
+                skipped=skipped,
+                stdout=out,
+                stderr=err,
+                duration_seconds=time.monotonic() - t0,
+                summary=(
+                    f"Tests failed (exit={rc}, run={tests_run}, failures={failures}, errors={errors})."
+                ),
+            )
+
+        return BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=True,
+            compile_command=compile_cmd_str,
+            build_command=build_cmd_str,
+            test_command=test_cmd_str,
+            exit_code=0,
+            tests_run=tests_run,
+            failures=failures,
+            errors=errors,
+            skipped=skipped,
+            stdout=out,
+            stderr=err,
+            duration_seconds=time.monotonic() - t0,
+            summary=f"All {tests_run} test(s) passed (skipped={skipped}).",
+        )

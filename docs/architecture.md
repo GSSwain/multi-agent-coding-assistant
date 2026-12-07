@@ -131,7 +131,7 @@ C4Component
 
 ### Stage 1: Planning and Specification (`PlanningStage`)
 
-Runs agentic brownfield tech-stack discovery (`TechDiscoveryAgent` in `src/maca/tech_discovery.py` — inspecting file types & counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles, cached in `.maca/repo-tech.md` with `is_greenfield = False`) or greenfield Clarifier Q&A, checks model training cutoffs via `ResearcherAgent`, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` with a human-editable `## Implementation Tasks` sub-task complexity and dependency DAG (`[COMPLEXITY: ...] [DEPENDS: ...] [FILES: ...]`) gated by human approval.
+Runs agentic brownfield tech-stack discovery (`TechDiscoveryAgent` in `src/maca/tech_discovery.py` — inspecting file types & counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles, cached in `.maca/repo-tech.md` with `is_greenfield = False`) or greenfield Clarifier Q&A, checks model training cutoffs via `ResearcherAgent`, builds an AST/regex repository map, generates `plan.md`, and (for `MEDIUM`+ tasks) consults `ResearcherAgent` to produce `spec.md` with a human-editable `## Implementation Tasks` sub-task complexity and dependency DAG (`[COMPLEXITY: ...] [DEPENDS: ...] [FILES: ...]`) plus a mandatory `## Automated Testing Specification` prepared/reviewed by `QAEngineerAgent` before human approval.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -172,35 +172,39 @@ C4Component
 
 ---
 
-### Stage 2: Coding and Completion Verification (`CodingStage`)
+### Stage 2: Coding, Verification, and QA Build/Test Gate (`CodingStage` & `QAStage`)
 
-Parses per-subtask complexity and dependency tags from `spec.md` into a validated `TaskDAG` (`src/maca/task_dag.py`) and executes sub-tasks sequentially in topological order via `SpecCoderAgent` (so every sub-task retains the full spec contract)—routing `SIMPLE` sub-tasks locally to Gemma 4 and escalating only genuinely harder sub-tasks (`MEDIUM`+) via `ModelRouter`, passing completed upstream files forward into downstream sub-tasks and staging incrementally. Standalone `SIMPLE` tasks (skipping specification) use `SimpleCoderAgent` on `plan.md`, and legacy/untagged specs fall back cleanly to single-pass execution. Collects target and summarized reference files, consults `ResearcherAgent` point-to-point for API/version idioms, tracks DAG progress in `coder.todo` / `progress.md` / `task.json`, and iterates until `CodeCompletionVerifierAgent` confirms completeness (max 10 iterations).
+Parses per-subtask complexity and dependency tags from `spec.md` into a validated `TaskDAG` (`src/maca/task_dag.py`) and executes sub-tasks sequentially in topological order via `SpecCoderAgent` (so every sub-task retains the full spec contract)—routing `SIMPLE` sub-tasks locally to Gemma 4 and escalating only genuinely harder sub-tasks (`MEDIUM`+) via `ModelRouter`, passing completed upstream files forward into downstream sub-tasks and staging incrementally. Standalone `SIMPLE` tasks (skipping specification) use `SimpleCoderAgent` on `plan.md`, and legacy/untagged specs fall back cleanly to single-pass execution. After `CodeCompletionVerifierAgent` confirms planned steps, **`QAEngineerAgent` (`QAStage`)** writes/updates automated tests (requesting Coder revisions via `[NEEDS_CODE_REVISION: ...]` if source code is not test-friendly), runs isolated compile, build, and test execution in a separate process (`src/maca/test_runner.py`), records `.maca/<task>/test_report.md` and `qa.todo`, and loops targeted fixes to Coder or QA until compile, build, and all tests pass—blocking Stage 3 (`ReviewerAgent`) entirely if the QA gate fails.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
 C4Component
-    title Stage 2 — Coding & Verification
+    title Stage 2 — Coding, Verification & QA Gate
 
-    Container_Boundary(s2, "Stage 2: Coding & Verification") {
+    Container_Boundary(s2, "Stage 2: Coding, Verification & QA Gate") {
         Component(dag_sched, "Task DAG Scheduler", "maca.task_dag", "Topological order &<br/>per-task routing")
-        Component(researcher_2, "Researcher", "A2A / Registry", "Official APIs &<br/>coding idioms")
+        Component(researcher_2, "Researcher", "A2A / Registry", "Official APIs &<br/>testing idioms")
         Component(coder_n, "Coder", "Workflow Step", "SpecCoder (DAG) or<br/>SimpleCoder (plan)")
-        Component(coding_svc, "Delta & Todo", "Python", "DeltaContext &<br/>DAG coder.todo")
         Component(verify_n, "Completion Verifier", "Workflow Step", "Checks plan steps<br/>(max 10 nudges)")
-        ComponentDb(staging, "Staging Dir", ".maca/<task>/", "staging/*, *.todo<br/>& progress.md")
+        Component(qa_n, "QA Engineer & Gate", "maca.agents.qa", "Writes tests & runs<br/>isolated build/test")
+        ComponentDb(staging, "Staging & QA Docs", ".maca/<task>/", "staging/*, qa.todo<br/>& test_report.md")
     }
 
     Rel(dag_sched, coder_n, "Next")
     Rel(coder_n, researcher_2, "Lookup")
     BiRel(coder_n, verify_n, "Nudge")
-    Rel(coder_n, coding_svc, "Delta")
-    Rel(coding_svc, staging, "Flush")
+    Rel(verify_n, qa_n, "Verify")
+    BiRel(qa_n, coder_n, "Fix")
+    Rel(qa_n, researcher_2, "Lookup")
+    Rel(qa_n, staging, "Report")
 
     UpdateRelStyle(dag_sched, coder_n, $offsetX="-26", $offsetY="0")
     UpdateRelStyle(coder_n, researcher_2, $offsetX="20", $offsetY="-10")
-    UpdateRelStyle(coder_n, verify_n, $offsetX="-26", $offsetY="0")
-    UpdateRelStyle(coder_n, coding_svc, $offsetX="0", $offsetY="-16")
-    UpdateRelStyle(coding_svc, staging, $offsetX="26", $offsetY="0")
+    UpdateRelStyle(coder_n, verify_n, $offsetX="0", $offsetY="-16")
+    UpdateRelStyle(verify_n, qa_n, $offsetX="-24", $offsetY="0")
+    UpdateRelStyle(qa_n, coder_n, $offsetX="-28", $offsetY="0")
+    UpdateRelStyle(qa_n, researcher_2, $offsetX="26", $offsetY="0")
+    UpdateRelStyle(qa_n, staging, $offsetX="0", $offsetY="-16")
     UpdateLayoutConfig($c4ShapeInRow="2", $c4BoundaryInRow="1")
 ```
 
@@ -208,7 +212,7 @@ C4Component
 
 ### Stage 3: Pre-Review Staging, Audit, and Workspace Promotion (`ReviewStage`)
 
-Checkpoints all staged changes while keeping the active repository clean, consults `ResearcherAgent` for official review standards, audits line-level diff blocks in a revision loop (max 10 iterations), and atomically promotes approved files to the workspace.
+Engaged **only after `QAStage` confirms code compiles, builds, and all automated tests pass**. Checkpoints all staged changes while keeping the active repository clean, consults `ResearcherAgent` for official review standards, audits **both source and automated test code** alongside the passing `test_report.md` in a revision loop (routing Coder revisions back through `QAStage` to re-verify tests before re-review, max 10 iterations), and atomically promotes approved files to the workspace.
 
 ```mermaid
 %%{init: {'c4': {'c4ShapeMargin': 65, 'c4ShapePadding': 14, 'messageFontSize': 12}}}%%
@@ -257,9 +261,10 @@ C4Component
 | **KnowledgeStore / ModelKnowledge** | `maca.knowledge_store`, `maca.model_knowledge` | Atomic `~/.maca/knowledge/` cache (24h TTL), model cutoff checks (`evaluate_model_tech_coverage`), and build-wrapper completeness rules. |
 | **Planner / RepoSummarizer / Spec** | `maca.agents.planner`, `maca.repo_summarizer`, `maca.agents.spec` | Builds compact AST/regex repo map, generates `plan.md`, and drafts `spec.md` with per-subtask complexity & dependency DAG tags for `MEDIUM`+ tasks. |
 | **TaskDAG Scheduler** | `maca.task_dag` | Parses `[COMPLEXITY: ...]`, `[DEPENDS: ...]`, and `[FILES: ...]` from `spec.md`, runs Kahn's topological sort with cycle handling, and schedules sub-tasks sequentially as upstream dependencies complete. |
-| **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Executes spec DAG sub-tasks sequentially via `SpecCoder` (routing `SIMPLE` sub-tasks to local Gemma and `MEDIUM`+ via `ModelRouter`) or single-pass `SimpleCoder` for standalone `SIMPLE` tasks, verifies plan coverage, and audits modified line blocks. |
+| **QAEngineer / TestRunner** | `maca.agents.qa`, `maca.stages.qa`, `maca.test_runner` | Prepares Stage 1 `Automated Testing Specification`, consults `ResearcherAgent` for testing best practices/commands, writes automated tests, requests Coder testability revisions, runs isolated subprocess compile/build/test execution with timeout process-tree cleanup, and triages failures before Reviewer engagement. |
+| **Coder / Verifier / Reviewer** | `maca.agents.coder`, `code_completion_verifier`, `reviewer` | Executes spec DAG sub-tasks sequentially via `SpecCoder` (routing `SIMPLE` sub-tasks to local Gemma and `MEDIUM`+ via `ModelRouter`) or single-pass `SimpleCoder` for standalone `SIMPLE` tasks, verifies plan coverage, and audits both source and test code before promotion. |
 | **WorkspaceManager / DeltaContext** | `maca.workspace`, `maca.delta_context` | Enforces sandbox read/write boundaries, `.maca/<task>/staging/` checkpoints, atomic promotion, and delta-only nudge context. |
-| **ModelRouter / Health / LocalSelector** | `maca.models.router`, `maca.health`, `maca.local_model_selector` | Complexity routing, backend health probes, and RAM-aware Gemma 4 model selection persisted to `~/.maca/local_model.env`. |
+| **ModelRouter / Health / LocalSelector / ThinkingPolicy** | `maca.models.router`, `maca.health`, `maca.local_model_selector`, `maca.thinking_policy` | Complexity routing, loopback-safe Ollama HTTP probes, RAM-aware Gemma 4 `Q4_K_M` selection (`~/.maca/local_model.env`), and adaptive per-call Ollama thinking levels (`false`/`low`/`medium`/`high`). |
 | **HistoryCompactor / TokenBudgeter** | `maca.history_compactor`, `maca.token_budget` | Rolling conversation summaries (`MACA_HISTORY_RECENT_TURNS=3`) and pre-flight context budgeting with head+tail truncation. |
 
 ---
@@ -274,9 +279,11 @@ C4Component
   - Both greenfield (`ResearcherAgent.validate_bootstrap_compatibility(...)`) and brownfield (`ResearcherAgent.evaluate_brownfield_coverage(...)`) flows compare target/detected versions against the active model's training cutoff (`get_knowledge_cutoff()`, `MACA_MODEL_KNOWLEDGE_CUTOFF`) and inject role-targeted examples (`plan`, `spec`, `code`, `tests`, `verify`, `review`, `build`) whenever a version post-dates or cannot be verified against the cutoff.
   - Enforces complete greenfield build scaffolding via `src/maca/model_knowledge.py` (Gradle `gradlew`/`gradlew.bat`, Maven `mvnw`/`mvnw.cmd`, Node/TS `package.json`/`tsconfig.json`, Python `pyproject.toml`, Go `go.mod`/`Makefile`, Rust `Cargo.toml`, .NET `*.csproj`, Ruby `Gemfile`, PHP `composer.json`, Elixir `mix.exs`, Dart `pubspec.yaml`, Swift `Package.swift`).
 - **Task Metadata & Compact Continuation**:
-  - `.maca/adk_sessions.db` (sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), `.maca/repo-tech.md` (cached brownfield tech stack), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
+  - `.maca/adk_sessions.db` (sessions), `.maca/traces.db` (OTel spans), `.maca/tasks.json` (task index), `.maca/repo-tech.md` (cached brownfield tech stack), and `.maca/<task>/` (`plan.md`, `spec.md`, `<agent>.todo`, `staging/`, `test_report.md`, `progress.md`, `task.json`, `research_trace.json`). Cleanable via `maca --clean` or `/clean`.
   - `format_compact_todo` (`src/maca/todo.py`) collapses completed `- [x]` steps (when `>= 2`) into a 1-line progress header on nudges while keeping full checklists on disk.
-  - `TaskContext` (`src/maca/context.py`) carries `task`, `task_name`, `complexity`, `repo_path`, `allowed_directory`, `plan`, `spec`, `bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`, `subtask_executions`, `history_summary`, `todo_status`, and `agent_updates`; `build_agent_payload` deduplicates large `plan`/`spec` bodies via `to_compact_dict(...)`.
+  - `TaskContext` (`src/maca/context.py`) carries `task`, `task_name`, `complexity`, `repo_path`, `allowed_directory`, `plan`, `spec`, `bootstrap_config`, `tech_context`, `model_coverage`, `version_examples`, `subtask_executions`, `qa_report`, `history_summary`, `todo_status`, and `agent_updates`; `build_agent_payload` deduplicates large `plan`/`spec` bodies via `to_compact_dict(...)`.
+- **Mandatory QA Compile, Build & Test Gate (`src/maca/agents/qa.py`, `src/maca/stages/qa.py`, `src/maca/test_runner.py`)**: `ReviewerAgent` is never engaged unless code compiles, the project builds, and automated tests pass in an isolated subprocess sandbox (separate process group with strict `MACA_QA_TEST_TIMEOUT_SECONDS` cleanup and path containment). `QAEngineerAgent` prepares/reviews the Stage 1 `Automated Testing Specification`, writes tests after coding (able to request Coder revisions via `[NEEDS_CODE_REVISION: ...]` for untestable code), diagnoses failures (`CODER`, `QA`, or `BOTH`) within a bounded loop (`MACA_QA_MAX_ATTEMPTS`) guarded by a monotonic best-snapshot regression rollback and test-file write protection during Coder fixes, and persists `.maca/<task>/test_report.md` and `qa.todo`. Reviewer revisions also re-pass the QA gate before approval and atomic promotion.
+- **Adaptive Per-Call Ollama Thinking & Timeouts (`src/maca/thinking_policy.py`)**: Tunes local Ollama `think` levels and per-level HTTP/CLI timeouts dynamically per call by agent role, phase, sub-task complexity, and retry attempt (`false` / `180s` for classification, clarification, research, completion verification, `SIMPLE`/`MEDIUM` spec coding, and initial QA test plan/authoring; `low` / `300s`; `medium` / `600s` for planning, spec writing, review, and QA test fixes; `high` / `1200s` for `COMPLEX` coding, QA failure diagnosis, and fix nudges), exploring both up (`+1`) and down (`-1`) the thinking ladder on retries, with runaway-thinking timeout recovery, HTTP 400 / CLI fallbacks, `OLLAMA_THINK` / `OLLAMA_TIMEOUT_*` overrides, and automatic `model_calls` + `execution_stats` traceability persisted in `.maca/<task>/task.json`.
 - **Per-Subtask Complexity DAG & Local-First Routing (`src/maca/task_dag.py`)**: `SpecAgent` decomposes `MEDIUM`+ specs into discrete sub-tasks (`T1`, `T2`, …) tagged with `[COMPLEXITY: SIMPLE|MEDIUM|COMPLEX|VERY_COMPLEX]`, `[DEPENDS: ...]`, and `[FILES: ...]` that users can inspect or edit during HITL spec approval. Before approval, `SpecAgent.simplify_complex_subtasks` runs a targeted agentic refinement pass whenever any `COMPLEX`/`VERY_COMPLEX` sub-task or non-`SIMPLE` test sub-task is present—decomposing reducible `COMPLEX` items into smaller `SIMPLE` sub-tasks and keeping test generation `SIMPLE` while validating acyclicity. `CodingStage.execute_subtask_dag` executes sub-tasks one after another in topological dependency order using `SpecCoderAgent` (preserving full `spec.md` contracts even for `SIMPLE` sub-tasks), keeping `SIMPLE` sub-tasks local on Gemma 4, escalating harder sub-tasks via `ModelRouter` (respecting `--model` overrides), propagating upstream generated files forward, and falling back cleanly to single-pass coding (`SimpleCoderAgent` for standalone `SIMPLE` tasks without a spec) when no complexity tags are present.
 - **Pre-Flight Token Budgeting (`src/maca/token_budget.py`)**: Queries Ollama `/api/show` (cached, 3s timeout, capped by `OLLAMA_NUM_CTX`) for local models and uses configurable defaults for cloud models (`MACA_GEMINI_CONTEXT_WINDOW=50000`, `MACA_CLAUDE_CONTEXT_WINDOW=50000`, `MACA_CONTEXT_TOKEN_BUDGET`, `MACA_CONTEXT_OUTPUT_RESERVE_RATIO=0.30`, `MACA_CONTEXT_BUDGET_ENABLED=true`), applying head+tail truncation with explicit markers when needed.
 

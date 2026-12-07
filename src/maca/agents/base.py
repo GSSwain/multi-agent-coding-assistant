@@ -2,14 +2,18 @@ import abc
 import logging
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from maca import maca_config as config
+from maca.context import get_active_task_context
+from maca.models.local_gemma import LocalGemmaClient
 from maca.research_trace import (
     A2AResearchTrace,
     evaluate_research_fruitfulness,
     update_research_trace_outcome,
 )
+from maca.thinking_policy import ThinkingLevel, resolve_thinking_level
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 
 logger = logging.getLogger(__name__)
@@ -200,7 +204,16 @@ class BaseAgent(abc.ABC):
 
         return int(config.CONTEXT_TOKEN_BUDGET)
 
-    def _generate(self, prompt: str, system_instruction: str = "") -> str:
+    def _generate(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        *,
+        think: Optional[ThinkingLevel] = None,
+        complexity: Optional[str] = None,
+        phase: Optional[str] = None,
+        attempt: int = 1,
+    ) -> str:
         """Apply pre-flight token budgeting and invoke the model client."""
         final_prompt = prompt
         final_system = system_instruction
@@ -220,10 +233,85 @@ class BaseAgent(abc.ABC):
             if budget_result.trimmed and budget_result.warning:
                 logger.warning("[%s] %s", self.name, budget_result.warning)
 
+        resolved_think = resolve_thinking_level(
+            self.name,
+            complexity=complexity,
+            phase=phase,
+            attempt=attempt,
+            explicit_override=think,
+            global_override=getattr(config, "OLLAMA_THINK", None),
+            adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
+        )
+
+        client_model = str(
+            getattr(self.model_client, "model", None)
+            or getattr(self.model_client, "model_name", None)
+            or type(self.model_client).__name__
+        )
+        client_provider = type(self.model_client).__name__
+        t0 = time.monotonic()
         try:
-            return str(self.model_client.generate(final_prompt, final_system))
+            if isinstance(self.model_client, LocalGemmaClient) and resolved_think is not None:
+                output = str(
+                    self.model_client.generate(final_prompt, final_system, think=resolved_think)
+                )
+            else:
+                output = str(self.model_client.generate(final_prompt, final_system))
         except Exception as e:
+            active_tc = get_active_task_context()
+            if active_tc is not None:
+                active_tc.record_model_call(
+                    agent=self.name,
+                    model=client_model,
+                    provider=client_provider,
+                    duration_seconds=time.monotonic() - t0,
+                    thinking_level=resolved_think
+                    if isinstance(self.model_client, LocalGemmaClient)
+                    else None,
+                    complexity=complexity,
+                    phase=phase,
+                    input_tokens_est=(
+                        self.last_budget_result.estimated_input_tokens
+                        if self.last_budget_result is not None
+                        else None
+                    ),
+                    context_budget_tokens=max_context_tokens or None,
+                    trimmed=bool(
+                        self.last_budget_result.trimmed
+                        if self.last_budget_result is not None
+                        else False
+                    ),
+                    status="error",
+                    error=str(e),
+                )
             raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
+
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_model_call(
+                agent=self.name,
+                model=client_model,
+                provider=client_provider,
+                duration_seconds=time.monotonic() - t0,
+                thinking_level=resolved_think
+                if isinstance(self.model_client, LocalGemmaClient)
+                else None,
+                complexity=complexity,
+                phase=phase,
+                input_tokens_est=(
+                    self.last_budget_result.estimated_input_tokens
+                    if self.last_budget_result is not None
+                    else None
+                ),
+                context_budget_tokens=max_context_tokens or None,
+                trimmed=bool(
+                    self.last_budget_result.trimmed
+                    if self.last_budget_result is not None
+                    else False
+                ),
+                status="ok",
+            )
+        return output
 
     def run(self, *args: Any, **kwargs: Any) -> str:
         """Consolidated run method implementing the template pattern.

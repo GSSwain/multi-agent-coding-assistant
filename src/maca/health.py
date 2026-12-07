@@ -61,9 +61,11 @@ class BackendHealthService:
         gemma_status = "OFFLINE (Mock Mode Fallback)"
 
         def _detect_ollama() -> str:
+            from maca.models.local_gemma import open_ollama_url
+
             try:
                 req = urllib.request.Request(f"{gemma_url}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=2) as res:
+                with open_ollama_url(req, timeout=2) as res:
                     if res.status in (200, 204):
                         return f"ONLINE (Ollama HTTP - {gemma_model})"
             except Exception:

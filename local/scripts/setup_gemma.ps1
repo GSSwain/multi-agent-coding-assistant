@@ -98,7 +98,7 @@ function Format-GbDisplay {
 }
 
 $SelectedModel = ""
-$SelectedNumCtx = 8192
+$SelectedNumCtx = 16384
 $SelectedKvCacheType = "q8_0"
 $SelectedFlashAttention = "1"
 $TotalMemGb = $null
@@ -123,9 +123,15 @@ if ($PythonInfo -and (Test-Path $SelectorScript)) {
     $ErrorActionPreference = "Continue"
     try {
         $jsonOutput = & $PythonInfo.Exe @selectorArgs 2>$null
-        if ($LASTEXITCODE -eq 0 -and $jsonOutput) {
+        $selectorExit = $LASTEXITCODE
+        if ($jsonOutput) {
             $parsed = ($jsonOutput -join "`n") | ConvertFrom-Json
-            if ($parsed -and $parsed.model) {
+            if ($parsed -and ($parsed.supported -eq $false -or $selectorExit -eq 2)) {
+                $reasonMsg = if ($parsed.reason) { [string]$parsed.reason } else { "Insufficient system memory (<6 GB): please use a machine with at least 8 GB RAM." }
+                [Console]::Error.WriteLine("Error: $reasonMsg")
+                exit 1
+            }
+            if ($selectorExit -eq 0 -and $parsed -and $parsed.model) {
                 $SelectedModel = [string]$parsed.model
                 if ($parsed.num_ctx) {
                     $SelectedNumCtx = [int]$parsed.num_ctx
@@ -164,26 +170,42 @@ if (-not $SelectionUsed) {
     if ($null -ne $TotalMemGb) {
         $ModelBudgetGb = [math]::Round([math]::Max(0.0, ($TotalMemGb - $HeadroomGb)), 1)
         $effectiveTotal = $TotalMemGb - ($HeadroomGb - 10.0)
-        if ($effectiveTotal -ge 40.0) {
-            $tierModel = "gemma4:26b-a4b-it-q8_0"
+        if ($effectiveTotal -lt 6.0) {
+            $tierModel = "UNSUPPORTED"
+            $tierNumCtx = 0
+        } elseif ($effectiveTotal -gt 36.0) {
+            $tierModel = "gemma4:31b-it-q4_K_M"
+            $tierNumCtx = 131072
+        } elseif ($effectiveTotal -gt 24.0) {
+            $tierModel = "gemma4:26b-a4b-it-q4_K_M"
+            $tierNumCtx = 65536
+        } elseif ($effectiveTotal -gt 10.0) {
+            $tierModel = "gemma4:12b-it-q4_K_M"
             $tierNumCtx = 32768
-        } elseif ($effectiveTotal -ge 28.0) {
-            $tierModel = "gemma4:26b"
-            $tierNumCtx = 16384
-        } elseif ($effectiveTotal -ge 12.0) {
-            $tierModel = "gemma4:e4b"
+        } elseif ($effectiveTotal -ge 8.0) {
+            $tierModel = "gemma4:e4b-it-q4_K_M"
             $tierNumCtx = 16384
         } else {
-            $tierModel = "gemma4:e2b"
-            $tierNumCtx = 8192
+            $tierModel = "gemma4:e2b-it-q4_K_M"
+            $tierNumCtx = 16384
         }
     } else {
         $ModelBudgetGb = $null
-        $tierModel = "gemma4:e2b"
-        $tierNumCtx = if ($Model) { 16384 } else { 8192 }
+        $tierModel = "gemma4:e2b-it-q4_K_M"
+        $tierNumCtx = 16384
     }
 
-    $SelectedModel = if ($Model) { $Model } else { $tierModel }
+    if ($Model) {
+        $SelectedModel = $Model
+        if ($tierNumCtx -lt 16384) {
+            $tierNumCtx = 16384
+        }
+    } elseif ($tierModel -eq "UNSUPPORTED") {
+        [Console]::Error.WriteLine("Error: Insufficient system memory ($TotalMemGb GB < 6 GB): do not run a local Gemma 4 model on this machine. Please use a machine with at least 8 GB RAM.")
+        exit 1
+    } else {
+        $SelectedModel = $tierModel
+    }
     $SelectedNumCtx = $tierNumCtx
     $SelectedKvCacheType = "q8_0"
     $SelectedFlashAttention = "1"

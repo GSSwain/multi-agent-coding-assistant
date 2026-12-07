@@ -10,10 +10,11 @@ from unittest import mock
 
 from maca import maca_config as config
 from maca.local_model_selector import (
+    MODEL_12B,
+    MODEL_26B,
+    MODEL_31B,
     MODEL_E2B,
     MODEL_E4B,
-    MODEL_Q4_26B,
-    MODEL_Q8_26B,
     OS_HEADROOM_GB,
     _detect_proc_meminfo_bytes,
     default_local_model_config_path,
@@ -29,16 +30,27 @@ from maca.models.local_gemma import LocalGemmaClient
 class TestLocalModelSelectionTiers(unittest.TestCase):
     def test_memory_tiers_with_default_headroom(self):
         cases = [
-            (64.0, MODEL_Q8_26B, 32768, 54.0, ">=40GB"),
-            (40.0, MODEL_Q8_26B, 32768, 30.0, ">=40GB"),
-            (32.0, MODEL_Q4_26B, 16384, 22.0, "28-39GB"),
-            (28.0, MODEL_Q4_26B, 16384, 18.0, "28-39GB"),
-            (18.0, MODEL_E4B, 16384, 8.0, "12-27GB"),
-            (16.0, MODEL_E4B, 16384, 6.0, "12-27GB"),
-            (12.0, MODEL_E4B, 16384, 2.0, "12-27GB"),
-            (8.0, MODEL_E2B, 8192, 0.0, "<12GB"),
+            (64.0, MODEL_31B, 131072, 54.0, ">36GB", True),
+            (37.0, MODEL_31B, 131072, 27.0, ">36GB", True),
+            (36.0, MODEL_26B, 65536, 26.0, "24-36GB", True),
+            (25.0, MODEL_26B, 65536, 15.0, "24-36GB", True),
+            (24.0, MODEL_12B, 32768, 14.0, "10-24GB", True),
+            (18.0, MODEL_12B, 32768, 8.0, "10-24GB", True),
+            (12.0, MODEL_12B, 32768, 2.0, "10-24GB", True),
+            (10.0, MODEL_E4B, 16384, 0.0, "8-10GB", True),
+            (8.0, MODEL_E4B, 16384, 0.0, "8-10GB", True),
+            (7.0, MODEL_E2B, 16384, 0.0, "6-8GB", True),
+            (6.0, MODEL_E2B, 16384, 0.0, "6-8GB", True),
+            (4.0, "", 0, 0.0, "<6GB_unsupported", False),
         ]
-        for total_gb, expected_model, expected_ctx, expected_budget, expected_tier in cases:
+        for (
+            total_gb,
+            expected_model,
+            expected_ctx,
+            expected_budget,
+            expected_tier,
+            expected_supported,
+        ) in cases:
             with self.subTest(total_gb=total_gb):
                 sel = select_gemma_model(total_memory_gb=total_gb)
                 self.assertEqual(sel.total_memory_gb, total_gb)
@@ -49,7 +61,10 @@ class TestLocalModelSelectionTiers(unittest.TestCase):
                 self.assertEqual(sel.kv_cache_type, "q8_0")
                 self.assertTrue(sel.flash_attention)
                 self.assertEqual(sel.tier, expected_tier)
+                self.assertEqual(sel.supported, expected_supported)
                 self.assertFalse(sel.overridden)
+                if not expected_supported:
+                    self.assertIn("at least 8 GB RAM", sel.reason)
 
     def test_none_memory_falls_back_to_e2b(self):
         with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=None):
@@ -58,25 +73,32 @@ class TestLocalModelSelectionTiers(unittest.TestCase):
         self.assertEqual(sel.os_headroom_gb, OS_HEADROOM_GB)
         self.assertEqual(sel.model_budget_gb, 0.0)
         self.assertEqual(sel.model, MODEL_E2B)
-        self.assertEqual(sel.num_ctx, 8192)
+        self.assertEqual(sel.num_ctx, 16384)
         self.assertEqual(sel.kv_cache_type, "q8_0")
         self.assertTrue(sel.flash_attention)
+        self.assertTrue(sel.supported)
         self.assertFalse(sel.overridden)
 
     def test_custom_headroom_adjusts_budget_and_tier(self):
         sel = select_gemma_model(total_memory_gb=40.0, headroom_gb=16.0)
         self.assertEqual(sel.os_headroom_gb, 16.0)
         self.assertEqual(sel.model_budget_gb, 24.0)
-        self.assertEqual(sel.model, MODEL_Q4_26B)
-        self.assertEqual(sel.num_ctx, 16384)
+        self.assertEqual(sel.model, MODEL_26B)
+        self.assertEqual(sel.num_ctx, 65536)
 
     def test_override_model_sets_overridden_flag_and_context(self):
         sel_known = select_gemma_model(total_memory_gb=32.0, override_model="gemma4:custom")
         self.assertTrue(sel_known.overridden)
+        self.assertTrue(sel_known.supported)
         self.assertEqual(sel_known.model, "gemma4:custom")
-        self.assertEqual(sel_known.num_ctx, 16384)
+        self.assertEqual(sel_known.num_ctx, 65536)
         self.assertEqual(sel_known.kv_cache_type, "q8_0")
         self.assertTrue(sel_known.flash_attention)
+
+        sel_low = select_gemma_model(total_memory_gb=4.0, override_model="gemma4:custom")
+        self.assertTrue(sel_low.overridden)
+        self.assertTrue(sel_low.supported)
+        self.assertEqual(sel_low.num_ctx, 16384)
 
         with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=None):
             sel_unknown = select_gemma_model(total_memory_gb=None, override_model="gemma4:custom")
@@ -161,14 +183,14 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertTrue(cfg_path.is_file())
 
             loaded = load_local_model_config(path=cfg_path)
-            self.assertEqual(loaded["OLLAMA_MODEL"], MODEL_Q4_26B)
-            self.assertEqual(loaded["OLLAMA_NUM_CTX"], "16384")
+            self.assertEqual(loaded["OLLAMA_MODEL"], MODEL_26B)
+            self.assertEqual(loaded["OLLAMA_NUM_CTX"], "65536")
             self.assertEqual(loaded["OLLAMA_KV_CACHE_TYPE"], "q8_0")
             self.assertEqual(loaded["OLLAMA_FLASH_ATTENTION"], "1")
 
             with mock.patch.dict(os.environ, {"MACA_LOCAL_MODEL_CONFIG": str(cfg_path)}):
                 self.assertEqual(default_local_model_config_path(), cfg_path)
-                self.assertEqual(load_local_model_config()["OLLAMA_MODEL"], MODEL_Q4_26B)
+                self.assertEqual(load_local_model_config()["OLLAMA_MODEL"], MODEL_26B)
 
     def test_load_missing_config_returns_empty_dict(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -195,25 +217,47 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             data = json.loads(buf_json.getvalue())
-            self.assertEqual(data["model"], MODEL_Q8_26B)
-            self.assertEqual(data["num_ctx"], 32768)
+            self.assertEqual(data["model"], MODEL_31B)
+            self.assertEqual(data["num_ctx"], 131072)
             self.assertEqual(data["model_budget_gb"], 30.0)
-            self.assertEqual(load_local_model_config(cfg_path)["OLLAMA_MODEL"], MODEL_Q8_26B)
+            self.assertEqual(load_local_model_config(cfg_path)["OLLAMA_MODEL"], MODEL_31B)
 
-            # Shell format
+            # Shell format (18 GB -> 12B Q4_K_M @ 32K ctx)
             buf_shell = io.StringIO()
             with redirect_stdout(buf_shell):
                 rc_shell = main(["--memory-gb", "18", "--format", "shell"])
             self.assertEqual(rc_shell, 0)
             shell_out = buf_shell.getvalue()
             self.assertIn("SELECTED_OLLAMA_MODEL=", shell_out)
-            self.assertIn(MODEL_E4B, shell_out)
-            self.assertIn("SELECTED_OLLAMA_NUM_CTX=16384", shell_out)
+            self.assertIn(MODEL_12B, shell_out)
+            self.assertIn("SELECTED_OLLAMA_NUM_CTX=32768", shell_out)
             self.assertIn("SELECTED_OLLAMA_KV_CACHE_TYPE=q8_0", shell_out)
             self.assertIn("SELECTED_OLLAMA_FLASH_ATTENTION=1", shell_out)
             self.assertIn("SELECTED_TOTAL_MEM_GB=18.0", shell_out)
             self.assertIn("SELECTED_OS_HEADROOM_GB=10.0", shell_out)
             self.assertIn("SELECTED_MODEL_BUDGET_GB=8.0", shell_out)
+            self.assertIn("SELECTED_SUPPORTED=1", shell_out)
+
+            # Unsupported <6 GB returns exit code 2 and does not write config
+            low_cfg = Path(tmpdir) / "low_ram.env"
+            buf_low = io.StringIO()
+            with redirect_stdout(buf_low):
+                rc_low = main(
+                    [
+                        "--memory-gb",
+                        "4",
+                        "--format",
+                        "json",
+                        "--write-config",
+                        "--config-path",
+                        str(low_cfg),
+                    ]
+                )
+            self.assertEqual(rc_low, 2)
+            low_data = json.loads(buf_low.getvalue())
+            self.assertFalse(low_data["supported"])
+            self.assertIn("at least 8 GB RAM", low_data["reason"])
+            self.assertFalse(low_cfg.exists())
 
             # Human format + CLI --model override
             buf_human = io.StringIO()
@@ -255,8 +299,8 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             clean_env["MACA_LOCAL_MODEL_CONFIG"] = str(cfg_path)
             with mock.patch.dict(os.environ, clean_env, clear=True):
                 model, num_ctx, kv, flash = config._resolve_ollama_settings()
-                self.assertEqual(model, MODEL_Q4_26B)
-                self.assertEqual(num_ctx, 16384)
+                self.assertEqual(model, MODEL_26B)
+                self.assertEqual(num_ctx, 65536)
                 self.assertEqual(kv, "q8_0")
                 self.assertTrue(flash)
 
@@ -271,8 +315,8 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
                     )
                 )
                 model, num_ctx, _, _ = config._resolve_ollama_settings()
-                self.assertEqual(model, MODEL_E4B)
-                self.assertEqual(num_ctx, 16384)
+                self.assertEqual(model, MODEL_12B)
+                self.assertEqual(num_ctx, 32768)
 
     def test_local_gemma_client_forwards_num_ctx_option(self):
         captured_payloads = []
@@ -309,6 +353,35 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
         finally:
             config.MOCK_GEMMA_FALLBACK = old_mock
             config.OLLAMA_NUM_CTX = old_ctx
+
+    def test_open_ollama_url_skips_proxy_only_for_loopback_hosts(self):
+        import urllib.request
+
+        from maca.models.local_gemma import open_ollama_url
+
+        fake_opener = mock.MagicMock()
+        fake_opener.open.return_value = "direct_response"
+
+        with (
+            mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9999"}, clear=False),
+            mock.patch("urllib.request.build_opener", return_value=fake_opener) as mock_build,
+        ):
+            req_local = urllib.request.Request("http://localhost:11434/api/tags", method="GET")
+            res = open_ollama_url(req_local, timeout=3)
+            self.assertEqual(res, "direct_response")
+            mock_build.assert_called_once()
+            fake_opener.open.assert_called_once_with(req_local, timeout=3)
+
+        with (
+            mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9999"}, clear=False),
+            mock.patch("urllib.request.build_opener") as mock_build,
+            mock.patch("urllib.request.urlopen", return_value="proxied_response") as mock_open,
+        ):
+            req_remote = urllib.request.Request("http://ollama.corp.internal:11434/api/tags")
+            res_remote = open_ollama_url(req_remote, timeout=3)
+            self.assertEqual(res_remote, "proxied_response")
+            mock_build.assert_not_called()
+            mock_open.assert_called_once_with(req_remote, timeout=3)
 
 
 if __name__ == "__main__":

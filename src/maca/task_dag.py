@@ -31,6 +31,7 @@ _FILES_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _TASK_ID_TOKEN_RE = re.compile(r"\b([A-Za-z]+\d+|\d+)\b")
+_PRIMARY_TASK_ID_RE = re.compile(r"^(?:T|TASK|STEP|S)\d+$", re.IGNORECASE)
 _FILE_PATH_RE = re.compile(
     r"`([A-Za-z0-9_./\-]+\.[A-Za-z0-9]+)`",
 )
@@ -284,6 +285,18 @@ def parse_spec_subtasks(
 
     if not has_explicit_complexity or not raw_entries:
         return []
+
+    # Drop accidental matches on non-task requirement/use-case IDs (e.g., R1, UC1, AC1)
+    # that lack both an explicit [COMPLEXITY: ...] tag and [DEPENDS: ...] metadata.
+    filtered_entries = [
+        entry
+        for entry in raw_entries
+        if entry["complexity"] is not None
+        or entry["depends_on"]
+        or _PRIMARY_TASK_ID_RE.match(str(entry["id"]))
+    ]
+    if filtered_entries:
+        raw_entries = filtered_entries
 
     subtasks: List[SubTask] = []
     seen_ids: Set[str] = set()

@@ -303,6 +303,12 @@
             "require_escalated_subtask": true,
             "require_progress_dag_section": true,
             "require_coder_todo_done": true
+          },
+          "expected_qa_gate": {
+            "require_test_plan_in_spec": true,
+            "require_qa_passed": true,
+            "require_test_report_artifact": true,
+            "require_test_files_promoted": true
           }
         }
       },

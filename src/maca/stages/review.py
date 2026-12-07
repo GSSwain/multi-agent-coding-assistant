@@ -8,6 +8,7 @@ from maca.delta_context import build_delta_file_context
 from maca.rich_compat import Console
 from maca.stages.common import (
     _get_orch_attr,
+    _is_mock,
     build_review_revision_nudge,
     format_bootstrap_task_description,
     record_step_progress,
@@ -88,13 +89,18 @@ class ReviewStage:
         reviewer = reviewer_cls(
             client, repo_path=self.orch.repo_path, allowed_directory=self.orch.allowed_directory
         )
+        run_kwargs: Dict[str, Any] = {
+            "history": self.orch.conversation_history,
+            "plan_or_spec": spec,
+            "file_blocks": file_blocks,
+            "task_name": task_context.task_name,
+        }
+        if task_context.qa_report and not _is_mock(reviewer_cls) and not _is_mock(reviewer):
+            run_kwargs["qa_report"] = task_context.qa_report
         reviewer_response = reviewer.run(
             effective_task,
             generated_files,
-            history=self.orch.conversation_history,
-            plan_or_spec=spec,
-            file_blocks=file_blocks,
-            task_name=task_context.task_name,
+            **run_kwargs,
         )
         is_approved = reviewer.is_approved(reviewer_response)
         reviewed_files = reviewer.parse_files(reviewer_response)

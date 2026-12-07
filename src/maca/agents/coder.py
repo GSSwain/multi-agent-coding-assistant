@@ -68,6 +68,7 @@ class BaseCoderAgent(BaseAgent):
             "- Error Handling: Handle potential exceptions gracefully (no bare except blocks).\n"
             "- Simplicity: Avoid over-engineering, code duplication, or spaghetti code.\n\n"
             "CRITICAL: You MUST write the file identifier line in the EXACT format: [FILE: path/to/file.ext]\n"
+            "For Python `src/<pkg>/` layouts, place `__init__.py` inside `src/<pkg>/` ONLY — NEVER create a root-level `__init__.py` at the repository root (it breaks `pytest` discovery).\n"
             "Do NOT use markdown headers (like '## FILE: ...' or '# FILE: ...'), bullet points, or bold text. "
             "The parser WILL fail if you do not use square brackets [FILE: ...].\n\n"
             "Format:\n"
@@ -118,6 +119,10 @@ class BaseCoderAgent(BaseAgent):
         nudge: Optional[str] = None,
         allowed_directory: Optional[str] = None,
         fallback_allowed_files: Any = None,
+        skip_research: bool = False,
+        complexity: Optional[str] = None,
+        phase: Optional[str] = None,
+        attempt: int = 1,
     ) -> str:
         todo_content = None
         if task_name:
@@ -128,7 +133,7 @@ class BaseCoderAgent(BaseAgent):
         eff_dir = allowed_directory or fallback_allowed_files or self.allowed_directory
         research_trace = (
             None
-            if nudge
+            if (nudge or skip_research)
             else self.consult_researcher(
                 query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
                 stage="coding",
@@ -153,7 +158,13 @@ class BaseCoderAgent(BaseAgent):
                 prompt = f"{prompt}{research_block}"
         system_instruction = self._build_system_instruction()
 
-        response = self._generate(prompt, system_instruction)
+        response = self._generate(
+            prompt,
+            system_instruction,
+            complexity=complexity,
+            phase=phase,
+            attempt=attempt,
+        )
         parsed = self.parse_files(
             response,
             fallback_filename=self._infer_single_target_filename(task_description),
@@ -277,6 +288,10 @@ class SimpleCoderAgent(BaseCoderAgent):
             nudge=nudge,
             allowed_directory=allowed_directory,
             fallback_allowed_files=kwargs.get("allowed_files"),
+            skip_research=bool(kwargs.get("skip_research", False)),
+            complexity=kwargs.get("complexity"),
+            phase=kwargs.get("phase"),
+            attempt=int(kwargs.get("attempt", 1) or 1),
         )
 
 
@@ -322,4 +337,8 @@ class SpecCoderAgent(BaseCoderAgent):
             nudge=nudge,
             allowed_directory=allowed_directory,
             fallback_allowed_files=kwargs.get("allowed_files"),
+            skip_research=bool(kwargs.get("skip_research", False)),
+            complexity=kwargs.get("complexity"),
+            phase=kwargs.get("phase"),
+            attempt=int(kwargs.get("attempt", 1) or 1),
         )
