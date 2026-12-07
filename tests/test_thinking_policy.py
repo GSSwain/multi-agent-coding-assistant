@@ -207,6 +207,90 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         self.assertEqual(out, "fast_recovery")
         self.assertEqual(attempts, ["medium", False])
 
+    def test_streaming_ndjson_assembles_response_and_ignores_thinking_chunks(self):
+        payloads = []
+
+        class _FakeStreamResponse:
+            def __init__(self, lines):
+                self._lines = [(json.dumps(item) + "\n").encode("utf-8") for item in lines]
+                self.closed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                self.closed = True
+                return None
+
+            def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+
+        def fake_urlopen(req, timeout=10):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeStreamResponse(
+                [
+                    {"thinking": "step 1", "response": "", "done": False},
+                    {"response": "hello ", "done": False},
+                    {"response": "world", "done": True},
+                ]
+            )
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = client.generate("greet", think="medium")
+
+        self.assertEqual(out, "hello world")
+        self.assertIs(payloads[0]["stream"], True)
+
+    def test_streaming_timeout_closes_response_and_recovers_with_think_false(self):
+        attempts = []
+        closed_streams = []
+
+        class _SlowThinkingStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                closed_streams.append(True)
+                return None
+
+            def readline(self):
+                raise TimeoutError("timed out")
+
+        def fake_urlopen(req, timeout=10):
+            body = json.loads(req.data.decode("utf-8"))
+            attempts.append((body.get("think"), body.get("stream")))
+            if body.get("think") is not False:
+                return _SlowThinkingStream()
+            return _FakeHttpResponse({"response": "stream_recovered"})
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = client.generate("fix bug", think="medium")
+
+        self.assertEqual(out, "stream_recovered")
+        self.assertEqual(attempts, [("medium", True), (False, True)])
+        self.assertEqual(closed_streams, [True])
+
+    def test_timeout_error_reports_active_retry_think_and_timeout(self):
+        def fake_urlopen(req, timeout=10):
+            raise TimeoutError("timed out")
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            mock.patch.dict("os.environ", {"OLLAMA_TIMEOUT_NO_THINK": "123"}),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                client.generate("fix bug", think="medium")
+
+        msg = str(ctx.exception)
+        self.assertIn("123s", msg)
+        self.assertIn("think=False", msg)
+
     def test_cli_fallback_passes_think_flag_and_retries_without_on_error(self):
         cmds = []
 

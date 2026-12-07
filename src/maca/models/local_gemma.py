@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,6 +60,67 @@ def open_ollama_url(req: urllib.request.Request, timeout: float) -> Any:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return opener.open(req, timeout=timeout)
     return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
+    """Read Ollama ``/api/generate`` NDJSON stream (or single JSON body) with a wall-clock deadline."""
+    if not hasattr(response, "readline"):
+        raw = response.read()
+        text = (
+            raw.decode("utf-8", errors="replace")
+            if isinstance(raw, (bytes, bytearray))
+            else str(raw)
+        )
+        parts: List[str] = []
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            chunk = json.loads(stripped)
+            if isinstance(chunk, dict):
+                if chunk.get("error"):
+                    raise RuntimeError(f"Ollama error: {chunk['error']}")
+                piece = chunk.get("response", "")
+                if piece:
+                    parts.append(str(piece))
+        return "".join(parts)
+
+    parts = []
+    # Bound each streaming socket read by remaining wall-clock time so a slow-drip
+    # thinking loop cannot exceed req_timeout, and closing the stream cancels Ollama server-side.
+    fp = getattr(response, "fp", None)
+    raw_sock = getattr(fp, "raw", None)
+    sock = getattr(raw_sock, "_sock", None) if raw_sock is not None else None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out")
+        if sock is not None and hasattr(sock, "settimeout"):
+            try:
+                sock.settimeout(remaining)
+            except OSError:
+                pass
+        raw_line = response.readline()
+        if not raw_line:
+            break
+        line = (
+            raw_line.decode("utf-8", errors="replace")
+            if isinstance(raw_line, (bytes, bytearray))
+            else str(raw_line)
+        ).strip()
+        if not line:
+            continue
+        chunk = json.loads(line)
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("error"):
+            raise RuntimeError(f"Ollama error: {chunk['error']}")
+        piece = chunk.get("response", "")
+        if piece:
+            parts.append(str(piece))
+        if chunk.get("done"):
+            break
+    return "".join(parts)
 
 
 def _strip_ollama_cli_thinking(raw_output: str) -> str:
@@ -223,13 +285,15 @@ class LocalGemmaClient:
             effective_think,
             explicit_global_timeout=explicit_timeout,
         )
+        active_think: Optional[ThinkingLevel] = effective_think
+        active_timeout: float = timeout_seconds
 
-        # 1. Try HTTP API
+        # 1. Try HTTP API (streaming NDJSON so closing on timeout cancels Ollama immediately)
         try:
             payload: Dict[str, Any] = {
                 "model": self.model,
                 "prompt": full_prompt,
-                "stream": False,
+                "stream": True,
             }
             if effective_think is not None:
                 payload["think"] = effective_think
@@ -237,6 +301,7 @@ class LocalGemmaClient:
                 payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
 
             def _post_generate(body: Dict[str, Any], req_timeout: float = timeout_seconds) -> str:
+                deadline = time.monotonic() + req_timeout
                 request = urllib.request.Request(
                     f"{self.url}/api/generate",
                     data=json.dumps(body).encode("utf-8"),
@@ -244,27 +309,16 @@ class LocalGemmaClient:
                     method="POST",
                 )
                 with open_ollama_url(request, timeout=req_timeout) as response:
-                    res = json.loads(response.read().decode("utf-8"))
-                    return str(res.get("response", ""))
+                    return _read_ollama_generate_response(response, deadline=deadline)
 
             try:
                 return _post_generate(payload)
-            except TimeoutError:
-                # Runaway thinking-token guard: if a thinking-ON call times out on a local
-                # model (and user didn't force a global OLLAMA_THINK override), retry once
-                # with think=False instead of aborting the whole workflow.
-                if global_think is None and "think" in payload and payload["think"] is not False:
-                    payload["think"] = False
-                    retry_timeout = resolve_thinking_timeout(
-                        False, explicit_global_timeout=explicit_timeout
-                    )
-                    return _post_generate(payload, req_timeout=retry_timeout)
-                raise
             except urllib.error.HTTPError as http_err:
                 if http_err.code == 400 and "think" in payload:
                     # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
                     if isinstance(payload["think"], str):
                         payload["think"] = True
+                        active_think = True
                         try:
                             return _post_generate(payload)
                         except urllib.error.HTTPError as bool_err:
@@ -272,18 +326,49 @@ class LocalGemmaClient:
                                 raise
                     # Fallback 2: omit `think` for older Ollama servers or non-thinking models
                     payload.pop("think", None)
+                    active_think = None
                     return _post_generate(payload)
+                raise
+            except (TimeoutError, urllib.error.URLError) as err:
+                is_timeout_err = isinstance(err, TimeoutError) or (
+                    isinstance(err, urllib.error.URLError)
+                    and isinstance(getattr(err, "reason", None), TimeoutError)
+                )
+                # Runaway thinking-token guard: if a thinking-ON call times out on a local
+                # model (and user didn't force a global OLLAMA_THINK override), retry once
+                # with think=False instead of aborting the whole workflow. Because stream=True
+                # closed the HTTP socket on exit, Ollama cancels the timed-out generation first.
+                if (
+                    is_timeout_err
+                    and global_think is None
+                    and "think" in payload
+                    and payload["think"] is not False
+                ):
+                    payload["think"] = False
+                    active_think = False
+                    retry_timeout = resolve_thinking_timeout(
+                        False, explicit_global_timeout=explicit_timeout
+                    )
+                    active_timeout = retry_timeout
+                    return _post_generate(payload, req_timeout=retry_timeout)
                 raise
         except Exception as e:
             # If the live HTTP call itself timed out, Ollama is reachable — do not
             # spawn a duplicate CLI call (which uses Ollama's smaller default context).
-            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+            is_timeout = (
+                isinstance(e, TimeoutError)
+                or (
+                    isinstance(e, urllib.error.URLError)
+                    and isinstance(getattr(e, "reason", None), TimeoutError)
+                )
+                or "timed out" in str(e).lower()
+            )
             if is_timeout:
                 if config.MOCK_GEMMA_FALLBACK:
                     return self._generate_mock(prompt, system_instruction)
                 raise RuntimeError(
-                    f"Ollama HTTP request timed out after {timeout_seconds:.0f}s "
-                    f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={effective_think}): {e}"
+                    f"Ollama HTTP request timed out after {active_timeout:.0f}s "
+                    f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={active_think}): {e}"
                 ) from e
 
             # 2. Try Subprocess CLI
