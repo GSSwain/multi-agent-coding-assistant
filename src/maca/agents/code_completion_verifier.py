@@ -3,7 +3,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from maca import maca_config as config
 from maca.agents.base import BaseAgent
 from maca.repo_summarizer import summarize_file_source
-from maca.test_runner import BuildTestResult, has_test_files, run_build_and_tests
+from maca.test_runner import (
+    BuildTestResult,
+    extract_concise_failure_output,
+    has_test_files,
+    run_build_and_tests,
+)
 from maca.todo import write_todo_file
 
 _MAX_RAW_FILES_CHARS = 12_000
@@ -148,7 +153,9 @@ class CodeCompletionVerifierAgent(BaseAgent):
                     deleted_files=deleted_files,
                 )
             if build_result is not None and not build_result.passed:
-                err_output = f"{build_result.stdout}\n{build_result.stderr}".strip()
+                err_output = extract_concise_failure_output(
+                    build_result.stdout, build_result.stderr, max_chars=2500
+                )
                 failure_kind = (
                     "Compilation/Build FAILED"
                     if (not build_result.compiled or not build_result.built)
@@ -157,7 +164,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 is_done = False
                 response = (
                     f"NO - {failure_kind} ({build_result.summary}). "
-                    f"Fix all compiler/build/test errors before proceeding:\n{err_output[-2500:]}"
+                    f"Fix all compiler/build/test errors before proceeding:\n{err_output}"
                 )
             else:
                 try:

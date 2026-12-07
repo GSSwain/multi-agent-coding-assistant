@@ -26,6 +26,7 @@ from maca.repo_summarizer import summarize_file_source
 from maca.research_trace import format_research_context
 from maca.test_runner import (
     BuildTestResult,
+    extract_concise_failure_output,
     get_installed_python_test_tools,
     is_test_file_path,
     run_build_and_tests,
@@ -560,7 +561,9 @@ class QAEngineerAgent(BaseAgent):
         attempt: int = 1,
     ) -> Dict[str, str]:
         """Diagnose a compile/build/test failure and route the fix to CODER, QA, or BOTH."""
-        combined_err = f"{test_result.stdout}\n{test_result.stderr}".strip()
+        combined_err = extract_concise_failure_output(
+            test_result.stdout, test_result.stderr, max_chars=4000
+        )
 
         # Deterministic fast-path for compile/build failures
         if not test_result.compiled or not test_result.built:

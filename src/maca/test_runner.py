@@ -300,6 +300,39 @@ def _run_isolated_command(
         return 124, stdout or "", merged_err, True
 
 
+def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 2500) -> str:
+    """Strip noisy build-tool internal stack frames so real compiler/test errors stay visible."""
+    raw = f"{stdout}\n{stderr}".strip()
+    if not raw:
+        return ""
+    noisy_prefixes = (
+        "at org.apache.maven.",
+        "at org.codehaus.plexus.",
+        "at org.gradle.",
+        "at java.base/jdk.internal.reflect.",
+        "[error] \tat org.apache.maven.",
+        "[error] \tat org.codehaus.plexus.",
+        "[error]         at org.apache.maven.",
+        "[error]         at org.codehaus.plexus.",
+        "[error] \tat java.base/jdk.internal.reflect.",
+        "[error]         at java.base/jdk.internal.reflect.",
+        "[error] to see the full stack trace",
+        "[error] re-run maven using the -x",
+        "[error] for more information about the errors",
+        "[error] [help ",
+    )
+    kept: List[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip().lower()
+        if any(stripped.startswith(p) for p in noisy_prefixes):
+            continue
+        kept.append(line)
+    cleaned = "\n".join(kept).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[-max_chars:]
+
+
 def _is_jvm_compile_failure(output: str) -> bool:
     """Return True when Maven or Gradle output indicates a Java/Kotlin compilation failure."""
     lower = (output or "").lower()

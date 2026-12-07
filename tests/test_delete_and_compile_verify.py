@@ -20,6 +20,7 @@ from maca.test_runner import (
     _is_jvm_compile_failure,
     _parse_junit_xml_reports,
     _parse_test_counts,
+    extract_concise_failure_output,
     run_build_and_tests,
 )
 from maca.workspace import WorkspaceManager
@@ -144,6 +145,18 @@ class TestMavenGradleParsingAndSandboxDeletions(unittest.TestCase):
         self.assertTrue(_is_jvm_compile_failure(compile_err))
         # Must NOT misparse "[INFO] 3 errors" as pytest test count
         self.assertEqual(_parse_test_counts(compile_err), (0, 0, 0, 0))
+
+        noisy_maven = (
+            "[INFO] Running com.engine.OrderBookTest\n"
+            "[ERROR] Java heap space\n"
+            + "\n".join(
+                f"[ERROR] \tat org.apache.maven.lifecycle.internal.MojoExecutor.execute(MojoExecutor.java:{i})"
+                for i in range(60)
+            )
+        )
+        concise = extract_concise_failure_output(noisy_maven, "", max_chars=400)
+        self.assertIn("Java heap space", concise)
+        self.assertNotIn("MojoExecutor", concise)
 
     def test_parse_junit_xml_reports_for_maven_and_gradle(self):
         with tempfile.TemporaryDirectory(prefix="maca-junit-xml-") as tmpdir:
