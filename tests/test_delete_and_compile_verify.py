@@ -337,6 +337,25 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
                 mock_qa_res.assert_called_once()
                 self.assertEqual(mock_qa_res.call_args.kwargs["stage"], "qa_diagnose_retry")
 
+    def test_maven_test_command_includes_it_classes_when_present(self):
+        from maca.test_runner import resolve_test_command
+
+        with tempfile.TemporaryDirectory(prefix="maca-mvn-it-") as tmpdir:
+            root = Path(tmpdir)
+            (root / "pom.xml").write_text("<project/>", encoding="utf-8")
+            with mock.patch("shutil.which", return_value="/usr/bin/mvn"):
+                plain = resolve_test_command(root)
+                self.assertEqual(plain, ["mvn", "test"])
+
+                it_file = root / "src" / "test" / "java" / "com" / "ex" / "ApiIT.java"
+                it_file.parent.mkdir(parents=True, exist_ok=True)
+                it_file.write_text("class ApiIT {}", encoding="utf-8")
+                with_it = resolve_test_command(root)
+                self.assertEqual(
+                    with_it,
+                    ["mvn", "test", "-Dtest=*Test,*Tests,*IT,*ITCase", "-DfailIfNoTests=false"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

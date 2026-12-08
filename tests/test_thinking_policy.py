@@ -291,6 +291,29 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         self.assertIn("123s", msg)
         self.assertIn("think=False", msg)
 
+    def test_large_prompt_retry_scales_prefill_timeout_floor(self):
+        seen_timeouts = []
+
+        def fake_urlopen(req, timeout=10):
+            seen_timeouts.append(timeout)
+            body = json.loads(req.data.decode("utf-8"))
+            if body.get("think") is not False:
+                raise TimeoutError("timed out")
+            return _FakeHttpResponse({"response": "ok"})
+
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        large_prompt = "x" * 60_000
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            mock.patch.dict("os.environ", {"OLLAMA_TIMEOUT_NO_THINK": "180"}),
+        ):
+            out = client.generate(large_prompt, think="medium")
+
+        self.assertEqual(out, "ok")
+        self.assertEqual(len(seen_timeouts), 2)
+        self.assertGreaterEqual(seen_timeouts[1], 600.0)
+
     def test_cli_fallback_passes_think_flag_and_retries_without_on_error(self):
         cmds = []
 

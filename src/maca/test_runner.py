@@ -506,6 +506,31 @@ def has_test_files(generated_files: Dict[str, str], repo_path: str = "") -> bool
     return False
 
 
+def _include_maven_integration_tests(cmd: List[str], sandbox_dir: Path) -> List[str]:
+    """Ensure Maven ``test`` runs ``*IT``/``*ITCase`` integration tests when present.
+
+    Maven Surefire skips ``*IT.java`` by default (leaving them for Failsafe ``verify``),
+    so Spring Boot MockMvc/H2 integration tests would never execute under plain ``mvn test``.
+    """
+    if not cmd or cmd[0] not in ("mvn", "./mvnw", "mvnw"):
+        return cmd
+    if "test" not in cmd or "verify" in cmd:
+        return cmd
+    if any(arg.startswith("-Dtest=") for arg in cmd):
+        return cmd
+    test_root = sandbox_dir / "src" / "test"
+    if not test_root.is_dir():
+        return cmd
+    has_it = any(
+        p.name.endswith(("IT.java", "IT.kt", "ITCase.java", "ITCase.kt"))
+        for p in test_root.rglob("*")
+        if p.is_file()
+    )
+    if not has_it:
+        return cmd
+    return [*cmd, "-Dtest=*Test,*Tests,*IT,*ITCase", "-DfailIfNoTests=false"]
+
+
 def resolve_test_command(
     sandbox_dir: Path,
     *,
@@ -523,7 +548,7 @@ def resolve_test_command(
                 or shutil.which(parsed[0])
                 or (sandbox_dir / parsed[0]).exists()
             ):
-                return parsed
+                return _include_maven_integration_tests(parsed, sandbox_dir)
 
     # 2. Spec-provided test command
     spec_cmd = _extract_test_command_from_spec(spec_text)
@@ -531,7 +556,7 @@ def resolve_test_command(
         if spec_cmd[0] in ("./mvnw", "mvnw") and shutil.which("mvn"):
             wrapper_path = sandbox_dir / "mvnw"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
-                return ["mvn", *spec_cmd[1:]]
+                return _include_maven_integration_tests(["mvn", *spec_cmd[1:]], sandbox_dir)
         if spec_cmd[0] in ("./gradlew", "gradlew") and shutil.which("gradle"):
             wrapper_path = sandbox_dir / "gradlew"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
@@ -541,7 +566,7 @@ def resolve_test_command(
             or shutil.which(spec_cmd[0])
             or (sandbox_dir / spec_cmd[0]).exists()
         ):
-            return spec_cmd
+            return _include_maven_integration_tests(spec_cmd, sandbox_dir)
 
     # 3. Auto-detect by files in sandbox
     py_files = list(sandbox_dir.rglob("*.py"))
@@ -572,9 +597,9 @@ def resolve_test_command(
 
     if (sandbox_dir / "pom.xml").is_file():
         if (sandbox_dir / "mvnw").is_file() and os.name == "posix" and shutil.which("mvn"):
-            return ["mvn", "test"]
+            return _include_maven_integration_tests(["mvn", "test"], sandbox_dir)
         if shutil.which("mvn"):
-            return ["mvn", "test"]
+            return _include_maven_integration_tests(["mvn", "test"], sandbox_dir)
 
     if (
         (sandbox_dir / "build.gradle").is_file() or (sandbox_dir / "build.gradle.kts").is_file()

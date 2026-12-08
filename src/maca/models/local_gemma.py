@@ -346,9 +346,17 @@ class LocalGemmaClient:
                 ):
                     payload["think"] = False
                     active_think = False
-                    retry_timeout = resolve_thinking_timeout(
+                    base_retry_timeout = resolve_thinking_timeout(
                         False, explicit_global_timeout=explicit_timeout
                     )
+                    # Large local prompts (>8K tokens) can require 250-350s just for prefill
+                    # before emitting token #1; ensure retry headroom scales up cleanly.
+                    prefill_floor = (
+                        min(600.0, (len(full_prompt) / 4000.0) * 45.0)
+                        if len(full_prompt) > 32_000
+                        else 0.0
+                    )
+                    retry_timeout = max(base_retry_timeout, prefill_floor)
                     active_timeout = retry_timeout
                     return _post_generate(payload, req_timeout=retry_timeout)
                 raise
