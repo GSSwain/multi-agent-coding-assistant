@@ -356,6 +356,31 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
                     ["mvn", "test", "-Dtest=*Test,*Tests,*IT,*ITCase", "-DfailIfNoTests=false"],
                 )
 
+    def test_detects_stripped_junit_test_annotations_and_preserves_sql_root_cause(self):
+        from maca.test_runner import extract_concise_failure_output, find_unannotated_test_files
+
+        stripped = find_unannotated_test_files(
+            {
+                "src/test/java/com/ex/BudgetControllerIT.java": (
+                    "@SpringBootTest\nclass BudgetControllerIT {\n"
+                    '    @DisplayName("creates budget")\n    void createBudget() {}\n}\n'
+                ),
+                "src/test/java/com/ex/BudgetServiceTest.java": (
+                    "class BudgetServiceTest {\n    @Test\n    void saves() {}\n}\n"
+                ),
+            }
+        )
+        self.assertEqual(stripped, ["src/test/java/com/ex/BudgetControllerIT.java"])
+
+        verbose_stdout = (
+            'Body = {"error":"Internal Server Error","message":"Syntax error in SQL statement b1_0.[*]limit"}\n'
+            + ("noise line\n" * 400)
+            + "[ERROR] BudgetControllerIT.createBudget:35 Status expected:<201> but was:<500>\n"
+        )
+        concise = extract_concise_failure_output(verbose_stdout, "", max_chars=800)
+        self.assertIn("Syntax error in SQL statement", concise)
+        self.assertIn("Status expected:<201> but was:<500>", concise)
+
 
 if __name__ == "__main__":
     unittest.main()

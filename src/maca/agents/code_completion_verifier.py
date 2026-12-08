@@ -6,6 +6,7 @@ from maca.repo_summarizer import summarize_file_source
 from maca.test_runner import (
     BuildTestResult,
     extract_concise_failure_output,
+    find_unannotated_test_files,
     has_test_files,
     run_build_and_tests,
 )
@@ -165,6 +166,14 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 response = (
                     f"NO - {failure_kind} ({build_result.summary}). "
                     f"Fix all compiler/build/test errors before proceeding:\n{err_output}"
+                )
+            elif run_build_check and find_unannotated_test_files(generated_files):
+                stripped = find_unannotated_test_files(generated_files)
+                is_done = False
+                response = (
+                    "NO - Test file(s) are missing executable test annotations (@Test / def test_): "
+                    + ", ".join(stripped)
+                    + ". Restore executable test annotations and fix the underlying bug instead of disabling tests."
                 )
             else:
                 try:

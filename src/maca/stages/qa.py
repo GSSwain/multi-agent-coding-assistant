@@ -5,6 +5,7 @@ isolated compile/build/test execution, and failure triage before Reviewer engage
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from maca import maca_config as config
@@ -18,7 +19,7 @@ from maca.stages.common import (
     format_bootstrap_task_description,
     record_step_progress,
 )
-from maca.test_runner import BuildTestResult, is_test_file_path
+from maca.test_runner import BuildTestResult, find_unannotated_test_files, is_test_file_path
 from maca.todo import write_todo_file
 
 console = Console()
@@ -246,6 +247,18 @@ class QAStage:
                     timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
                     require_tests_run=True,
                     deleted_files=deleted_files,
+                )
+
+        if result.passed and not skip_external_runner:
+            stripped_tests = find_unannotated_test_files(generated_files)
+            if stripped_tests:
+                result = replace(
+                    result,
+                    tests_passed=False,
+                    summary=(
+                        "Test file(s) missing executable test annotations (@Test / def test_): "
+                        + ", ".join(stripped_tests)
+                    ),
                 )
 
         # Persist report, todo, and TaskContext

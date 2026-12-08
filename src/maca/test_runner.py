@@ -330,7 +330,65 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
     cleaned = "\n".join(kept).strip()
     if len(cleaned) <= max_chars:
         return cleaned
+    # Preserve high-signal root-cause lines (e.g. Spring Boot MockMvc 500 JSON error bodies,
+    # SQL syntax errors, Caused by:) that occurred earlier in verbose logs before the final summary.
+    head = cleaned[:-max_chars]
+    root_cause_markers = (
+        "body = {",
+        "resolved exception:",
+        "caused by:",
+        "syntax error in sql",
+        "org.springframework.dao.",
+        "assertionerror:",
+    )
+    excerpts: List[str] = []
+    seen_excerpts: set[str] = set()
+    for line in head.splitlines():
+        low = line.strip().lower()
+        if any(marker in low for marker in root_cause_markers):
+            compact_line = line.strip()[:300]
+            if compact_line not in seen_excerpts:
+                seen_excerpts.add(compact_line)
+                excerpts.append(compact_line)
+                if len(excerpts) >= 6:
+                    break
+    if excerpts:
+        prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
+        tail_budget = max(400, max_chars - len(prefix))
+        return prefix + cleaned[-tail_budget:]
     return cleaned[-max_chars:]
+
+
+_JVM_TEST_ANNOTATION_RE = re.compile(
+    r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b"
+)
+_JVM_TEST_HINT_RE = re.compile(
+    r"@(?:DisplayName|SpringBootTest|WebMvcTest|DataJpaTest|ExtendWith)\b|\bvoid\s+\w+\s*\("
+)
+_PY_TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_\w+\s*\(", re.MULTILINE)
+_PY_TEST_CLASS_RE = re.compile(
+    r"^\s*class\s+(?:Test\w+|\w+Test\w*)\s*\(|unittest\.TestCase\b", re.MULTILINE
+)
+
+
+def find_unannotated_test_files(generated_files: Dict[str, str]) -> List[str]:
+    """Detect test files whose executable test annotations/methods were stripped or omitted.
+
+    Catches silent test disabling (e.g. removing ``@Test`` from JUnit ``*IT.java`` methods while
+    leaving ``@DisplayName`` intact) so build/QA gates cannot pass by dropping test execution.
+    """
+    flagged: List[str] = []
+    for rel_path, content in sorted(generated_files.items()):
+        if not content or not is_test_file_path(rel_path):
+            continue
+        lower = rel_path.replace("\\", "/").lower()
+        if lower.endswith((".java", ".kt")):
+            if _JVM_TEST_HINT_RE.search(content) and not _JVM_TEST_ANNOTATION_RE.search(content):
+                flagged.append(rel_path)
+        elif lower.endswith(".py"):
+            if _PY_TEST_CLASS_RE.search(content) and not _PY_TEST_DEF_RE.search(content):
+                flagged.append(rel_path)
+    return flagged
 
 
 def _is_jvm_compile_failure(output: str) -> bool:
@@ -474,13 +532,24 @@ def is_test_file_path(filepath: str) -> bool:
     """Return True if ``filepath`` looks like an automated test source file."""
     norm = filepath.replace("\\", "/").lower()
     base = os.path.basename(norm)
-    if norm.startswith("tests/") or "/tests/" in norm or "/__tests__/" in norm:
+    if (
+        norm.startswith(("tests/", "src/test/"))
+        or "/tests/" in norm
+        or "/src/test/" in norm
+        or "/__tests__/" in norm
+    ):
         return True
     if base.startswith("test_") or base.endswith(
         (
             "_test.py",
             "test.java",
             "tests.java",
+            "it.java",
+            "itcase.java",
+            "test.kt",
+            "tests.kt",
+            "it.kt",
+            "itcase.kt",
             ".test.ts",
             ".test.js",
             ".spec.ts",
