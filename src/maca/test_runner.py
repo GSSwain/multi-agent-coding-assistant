@@ -9,6 +9,7 @@ returns structured pass/fail diagnostics.
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import os
 import re
@@ -84,6 +85,21 @@ _GRADLE_SUMMARY_RE = re.compile(
 )
 _JUNIT_TESTSUITE_RE = re.compile(r"<testsuite\b([^>]+)>", re.IGNORECASE)
 _XML_ATTR_RE = re.compile(r"\b(tests|failures|errors|skipped)\s*=\s*['\"](\d+)['\"]", re.IGNORECASE)
+_JUNIT_TESTCASE_RE = re.compile(
+    r"<testcase\b([^>]*?)(?<!/)>(.*?)</testcase>", re.IGNORECASE | re.DOTALL
+)
+_JUNIT_FAILURE_RE = re.compile(
+    r"<(failure|error)\b([^>]*?)(?:/>|>(.*?)</\1>)", re.IGNORECASE | re.DOTALL
+)
+_XML_STRING_ATTR_RE = re.compile(r"""\b([a-zA-Z_][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_JUNIT_XML_HEADER = "[JUnit XML Failure Details]"
+_JUNIT_XML_FOOTER = "[End JUnit XML Failure Details]"
+_GRADLE_JUNIT_PLATFORM_HINT = (
+    "[Gradle 9+ Hint] Gradle 9+ no longer auto-adds the JUnit Platform launcher. "
+    'Add `testRuntimeOnly("org.junit.platform:junit-platform-launcher")` (Kotlin DSL) or '
+    "`testRuntimeOnly 'org.junit.platform:junit-platform-launcher'` (Groovy DSL) to "
+    "dependencies alongside `useJUnitPlatform()`."
+)
 
 _SPEC_TEST_CMD_RE = re.compile(
     r"(?:test\s+command|run\s+tests?(?:\s+with)?|verification\s+command)\s*[:\-]\s*`([^`\n]+)`",
@@ -159,9 +175,17 @@ class BuildTestResult:
                 ["## Test Output (stdout)", "```text", self.stdout.strip()[-4000:], "```", ""]
             )
         if self.stderr.strip():
-            lines.extend(
-                ["## Diagnostics (stderr)", "```text", self.stderr.strip()[-4000:], "```", ""]
-            )
+            stderr_text = self.stderr.strip()
+            if len(stderr_text) > 4000:
+                xml_block, remainder = _split_junit_xml_block(stderr_text)
+                if xml_block:
+                    rem_budget = max(400, 4000 - len(xml_block) - 2)
+                    stderr_text = (
+                        f"{xml_block}\n\n{remainder[-rem_budget:]}" if remainder else xml_block
+                    )
+                else:
+                    stderr_text = stderr_text[-4000:]
+            lines.extend(["## Diagnostics (stderr)", "```text", stderr_text, "```", ""])
         return "\n".join(lines)
 
 
@@ -300,11 +324,34 @@ def _run_isolated_command(
         return 124, stdout or "", merged_err, True
 
 
+def _split_junit_xml_block(text: str) -> Tuple[str, str]:
+    """Split a leading/embedded ``[JUnit XML Failure Details]`` block from surrounding text."""
+    start = text.find(_JUNIT_XML_HEADER)
+    if start == -1:
+        return "", text
+    end = text.find(_JUNIT_XML_FOOTER, start)
+    if end == -1:
+        return text[start:].strip(), text[:start].strip()
+    end_idx = end + len(_JUNIT_XML_FOOTER)
+    xml_block = text[start:end_idx].strip()
+    remainder = (text[:start] + "\n" + text[end_idx:]).strip()
+    return xml_block, remainder
+
+
 def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 2500) -> str:
-    """Strip noisy build-tool internal stack frames so real compiler/test errors stay visible."""
+    """Strip noisy build-tool internal stack frames so real compiler/test errors stay visible.
+
+    Preserves structured ``[JUnit XML Failure Details]`` blocks at the top so verbose
+    Hibernate/Spring/Gradle stdout never hides expected-vs-actual assertion messages.
+    """
     raw = f"{stdout}\n{stderr}".strip()
     if not raw:
         return ""
+    xml_block, non_xml_raw = _split_junit_xml_block(raw)
+    hint_suffix = (
+        f"\n{_GRADLE_JUNIT_PLATFORM_HINT}" if "failed to load junit platform" in raw.lower() else ""
+    )
+
     noisy_prefixes = (
         "at org.apache.maven.",
         "at org.codehaus.plexus.",
@@ -322,17 +369,28 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "[error] [help ",
     )
     kept: List[str] = []
-    for line in raw.splitlines():
+    for line in non_xml_raw.splitlines():
         stripped = line.strip().lower()
         if any(stripped.startswith(p) for p in noisy_prefixes):
             continue
         kept.append(line)
     cleaned = "\n".join(kept).strip()
-    if len(cleaned) <= max_chars:
-        return cleaned
+
+    if xml_block:
+        xml_budget = max(600, int(max_chars * 0.72))
+        if len(xml_block) > xml_budget:
+            xml_block = xml_block[: xml_budget - 4].rstrip() + "\n..."
+        rem_budget = max(250, max_chars - len(xml_block) - len(hint_suffix) - 6)
+        tail_part = cleaned[-rem_budget:] if len(cleaned) > rem_budget else cleaned
+        combined_out = f"{xml_block}\n---\n{tail_part}" if tail_part else xml_block
+        return f"{combined_out}{hint_suffix}".strip()
+
+    budget = max(400, max_chars - len(hint_suffix))
+    if len(cleaned) <= budget:
+        return f"{cleaned}{hint_suffix}".strip()
     # Preserve high-signal root-cause lines (e.g. Spring Boot MockMvc 500 JSON error bodies,
     # SQL syntax errors, Caused by:) that occurred earlier in verbose logs before the final summary.
-    head = cleaned[:-max_chars]
+    head = cleaned[:-budget]
     root_cause_markers = (
         "body = {",
         "resolved exception:",
@@ -354,9 +412,9 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
                     break
     if excerpts:
         prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
-        tail_budget = max(400, max_chars - len(prefix))
-        return prefix + cleaned[-tail_budget:]
-    return cleaned[-max_chars:]
+        tail_budget = max(400, budget - len(prefix))
+        return f"{prefix}{cleaned[-tail_budget:]}{hint_suffix}".strip()
+    return f"{cleaned[-budget:]}{hint_suffix}".strip()
 
 
 _JVM_TEST_ANNOTATION_RE = re.compile(
@@ -427,6 +485,95 @@ def _parse_junit_xml_reports(sandbox_dir: Path) -> Tuple[int, int, int, int]:
             total_err += attrs.get("errors", 0)
             total_skip += attrs.get("skipped", 0)
     return total_run, total_fail, total_err, total_skip
+
+
+def _parse_xml_string_attrs(raw_attrs: str) -> Dict[str, str]:
+    parsed: Dict[str, str] = {}
+    for key, dq_val, sq_val in _XML_STRING_ATTR_RE.findall(raw_attrs or ""):
+        parsed[key.lower()] = html.unescape(dq_val if dq_val != "" else sq_val)
+    return parsed
+
+
+def _extract_junit_xml_failures(sandbox_dir: Path, max_failures: int = 12) -> str:
+    """Extract concise per-test failure/error assertion details from Surefire/Gradle XML reports.
+
+    Gradle's default console output omits expected-vs-actual assertion messages and prints verbose
+    Hibernate/Spring logs that truncate earlier failing suites; reading ``TEST-*.xml`` directly
+    recovers exact assertion messages and application stack frames for both Maven and Gradle.
+    """
+    report_dirs = (
+        sandbox_dir / "target" / "surefire-reports",
+        sandbox_dir / "build" / "test-results" / "test",
+    )
+    skip_frame_prefixes = (
+        "at org.junit.",
+        "at app//org.junit.",
+        "at org.hamcrest.",
+        "at app//org.hamcrest.",
+        "at org.springframework.test.",
+        "at app//org.springframework.test.",
+        "at org.gradle.",
+        "at org.apache.maven.",
+        "at java.base/",
+        "at java.base@",
+        "at jdk.internal.",
+        "at sun.reflect.",
+    )
+    entries: List[str] = []
+    for rdir in report_dirs:
+        if not rdir.is_dir():
+            continue
+        for xml_file in sorted(rdir.glob("TEST-*.xml")):
+            try:
+                content = xml_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for tc_match in _JUNIT_TESTCASE_RE.finditer(content):
+                tc_attrs = _parse_xml_string_attrs(tc_match.group(1))
+                tc_body = tc_match.group(2)
+                classname = tc_attrs.get("classname", xml_file.stem.removeprefix("TEST-"))
+                short_class = classname.rsplit(".", 1)[-1] if classname else "Test"
+                tc_name = tc_attrs.get("name", "unknown")
+                for fail_match in _JUNIT_FAILURE_RE.finditer(tc_body):
+                    f_attrs = _parse_xml_string_attrs(fail_match.group(2))
+                    f_body = html.unescape(fail_match.group(3) or "").strip()
+                    f_type = f_attrs.get("type", "").strip()
+                    f_msg = " ".join((f_attrs.get("message") or "").split())
+                    if not f_msg and f_body:
+                        f_msg = " ".join(f_body.splitlines()[:3])
+                    header = f"- {short_class} > {tc_name}:"
+                    detail_lines = [header]
+                    if f_msg:
+                        detail_lines.append(f"  {f_msg[:360]}")
+                    elif f_type:
+                        detail_lines.append(f"  {f_type}")
+                    caused_by_seen = 0
+                    app_frames_seen = 0
+                    for raw_line in f_body.splitlines():
+                        sline = raw_line.strip()
+                        if not sline:
+                            continue
+                        low = sline.lower()
+                        if low.startswith("caused by:") and caused_by_seen < 2:
+                            if sline[:80] not in f_msg:
+                                detail_lines.append(f"  {sline[:260]}")
+                                caused_by_seen += 1
+                        elif low.startswith("at ") and app_frames_seen < 3:
+                            if not any(low.startswith(p) for p in skip_frame_prefixes):
+                                detail_lines.append(f"    {sline[:220]}")
+                                app_frames_seen += 1
+                    entries.append("\n".join(detail_lines))
+                    if len(entries) >= max_failures:
+                        break
+                if len(entries) >= max_failures:
+                    break
+            if len(entries) >= max_failures:
+                break
+        if len(entries) >= max_failures:
+            break
+    if not entries:
+        return ""
+    return "\n".join([_JUNIT_XML_HEADER, *entries, _JUNIT_XML_FOOTER])
 
 
 def _parse_test_counts(output: str) -> Tuple[int, int, int, int]:
@@ -949,6 +1096,8 @@ def run_build_and_tests(
             )
 
         if rc != 0:
+            xml_failures = _extract_junit_xml_failures(sandbox)
+            enriched_err = f"{xml_failures}\n\n{err}".strip() if xml_failures else err
             return BuildTestResult(
                 compiled=True,
                 built=True,
@@ -962,7 +1111,7 @@ def run_build_and_tests(
                 errors=errors,
                 skipped=skipped,
                 stdout=out,
-                stderr=err,
+                stderr=enriched_err,
                 duration_seconds=time.monotonic() - t0,
                 summary=(
                     f"Tests failed (exit={rc}, run={tests_run}, failures={failures}, errors={errors})."

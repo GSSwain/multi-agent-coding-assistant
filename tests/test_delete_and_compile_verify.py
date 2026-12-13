@@ -14,9 +14,11 @@ from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import SimpleCoderAgent
 from maca.agents.qa import QAEngineerAgent
 from maca.context import TaskContext
+from maca.model_knowledge import get_build_system_requirements
 from maca.orchestrator import Orchestrator
 from maca.test_runner import (
     BuildTestResult,
+    _extract_junit_xml_failures,
     _is_jvm_compile_failure,
     _parse_junit_xml_reports,
     _parse_test_counts,
@@ -380,6 +382,66 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
         concise = extract_concise_failure_output(verbose_stdout, "", max_chars=800)
         self.assertIn("Syntax error in SQL statement", concise)
         self.assertIn("Status expected:<201> but was:<500>", concise)
+
+    def test_extracts_junit_xml_failures_and_preserves_them_over_verbose_stdout(self):
+        with tempfile.TemporaryDirectory(prefix="maca-junit-xml-") as tmpdir:
+            root = Path(tmpdir)
+            xml_dir = root / "build" / "test-results" / "test"
+            xml_dir.mkdir(parents=True, exist_ok=True)
+            (xml_dir / "TEST-com.example.tracker.model.ModelTests.xml").write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<testsuite name="com.example.tracker.model.ModelTests" tests="2" failures="1" errors="0">\n'
+                '  <testcase name="relationship test" classname="com.example.tracker.model.ModelTests" time="0.01">\n'
+                '    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;Description 1&gt; but was: &lt;Task 1&gt;" '
+                'type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;Description 1&gt; but was: &lt;Task 1&gt;\n'
+                "\tat app//org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)\n"
+                "\tat app//com.example.tracker.model.ModelTests.testRel(ModelTests.java:29)\n"
+                "\tat java.base@21.0.9/java.lang.reflect.Method.invoke(Method.java:580)\n"
+                "</failure>\n"
+                "  </testcase>\n"
+                '  <testcase name="passing test" classname="com.example.tracker.model.ModelTests" time="0.0"/>\n'
+                "</testsuite>\n",
+                encoding="utf-8",
+            )
+            xml_block = _extract_junit_xml_failures(root)
+            self.assertIn("[JUnit XML Failure Details]", xml_block)
+            self.assertIn("ModelTests > relationship test:", xml_block)
+            self.assertIn("expected: <Description 1> but was: <Task 1>", xml_block)
+            self.assertIn("ModelTests.java:29", xml_block)
+            self.assertNotIn("org.junit.jupiter.api.Assertions", xml_block)
+            self.assertNotIn("passing test", xml_block)
+
+            noisy_stdout = (
+                "Hibernate: select t1_0.id from tasks t1_0\n" * 400
+            ) + "30 tests completed, 1 failed\n"
+            concise = extract_concise_failure_output(noisy_stdout, xml_block, max_chars=900)
+            self.assertIn("expected: <Description 1> but was: <Task 1>", concise)
+            self.assertIn("ModelTests.java:29", concise)
+
+            res = BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                exit_code=1,
+                tests_run=2,
+                failures=1,
+                stderr=f"{xml_block}\n\n" + ("trailing stderr noise\n" * 250),
+                summary="Tests failed",
+            )
+            md = res.to_markdown(attempt=1)
+            self.assertIn("expected: <Description 1> but was: <Task 1>", md)
+
+    def test_gradle_9_junit_platform_hint_and_scaffolding_requirement(self):
+        gradle_err = (
+            "> Task :test FAILED\n"
+            "Could not start Gradle Test Executor 1: Failed to load JUnit Platform.\n"
+        )
+        concise = extract_concise_failure_output("", gradle_err, max_chars=1200)
+        self.assertIn("junit-platform-launcher", concise)
+
+        req = get_build_system_requirements(build_tool="Gradle", language="Java")
+        joined_reqs = "\n".join(req.get("requirements", []))
+        self.assertIn("junit-platform-launcher", joined_reqs)
 
 
 if __name__ == "__main__":

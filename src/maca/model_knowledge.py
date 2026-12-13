@@ -244,6 +244,7 @@ def get_build_system_requirements(
             "build_commands": ["./gradlew build", "./gradlew test"],
             "requirements": [
                 f"Generate complete Gradle build files (`{build_file}` and `{settings_file}`) configured for the target language/runtime version{ver_note}.",
+                "When configuring JUnit 5 (`useJUnitPlatform()`) on Gradle 8+/9+, explicitly declare `testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")` (Kotlin DSL) or `testRuntimeOnly 'org.junit.platform:junit-platform-launcher'` (Groovy DSL) so the Gradle test executor can load the JUnit Platform.",
                 "Include full Gradle Wrapper setup: executable Unix `gradlew`, Windows `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.properties` pinning the distributionUrl to the resolved Gradle version (and document generating/refreshing `gradle/wrapper/gradle-wrapper.jar` via `gradle wrapper` if binary jar is not checked in).",
                 "Ensure `./gradlew test` and `./gradlew build` work cleanly from the repository root with standard `src/main/...` and `src/test/...` directory layouts.",
             ],
