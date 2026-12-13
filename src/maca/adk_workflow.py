@@ -671,17 +671,32 @@ def coder_node(ctx: Context):
                 if isinstance(task_record, dict)
                 else ""
             )
+            resumed_status = (
+                str(task_record.get("status") or "").strip().lower()
+                if isinstance(task_record, dict)
+                else ""
+            )
             post_coding_stages = {
                 "coding_dag",
                 "coded",
                 "verified",
                 "qa_verification",
                 "qa_passed",
+                "qa_failed",
                 "reviewed",
+                "revision_failed",
             }
+            can_reload_staged = (
+                is_resume
+                and not generated_files
+                and (
+                    resumed_stage in post_coding_stages
+                    or resumed_status in {"qa_failed", "revision_failed"}
+                )
+            )
             staged_paths = (
                 rt.orchestrator.workspace.list_staging_files(tc.task_name)
-                if (is_resume and not generated_files and resumed_stage in post_coding_stages)
+                if can_reload_staged
                 else []
             )
             if staged_paths:
@@ -1397,7 +1412,7 @@ def promote_and_finalize_node(ctx: Context):
             rt,
             task_id,
             status=final_status,
-            stage="completed",
+            stage="completed" if is_approved else final_status,
             generated_files=list(generated_files.keys()),
         )
         ctx.state["status"] = final_status
