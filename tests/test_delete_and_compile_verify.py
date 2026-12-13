@@ -443,6 +443,56 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
         joined_reqs = "\n".join(req.get("requirements", []))
         self.assertIn("junit-platform-launcher", joined_reqs)
 
+    def test_flush_to_staging_prune_stale_prevents_promoting_old_run_files(self):
+        with tempfile.TemporaryDirectory(prefix="maca-prune-staging-") as tmpdir:
+            wm = WorkspaceManager(tmpdir)
+            wm.flush_to_staging(
+                "task-api",
+                {
+                    "src/main/java/TrackerApplication.java": "class TrackerApplication {}\n",
+                    "src/main/java/App.java": "class App {}\n",
+                },
+            )
+            # Full-snapshot flush with only App.java must prune stale TrackerApplication.java
+            wm.flush_to_staging(
+                "task-api",
+                {"src/main/java/App.java": "class App { int v = 2; }\n"},
+                prune_stale=True,
+            )
+            self.assertEqual(wm.list_staging_files("task-api"), ["src/main/java/App.java"])
+            wm.promote_staging_files("task-api")
+            self.assertTrue((Path(tmpdir) / "src/main/java/App.java").is_file())
+            self.assertFalse((Path(tmpdir) / "src/main/java/TrackerApplication.java").exists())
+
+    def test_verifier_prompt_includes_passed_build_summary_and_summary_caveat(self):
+        with tempfile.TemporaryDirectory(prefix="maca-ver-summary-") as tmpdir:
+            client = mock.MagicMock()
+            client.api_key = "test"
+            client.generate.return_value = "YES"
+            verifier = CodeCompletionVerifierAgent(client, repo_path=tmpdir)
+            files = {
+                "calc.py": "def add(a, b): return a + b\n" + ("# padding\n" * 1500),
+                "test_calc.py": (
+                    "import unittest\nfrom calc import add\n"
+                    "class T(unittest.TestCase):\n"
+                    "    def test_add(self): self.assertEqual(add(2, 3), 5)\n"
+                ),
+            }
+            is_done, _ = verifier.validate("Create calc.py", "# Spec", files)
+            self.assertTrue(is_done)
+            prompt_sent = client.generate.call_args.args[0]
+            sys_sent = (
+                client.generate.call_args.args[1]
+                if len(client.generate.call_args.args) > 1
+                else client.generate.call_args.kwargs.get("system_instruction", "")
+            )
+            self.assertIn("Automated Compile/Build/Test Gate Result: PASSED", prompt_sent)
+            self.assertIn(
+                "method bodies, annotations, and record fields are intentionally omitted",
+                prompt_sent,
+            )
+            self.assertIn("NEVER claim a summarized file is empty or stubbed", sys_sent)
+
 
 if __name__ == "__main__":
     unittest.main()

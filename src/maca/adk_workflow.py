@@ -781,7 +781,9 @@ def coder_node(ctx: Context):
                         deleted_files=deleted_files,
                     )
                     if generated_files:
-                        rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
+                        rt.orchestrator.workspace.flush_to_staging(
+                            tc.task_name, generated_files, prune_stale=True
+                        )
                     tc.refresh_todo_status()
                     tc.update_agent(
                         "coder",
@@ -1034,7 +1036,9 @@ def qa_test_node(ctx: Context):
                 )
                 generated_files.clear()
                 generated_files.update(best_snapshot)
-                rt.orchestrator.workspace.flush_to_staging(tc.task_name, best_snapshot)
+                rt.orchestrator.workspace.flush_to_staging(
+                    tc.task_name, best_snapshot, prune_stale=True
+                )
                 ctx.state["generated_files"] = generated_files
                 ctx.state["file_blocks"] = rt.orchestrator.workspace.compute_file_blocks(
                     generated_files, repo_files_content
@@ -1364,7 +1368,9 @@ def promote_and_finalize_node(ctx: Context):
         deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         if is_approved:
             if generated_files:
-                rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
+                rt.orchestrator.workspace.flush_to_staging(
+                    tc.task_name, generated_files, prune_stale=True
+                )
             _, promoted_records = rt.orchestrator.workspace.promote_staging_files(
                 tc.task_name,
                 sandbox_read_only=config.SANDBOX_READ_ONLY,

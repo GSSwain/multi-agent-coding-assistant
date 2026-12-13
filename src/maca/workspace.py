@@ -400,17 +400,21 @@ class WorkspaceManager:
         return os.path.join(self.maca_dir, safe_task, "staging")
 
     def flush_to_staging(
-        self, task_name: str, files: Dict[str, str]
+        self, task_name: str, files: Dict[str, str], *, prune_stale: bool = False
     ) -> Tuple[int, List[Dict[str, Any]]]:
         """Flush a batch of generated or updated files to the task's staging directory.
 
         This checkpoints progress to disk incrementally without touching the main workspace.
+        When ``prune_stale=True`` (used for full-snapshot flushes before review, rollback,
+        or promotion), removes leftover files in staging that are not part of ``files``
+        so stale artifacts from earlier runs or rolled-back attempts cannot be promoted.
         """
         staging_dir = self.get_staging_dir(task_name)
         os.makedirs(staging_dir, exist_ok=True)
         real_staging = os.path.realpath(staging_dir)
         summary_records: List[Dict[str, Any]] = []
         written_count = 0
+        expected_paths: set[str] = set()
 
         for rel_path, content in files.items():
             if self._is_unc_path(rel_path) or self._is_windows_drive_path(rel_path):
@@ -443,11 +447,34 @@ class WorkspaceManager:
                 with open(abs_staging_path, "w", encoding="utf-8") as f:
                     f.write(content)
                 written_count += 1
+                expected_paths.add(clean_rel_path)
                 summary_records.append(self._make_record(clean_rel_path, "Staged", len(content)))
             except Exception as exc:
                 summary_records.append(
                     self._make_record(clean_rel_path, f"Failed: {exc}", safe=False)
                 )
+
+        if prune_stale and os.path.isdir(staging_dir):
+            for existing_rel in self.list_staging_files(task_name):
+                if existing_rel not in expected_paths:
+                    abs_stale = os.path.abspath(os.path.join(staging_dir, existing_rel))
+                    try:
+                        if (
+                            os.path.commonpath([real_staging, os.path.realpath(abs_stale)])
+                            == real_staging
+                        ):
+                            if os.path.isfile(abs_stale):
+                                os.remove(abs_stale)
+                    except OSError:
+                        continue
+            for dirpath, dirnames, filenames in os.walk(staging_dir, topdown=False):
+                if dirpath == staging_dir:
+                    continue
+                if not dirnames and not filenames:
+                    try:
+                        os.rmdir(dirpath)
+                    except OSError:
+                        pass
 
         return written_count, summary_records
 

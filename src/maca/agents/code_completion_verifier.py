@@ -44,6 +44,8 @@ class CodeCompletionVerifierAgent(BaseAgent):
             "a `@SpringBootApplication` main class for Spring Boot, and planned unit test files) "
             "are present and properly implemented, adhering to any [Version-Specific Reference Examples]. "
             "Always consult the Generated Files Manifest first — NEVER claim a file listed in the manifest is missing. "
+            "When files are shown as Structural Summaries, method bodies, annotations, and record fields are intentionally omitted for compactness — NEVER claim a summarized file is empty or stubbed (check its line count in the manifest and the automated build/test status instead). "
+            "Binary wrapper jars (`gradle-wrapper.jar`, `maven-wrapper.jar`) are never generated as text; do NOT flag their absence. "
             "For Java projects, verify that every `public` top-level class/interface/enum/record is in a `.java` file matching its exact type name. "
             "Respond with 'YES' if everything is completely implemented. "
             "Otherwise, respond with 'NO' followed by a concise list of what is actually missing."
@@ -71,7 +73,8 @@ class CodeCompletionVerifierAgent(BaseAgent):
 
         use_summaries = total_chars > _MAX_RAW_FILES_CHARS
         header = (
-            "Generated File Structural Summaries (compact view — all files exist on disk):"
+            "Generated File Structural Summaries (compact view — method bodies, annotations, and "
+            "record fields are intentionally omitted here; full implementations exist on disk):"
             if use_summaries
             else "Generated Files:"
         )
@@ -93,13 +96,20 @@ class CodeCompletionVerifierAgent(BaseAgent):
         spec: str,
         generated_files: Dict[str, str],
         *args: Any,
+        build_summary: str = "",
         **kwargs: Any,
     ) -> str:
         files_section = self._format_generated_files(generated_files)
+        build_section = (
+            f"\nAutomated Compile/Build/Test Gate Result: PASSED ({build_summary})\n"
+            if build_summary
+            else ""
+        )
 
         return (
             f"Task: {task_description}\n\n"
-            f"Specification:\n{spec}\n\n"
+            f"Specification:\n{spec}\n"
+            f"{build_section}\n"
             f"{files_section}\n\n"
             "Are all steps in the specification completely implemented? (Start your response with YES or NO)"
         )
@@ -177,7 +187,13 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 )
             else:
                 try:
-                    response = self.run(task_description, spec, generated_files).strip()
+                    passed_summary = build_result.summary if build_result is not None else ""
+                    response = self.run(
+                        task_description,
+                        spec,
+                        generated_files,
+                        build_summary=passed_summary,
+                    ).strip()
                     is_done = response.upper().startswith("YES")
                 except Exception as e:
                     is_done, response = True, f"Error validating completion: {e}"
