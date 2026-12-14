@@ -631,6 +631,7 @@ def coder_node(ctx: Context):
             ctx.state["repo_files_content"] = repo_files_content
 
         generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
         effective_task = format_bootstrap_task_description(
             tc.task,
@@ -658,61 +659,141 @@ def coder_node(ctx: Context):
                 banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
                 spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
                 summary_label="finish the task",
+                attempt=max(1, int(ctx.state.get("verify_attempt", 1))),
+                deleted_files=deleted_files,
             )
             ctx.state["nudge_prompt"] = None
         else:
-            subtasks = parse_spec_subtasks(spec, default_complexity=complexity)
-            if subtasks:
-                rt.orchestrator.display.show_step_header(
-                    "Step 2: Executing Sub-Task Dependency DAG...",
-                    subtitle=f"{len(subtasks)} sub-task(s) routed by per-task complexity",
+            is_resume = bool(ctx.state.get("is_resume", False))
+            task_record = ctx.state.get("task_record")
+            resumed_stage = (
+                str(task_record.get("stage") or "").strip().lower()
+                if isinstance(task_record, dict)
+                else ""
+            )
+            resumed_status = (
+                str(task_record.get("status") or "").strip().lower()
+                if isinstance(task_record, dict)
+                else ""
+            )
+            post_coding_stages = {
+                "coding_dag",
+                "coded",
+                "verified",
+                "qa_verification",
+                "qa_passed",
+                "qa_failed",
+                "reviewed",
+                "revision_failed",
+            }
+            can_reload_staged = (
+                is_resume
+                and not generated_files
+                and (
+                    resumed_stage in post_coding_stages
+                    or resumed_status in {"qa_failed", "revision_failed"}
                 )
-                generated_files, file_blocks, _ = rt.coding_stage.execute_subtask_dag(
-                    task_description=effective_task,
-                    plan=plan,
-                    spec=spec,
-                    repo_files_content=repo_files_content,
-                    default_client=client,
-                    default_model_name=model_name,
-                    task_context=tc,
-                    model_override=ctx.state.get("model_override"),
-                    subtasks=subtasks,
-                )
-                ctx.state["subtask_executions"] = list(tc.subtask_executions)
-                _update_store(
-                    rt,
-                    ctx.state.get("task_id"),
-                    stage="coding_dag",
-                    subtask_executions=list(tc.subtask_executions),
-                )
-            else:
-                coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
-                rt.orchestrator.display.show_step_header(f"Step 2: {coder_label} Agent starting...")
-                with console.status(
-                    f"[bold yellow]{coder_label} Agent is implementing the solution...",
-                    spinner="dots",
-                ):
-                    generated_files, file_blocks, _ = rt.coding_stage.run_coder_step(
-                        coder_type=coder_type,
+            )
+            staged_paths = (
+                rt.orchestrator.workspace.list_staging_files(tc.task_name)
+                if can_reload_staged
+                else []
+            )
+            if staged_paths:
+                reloaded: Dict[str, str] = {}
+                for rel_path in staged_paths:
+                    content = rt.orchestrator.workspace.read_staging_file(tc.task_name, rel_path)
+                    if not content.startswith("Error reading staged file"):
+                        reloaded[rel_path] = content
+                if reloaded:
+                    generated_files = reloaded
+                    file_blocks = rt.orchestrator.workspace.compute_file_blocks(
+                        generated_files, repo_files_content
+                    )
+                    rt.orchestrator.display.show_step_header(
+                        "Step 2: Resuming with staged implementation...",
+                        subtitle=(
+                            f"Reloaded {len(generated_files)} staged file(s) from "
+                            f".maca/{tc.task_name}/staging (skipping re-generation)"
+                        ),
+                    )
+                    tc.refresh_todo_status()
+                    tc.update_agent(
+                        "coder",
+                        completed=True,
+                        summary=f"Resumed {len(generated_files)} staged files",
+                        details={
+                            "files": list(generated_files.keys()),
+                            "file_blocks": file_blocks,
+                        },
+                    )
+            if not generated_files:
+                subtasks = parse_spec_subtasks(spec, default_complexity=complexity)
+                if subtasks:
+                    rt.orchestrator.display.show_step_header(
+                        "Step 2: Executing Sub-Task Dependency DAG...",
+                        subtitle=f"{len(subtasks)} sub-task(s) routed by per-task complexity",
+                    )
+                    generated_files, file_blocks, _ = rt.coding_stage.execute_subtask_dag(
                         task_description=effective_task,
                         plan=plan,
                         spec=spec,
                         repo_files_content=repo_files_content,
-                        client=client,
-                        model_name=model_name,
+                        default_client=client,
+                        default_model_name=model_name,
                         task_context=tc,
+                        model_override=ctx.state.get("model_override"),
+                        subtasks=subtasks,
+                        deleted_files=deleted_files,
                     )
-                if generated_files:
-                    rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
-                tc.refresh_todo_status()
-                tc.update_agent(
-                    "coder",
-                    completed=True,
-                    summary=f"Generated {len(generated_files)} files",
-                    details={"files": list(generated_files.keys()), "file_blocks": file_blocks},
-                )
+                    ctx.state["subtask_executions"] = list(tc.subtask_executions)
+                    _update_store(
+                        rt,
+                        ctx.state.get("task_id"),
+                        stage="coding_dag",
+                        subtask_executions=list(tc.subtask_executions),
+                    )
+                else:
+                    coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
+                    rt.orchestrator.display.show_step_header(
+                        f"Step 2: {coder_label} Agent starting..."
+                    )
+                    with console.status(
+                        f"[bold yellow]{coder_label} Agent is implementing the solution...",
+                        spinner="dots",
+                    ):
+                        generated_files, file_blocks, coder_resp = rt.coding_stage.run_coder_step(
+                            coder_type=coder_type,
+                            task_description=effective_task,
+                            plan=plan,
+                            spec=spec,
+                            repo_files_content=repo_files_content,
+                            client=client,
+                            model_name=model_name,
+                            task_context=tc,
+                        )
+                    rt.coding_stage.apply_deletions_from_response(
+                        response_text=coder_resp,
+                        updated_files=generated_files,
+                        generated_files=generated_files,
+                        repo_files_content=repo_files_content,
+                        task_context=tc,
+                        deleted_files=deleted_files,
+                    )
+                    if generated_files:
+                        rt.orchestrator.workspace.flush_to_staging(
+                            tc.task_name, generated_files, prune_stale=True
+                        )
+                    tc.refresh_todo_status()
+                    tc.update_agent(
+                        "coder",
+                        completed=True,
+                        summary=f"Generated {len(generated_files)} files",
+                        details={"files": list(generated_files.keys()), "file_blocks": file_blocks},
+                    )
 
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         ctx.state["file_blocks"] = file_blocks
         ctx.state["coder_type"] = coder_type
         _save_task_context(ctx, tc)
@@ -745,13 +826,19 @@ def verify_completion_node(ctx: Context):
         console.print(
             f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
         )
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+        verify_kwargs: Dict[str, Any] = {
+            "task_name": tc.task_name,
+            "context": tc.to_dict(),
+        }
+        if deleted_files:
+            verify_kwargs["deleted_files"] = deleted_files
         is_done, feedback = rt.orchestrator._is_coder_done(
             client,
             build_verify_task_description(tc, tc.task),
             spec,
             generated_files,
-            task_name=tc.task_name,
-            context=tc.to_dict(),
+            **verify_kwargs,
         )
         tc.refresh_todo_status()
         tc.update_agent(
@@ -852,6 +939,7 @@ def qa_test_node(ctx: Context):
                 subtitle="Writing tests and verifying compile, build, and automated tests before review",
             )
 
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
             task_description=tc.task,
             spec=spec,
@@ -862,6 +950,7 @@ def qa_test_node(ctx: Context):
             attempt=qa_attempt + 1,
             qa_feedback=qa_feedback,
             allow_code_revision_before_run=allow_pre_rev,
+            deleted_files=deleted_files,
         )
         ctx.state["qa_feedback"] = ""
         ctx.state["qa_allow_pre_revision"] = False
@@ -947,7 +1036,9 @@ def qa_test_node(ctx: Context):
                 )
                 generated_files.clear()
                 generated_files.update(best_snapshot)
-                rt.orchestrator.workspace.flush_to_staging(tc.task_name, best_snapshot)
+                rt.orchestrator.workspace.flush_to_staging(
+                    tc.task_name, best_snapshot, prune_stale=True
+                )
                 ctx.state["generated_files"] = generated_files
                 ctx.state["file_blocks"] = rt.orchestrator.workspace.compute_file_blocks(
                     generated_files, repo_files_content
@@ -973,8 +1064,27 @@ def qa_test_node(ctx: Context):
                     f"{regression_note}\n\n{prev_instr}" if prev_instr else regression_note
                 )
                 target = str(diagnosis.get("target") or "CODER").upper()
+                # Track consecutive CODER regressions: first regression retries CODER with
+                # REGRESSION WARNING; a second regression hands off to QA so buggy test
+                # assertions cannot trap CODER in an infinite revert loop.
+                if target == "CODER" and best_tuple[2] > 0:
+                    coder_regressions = int(ctx.state.get("qa_coder_regressions", 0)) + 1
+                    ctx.state["qa_coder_regressions"] = coder_regressions
+                    if coder_regressions >= 2:
+                        target = "QA"
+                        diagnosis["target"] = "QA"
+                        diagnosis["fix_instructions"] = (
+                            "REGRESSION HANDOFF: Repeated Coder changes broke working tests "
+                            f"(regressed from {best_tuple[2]} passing / {-best_tuple[3]} broken to "
+                            f"{cur_score[2]} passing / {-cur_score[3]} broken) and were REVERTED. "
+                            "Inspect the failing test assertion(s) and imports against the actual "
+                            "production source code and user task requirements; if the test "
+                            "expectation or import path is wrong, fix the test file in-place.\n\n"
+                            + prev_instr
+                        ).strip()
                 verdict = "fix_tests" if target == "QA" else "fix_code"
             else:
+                ctx.state["qa_coder_regressions"] = 0
                 ctx.state["qa_best_score"] = list(cur_score)
                 ctx.state["qa_best_files"] = dict(generated_files)
                 ctx.state["qa_best_diagnosis"] = dict(diagnosis or {})
@@ -1035,6 +1145,7 @@ def coder_qa_fix_node(ctx: Context):
     spec = str(ctx.state.get("spec") or plan)
     coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
     generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
     file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
     repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
     diagnosis: Dict[str, Any] = dict(ctx.state.get("qa_diagnosis") or {})
@@ -1054,6 +1165,7 @@ def coder_qa_fix_node(ctx: Context):
         )
         nudge_prompt = build_qa_code_fix_nudge(diagnosis, last_output)
         compact_spec = spec[:1800] if len(spec) > 1800 else spec
+        is_scope_update = "test scope" in str(diagnosis.get("root_cause") or "").lower()
         updated_blocks = rt.coding_stage.nudge_coder(
             coder_type=coder_type,
             task_description=effective_task,
@@ -1070,11 +1182,13 @@ def coder_qa_fix_node(ctx: Context):
             banner="[bold yellow]QA Engineer requested source code fixes — nudging Coder Agent...[/bold yellow]",
             spinner_text="[bold yellow]Coder Agent is fixing QA build/test failures...",
             summary_label="fix QA build/test failures",
-            exclude_test_files=True,
+            exclude_test_files=not is_scope_update,
             attempt=max(1, int(ctx.state.get("qa_attempt", 1))),
+            deleted_files=deleted_files,
         )
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         _save_task_context(ctx, tc)
         return {"stage": "qa_code_fixed", "files": sorted(generated_files.keys())}
 
@@ -1199,6 +1313,7 @@ def coder_revision_node(ctx: Context):
     spec = str(ctx.state.get("spec") or plan)
     coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
     generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+    deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
     file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
     repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
     reviewer_response = str(ctx.state.get("review_feedback") or "")
@@ -1231,9 +1346,12 @@ def coder_revision_node(ctx: Context):
             banner="[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]",
             spinner_text="[bold yellow]Coder Agent is applying corrections...",
             summary_label="address Reviewer concerns",
+            attempt=max(1, int(ctx.state.get("review_attempt", 1))),
+            deleted_files=deleted_files,
         )
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
+        ctx.state["deleted_files"] = deleted_files
         # Reset QA attempt counter and best snapshot so Reviewer changes re-verify cleanly
         ctx.state["qa_attempt"] = 0
         ctx.state["qa_allow_pre_revision"] = False
@@ -1266,14 +1384,23 @@ def promote_and_finalize_node(ctx: Context):
             "maca.file_count": len(generated_files),
         },
     ):
+        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         if is_approved:
             if generated_files:
-                rt.orchestrator.workspace.flush_to_staging(tc.task_name, generated_files)
+                rt.orchestrator.workspace.flush_to_staging(
+                    tc.task_name, generated_files, prune_stale=True
+                )
             _, promoted_records = rt.orchestrator.workspace.promote_staging_files(
                 tc.task_name,
                 sandbox_read_only=config.SANDBOX_READ_ONLY,
                 clean_staging=True,
             )
+            if deleted_files:
+                _, delete_records = rt.orchestrator.workspace.apply_deletions(
+                    deleted_files,
+                    sandbox_read_only=config.SANDBOX_READ_ONLY,
+                )
+                promoted_records = list(promoted_records) + list(delete_records)
             if hasattr(rt.orchestrator.display, "show_promoted_files"):
                 rt.orchestrator.display.show_promoted_files(
                     promoted_records, rt.orchestrator.repo_path, config.SANDBOX_READ_ONLY
@@ -1310,7 +1437,7 @@ def promote_and_finalize_node(ctx: Context):
             rt,
             task_id,
             status=final_status,
-            stage="completed",
+            stage="completed" if is_approved else final_status,
             generated_files=list(generated_files.keys()),
         )
         ctx.state["status"] = final_status

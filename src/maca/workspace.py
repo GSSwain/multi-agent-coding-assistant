@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 class WorkspaceManager:
@@ -128,6 +128,140 @@ class WorkspaceManager:
                 return f.read()
         except Exception as e:
             return f"Error reading file {rel_path}: {e}"
+
+    def is_path_deletable(self, rel_path: str) -> bool:
+        """Return True only when ``rel_path`` may be safely deleted inside the approved workspace.
+
+        Blocks path traversal, cross-OS absolute/UNC paths, paths outside ``allowed_directory``,
+        the repository root itself, and protected metadata directories (``.git`` and ``.maca``).
+        """
+        if not rel_path or self._is_unc_path(rel_path) or self._is_windows_drive_path(rel_path):
+            return False
+        prepared = self._prepare_workspace_path(rel_path)
+        if prepared is None:
+            return False
+        clean_rel = self.normalize_relative_path(prepared)
+        if not clean_rel or clean_rel in {".", ".."} or ".." in clean_rel.split("/"):
+            return False
+        top_part = clean_rel.split("/", 1)[0].lower()
+        if top_part in {".git", ".maca"}:
+            return False
+        abs_path = os.path.abspath(os.path.join(self.repo_path, clean_rel))
+        if not self.is_path_safe(abs_path):
+            return False
+        if os.path.realpath(abs_path) == os.path.realpath(self.repo_path):
+            return False
+        return self.is_path_under_allowed_directory(clean_rel)
+
+    @staticmethod
+    def apply_content_deletion(existing_content: str, snippet: str) -> Tuple[str, bool]:
+        """Remove ``snippet`` from ``existing_content`` safely.
+
+        Tries exact match first, then normalized line-ending / trailing-whitespace match.
+        Returns ``(updated_content, changed)``.
+        """
+        if not existing_content or not snippet:
+            return existing_content, False
+
+        norm_content = existing_content.replace("\r\n", "\n")
+        norm_snippet = snippet.replace("\r\n", "\n")
+
+        if norm_snippet in norm_content:
+            updated = norm_content.replace(norm_snippet, "", 1)
+            updated = updated.replace("\n\n\n", "\n\n")
+            return updated, True
+
+        # Fallback: match contiguous stripped lines when indentation/trailing spaces differ
+        content_lines = norm_content.splitlines(keepends=True)
+        snippet_lines = [line.strip() for line in norm_snippet.strip().splitlines()]
+        if not snippet_lines:
+            return existing_content, False
+
+        n = len(snippet_lines)
+        for idx in range(len(content_lines) - n + 1):
+            window = [content_lines[idx + j].strip() for j in range(n)]
+            if window == snippet_lines:
+                remaining = content_lines[:idx] + content_lines[idx + n :]
+                updated = "".join(remaining).replace("\n\n\n", "\n\n")
+                return updated, True
+
+        return existing_content, False
+
+    def delete_file(self, rel_path: str) -> str:
+        """Delete a file safely within the approved workspace directory."""
+        if not self.is_path_deletable(rel_path):
+            return f"Error: Deletion blocked outside approved workspace or in protected directory: {rel_path}"
+        clean_rel = self.normalize_relative_path(rel_path)
+        abs_path = os.path.abspath(os.path.join(self.repo_path, clean_rel))
+        if not os.path.exists(abs_path):
+            return f"Already absent: {clean_rel}"
+        if os.path.isdir(abs_path):
+            return f"Error: Refusing to delete directory via file directive: {clean_rel}"
+        try:
+            os.remove(abs_path)
+            return f"Successfully deleted {clean_rel}"
+        except Exception as e:
+            return f"Error deleting {clean_rel}: {e}"
+
+    def remove_from_staging(self, task_name: str, rel_paths: Sequence[str]) -> List[str]:
+        """Remove deleted relative paths from ``.maca/<task>/staging`` safely."""
+        staging_dir = self.get_staging_dir(task_name)
+        if not os.path.exists(staging_dir):
+            return []
+        real_staging = os.path.realpath(staging_dir)
+        removed: List[str] = []
+        for rel_path in rel_paths:
+            if not self.is_path_deletable(rel_path):
+                continue
+            clean_rel = self.normalize_relative_path(rel_path)
+            abs_staging = os.path.abspath(os.path.join(staging_dir, clean_rel))
+            try:
+                real_target = os.path.realpath(abs_staging)
+                if os.path.commonpath([real_staging, real_target]) != real_staging:
+                    continue
+                if os.path.isfile(abs_staging):
+                    os.remove(abs_staging)
+                    removed.append(clean_rel)
+            except OSError:
+                continue
+        return removed
+
+    def apply_deletions(
+        self, deleted_paths: Sequence[str], sandbox_read_only: bool = False
+    ) -> Tuple[int, List[Dict[str, Any]]]:
+        """Apply approved whole-file deletions on disk, enforcing strict workspace safety."""
+        summary_records: List[Dict[str, Any]] = []
+        deleted_count = 0
+        seen: set[str] = set()
+
+        for rel_path in deleted_paths:
+            clean_rel = self.normalize_relative_path(rel_path)
+            if clean_rel in seen:
+                continue
+            seen.add(clean_rel)
+
+            if not self.is_path_deletable(rel_path):
+                summary_records.append(
+                    self._make_record(rel_path, "Failed: Deletion blocked by sandbox", safe=False)
+                )
+                continue
+
+            abs_path = os.path.abspath(os.path.join(self.repo_path, clean_rel))
+            if not os.path.exists(abs_path):
+                continue
+
+            if sandbox_read_only:
+                summary_records.append(self._make_record(clean_rel, "Deleted (Dry-Run)", 0))
+                continue
+
+            res = self.delete_file(clean_rel)
+            if res.startswith("Successfully deleted"):
+                deleted_count += 1
+                summary_records.append(self._make_record(clean_rel, "Deleted", 0))
+            else:
+                summary_records.append(self._make_record(clean_rel, f"Failed: {res}", safe=False))
+
+        return deleted_count, summary_records
 
     def write_file(self, rel_path: str, content: str) -> str:
         """Write file contents safely within the workspace."""
@@ -266,17 +400,21 @@ class WorkspaceManager:
         return os.path.join(self.maca_dir, safe_task, "staging")
 
     def flush_to_staging(
-        self, task_name: str, files: Dict[str, str]
+        self, task_name: str, files: Dict[str, str], *, prune_stale: bool = False
     ) -> Tuple[int, List[Dict[str, Any]]]:
         """Flush a batch of generated or updated files to the task's staging directory.
 
         This checkpoints progress to disk incrementally without touching the main workspace.
+        When ``prune_stale=True`` (used for full-snapshot flushes before review, rollback,
+        or promotion), removes leftover files in staging that are not part of ``files``
+        so stale artifacts from earlier runs or rolled-back attempts cannot be promoted.
         """
         staging_dir = self.get_staging_dir(task_name)
         os.makedirs(staging_dir, exist_ok=True)
         real_staging = os.path.realpath(staging_dir)
         summary_records: List[Dict[str, Any]] = []
         written_count = 0
+        expected_paths: set[str] = set()
 
         for rel_path, content in files.items():
             if self._is_unc_path(rel_path) or self._is_windows_drive_path(rel_path):
@@ -309,11 +447,34 @@ class WorkspaceManager:
                 with open(abs_staging_path, "w", encoding="utf-8") as f:
                     f.write(content)
                 written_count += 1
+                expected_paths.add(clean_rel_path)
                 summary_records.append(self._make_record(clean_rel_path, "Staged", len(content)))
             except Exception as exc:
                 summary_records.append(
                     self._make_record(clean_rel_path, f"Failed: {exc}", safe=False)
                 )
+
+        if prune_stale and os.path.isdir(staging_dir):
+            for existing_rel in self.list_staging_files(task_name):
+                if existing_rel not in expected_paths:
+                    abs_stale = os.path.abspath(os.path.join(staging_dir, existing_rel))
+                    try:
+                        if (
+                            os.path.commonpath([real_staging, os.path.realpath(abs_stale)])
+                            == real_staging
+                        ):
+                            if os.path.isfile(abs_stale):
+                                os.remove(abs_stale)
+                    except OSError:
+                        continue
+            for dirpath, dirnames, filenames in os.walk(staging_dir, topdown=False):
+                if dirpath == staging_dir:
+                    continue
+                if not dirnames and not filenames:
+                    try:
+                        os.rmdir(dirpath)
+                    except OSError:
+                        pass
 
         return written_count, summary_records
 

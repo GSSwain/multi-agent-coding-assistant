@@ -37,7 +37,7 @@ class ReviewStage:
         )
 
         _, summary_records = self.orch.workspace.flush_to_staging(
-            task_context.task_name, generated_files
+            task_context.task_name, generated_files, prune_stale=True
         )
 
         staging_dir = self.orch.workspace.get_staging_dir(task_context.task_name)

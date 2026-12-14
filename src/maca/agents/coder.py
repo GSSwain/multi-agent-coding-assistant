@@ -59,7 +59,10 @@ class BaseCoderAgent(BaseAgent):
             "`pom.xml`, `mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json`, `tsconfig.json` for Node/TS; `pyproject.toml` for Python; `go.mod` for Go; `Cargo.toml` for Rust).\n"
             "- Strictly follow any [Version-Specific Reference Examples] provided in the prompt for code and tests.\n"
             "- NEVER generate Python code (.py) when another language or framework is requested (e.g., Spring Boot requires Java/Kotlin, NOT Python).\n"
-            "- Follow standard directory conventions and idiomatic best practices for the target language (e.g., src/main/java/... for Java Maven/Gradle projects).\n\n"
+            "- Follow standard directory conventions and idiomatic best practices for the target language (e.g., src/main/java/... and src/test/java/... for Java Maven/Gradle projects).\n"
+            "- JAVA FILE RULE: Every `public` top-level class, interface, enum, or record MUST be in its own `.java` file matching its exact type name. "
+            "When moving or extracting a class out of an existing `.java` file, ALWAYS re-emit the original `.java` file with the moved class removed (keeping only its intended type) so no duplicate class declarations remain.\n"
+            "- TESTING WITH IMPLEMENTATION: Write focused, runnable unit tests alongside source modules whenever included in the plan, spec, or sub-task — testing is part of implementation, not an afterthought.\n\n"
             "CLEAN CODE GUIDELINES:\n"
             "- Modularity: Break code into small, single-purpose functions/classes.\n"
             "- Readability: Use clear, descriptive, and consistent variable/function names.\n"
@@ -68,6 +71,8 @@ class BaseCoderAgent(BaseAgent):
             "- Error Handling: Handle potential exceptions gracefully (no bare except blocks).\n"
             "- Simplicity: Avoid over-engineering, code duplication, or spaghetti code.\n\n"
             "CRITICAL: You MUST write the file identifier line in the EXACT format: [FILE: path/to/file.ext]\n"
+            "To delete an obsolete file inside the workspace, write a standalone line: [DELETE: path/to/obsolete.ext]\n"
+            "To delete a specific duplicated or obsolete code snippet inside a file, write [DELETE: path/to/file.ext] immediately followed by a fenced code block containing the exact snippet to remove.\n"
             "For Python `src/<pkg>/` layouts, place `__init__.py` inside `src/<pkg>/` ONLY — NEVER create a root-level `__init__.py` at the repository root (it breaks `pytest` discovery).\n"
             "Do NOT use markdown headers (like '## FILE: ...' or '# FILE: ...'), bullet points, or bold text. "
             "The parser WILL fail if you do not use square brackets [FILE: ...].\n\n"
@@ -131,16 +136,31 @@ class BaseCoderAgent(BaseAgent):
             todo_content = init_todo_file(self.repo_path, task_name, "coder", plan_or_spec)
 
         eff_dir = allowed_directory or fallback_allowed_files or self.allowed_directory
-        research_trace = (
-            None
-            if (nudge or skip_research)
-            else self.consult_researcher(
+        # Option 1: Initial coding consults Researcher once; fix retries (attempt >= 2 or
+        # post-rollback) automatically consult Researcher with the failing compiler/runtime error.
+        retry_error_research = bool(
+            nudge and not skip_research and (attempt >= 2 or "REGRESSION WARNING" in nudge)
+        )
+        if retry_error_research:
+            error_excerpt = " ".join(str(nudge).strip().splitlines())[:400]
+            research_trace = self.consult_researcher(
+                query=(
+                    f"Resolve compiler/runtime/test error for {task_description[:160]}: "
+                    f"{error_excerpt}"
+                ),
+                stage="coding_fix_retry",
+                context_summary=str(nudge)[:1500],
+                task_name=task_name,
+            )
+        elif not nudge and not skip_research:
+            research_trace = self.consult_researcher(
                 query=f"Confirm official APIs, versions, and idioms before coding: {task_description}",
                 stage="coding",
                 context_summary=plan_or_spec[:1500] if plan_or_spec else "",
                 task_name=task_name,
             )
-        )
+        else:
+            research_trace = None
         prompt = self._build_prompt(
             task_description,
             plan_or_spec,

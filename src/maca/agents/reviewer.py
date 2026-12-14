@@ -47,19 +47,42 @@ class ReviewerAgent(BaseAgent):
             "If the code is perfect, output a summary and conclude with the word: APPROVED."
         )
 
-    def _format_blocks_context(self, file_blocks: Optional[Dict[str, List[Dict[str, Any]]]]) -> str:
+    @staticmethod
+    def _is_build_wrapper_boilerplate(filepath: str) -> bool:
+        """Return True for generated Maven/Gradle wrapper scripts that add noise to review prompts."""
+        norm = str(filepath or "").replace("\\", "/").lstrip("./").lower()
+        name = norm.rsplit("/", 1)[-1]
+        if name in {"mvnw", "mvnw.cmd", "gradlew", "gradlew.bat"}:
+            return True
+        return norm.startswith((".mvn/wrapper/", "gradle/wrapper/"))
+
+    def _format_blocks_context(
+        self,
+        file_blocks: Optional[Dict[str, List[Dict[str, Any]]]],
+        included_files: Optional[Dict[str, str]] = None,
+    ) -> str:
         if not file_blocks:
             return ""
         formatted = "\n\nTarget File and Line Blocks to Review:\n"
         for filepath, blocks in file_blocks.items():
+            if self._is_build_wrapper_boilerplate(filepath):
+                continue
             formatted += f"--- FILE: {filepath} ---\n"
+            already_in_prompt = bool(included_files and filepath in included_files)
             for block in blocks:
                 s_line = block.get("start_line", 1)
                 e_line = block.get("end_line", s_line)
-                tag = block.get("tag", "modified")
-                formatted += f"[Block: Lines {s_line}-{e_line} ({tag})]\n"
-                code = block.get("code", "")
-                formatted += f"{code}\n"
+                tag = str(block.get("tag", "modified"))
+                # Avoid doubling prompt tokens by re-printing entire newly added files
+                # that are already included verbatim in `Generated Files to Review` above.
+                if already_in_prompt and tag.lower() in {"added", "created", "new"}:
+                    formatted += (
+                        f"[Block: Lines {s_line}-{e_line} ({tag})] (full file shown above)\n"
+                    )
+                else:
+                    formatted += f"[Block: Lines {s_line}-{e_line} ({tag})]\n"
+                    code = block.get("code", "")
+                    formatted += f"{code}\n"
         return formatted
 
     @staticmethod
@@ -85,8 +108,16 @@ class ReviewerAgent(BaseAgent):
         qa_report: Optional[Dict[str, Any]] = None,
     ) -> str:
         history_context = self._format_history(history)
-        files_context = self._format_files_context(generated_files)
-        blocks_context = self._format_blocks_context(file_blocks)
+        review_files = {
+            fp: content
+            for fp, content in generated_files.items()
+            if not self._is_build_wrapper_boilerplate(fp)
+        }
+        effective_review_files = review_files or generated_files
+        files_context = self._format_files_context(effective_review_files)
+        blocks_context = self._format_blocks_context(
+            file_blocks, included_files=effective_review_files
+        )
         spec_context = ""
         if plan_or_spec:
             effective_spec = self._compact_spec_for_review(plan_or_spec, len(files_context))

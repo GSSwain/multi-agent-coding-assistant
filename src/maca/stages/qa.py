@@ -5,7 +5,8 @@ isolated compile/build/test execution, and failure triage before Reviewer engage
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Optional, Tuple, cast
+from dataclasses import replace
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from maca import maca_config as config
 from maca.agents.qa import QAEngineerAgent
@@ -18,7 +19,7 @@ from maca.stages.common import (
     format_bootstrap_task_description,
     record_step_progress,
 )
-from maca.test_runner import BuildTestResult, is_test_file_path
+from maca.test_runner import BuildTestResult, find_unannotated_test_files, is_test_file_path
 from maca.todo import write_todo_file
 
 console = Console()
@@ -125,6 +126,7 @@ class QAStage:
         qa_feedback: str = "",
         force_generate_tests: bool = False,
         allow_code_revision_before_run: bool = True,
+        deleted_files: Optional[List[str]] = None,
     ) -> Tuple[str, Optional[BuildTestResult], Optional[Dict[str, str]], Dict[str, str]]:
         """Generate/update tests if needed, run isolated compile/build/tests, and diagnose failures.
 
@@ -146,8 +148,47 @@ class QAStage:
         existing_tests = {fp: c for fp, c in generated_files.items() if is_test_file_path(fp)}
         updated_files: Dict[str, str] = {}
 
-        # Step 1: Write or revise automated tests when missing or requested by diagnosis
-        if force_generate_tests or not existing_tests or bool(qa_feedback):
+        # Step 1: Audit test-spec scope when Coder already provided unit tests,
+        # or author/revise automated tests when missing or requested by diagnosis.
+        if (
+            attempt == 1
+            and not qa_feedback
+            and not force_generate_tests
+            and existing_tests
+            and not config.MOCK_GEMMA_FALLBACK
+            and not _is_mock(qa_client)
+            and not _is_mock(qa_agent)
+        ):
+            with console.status(
+                "[bold cyan]QA Engineer is auditing test scope completeness against specification...",
+                spinner="dots",
+            ):
+                added_tests, code_revision, _ = qa_agent.audit_test_coverage(
+                    task_description=effective_task,
+                    spec=spec,
+                    source_files=source_files,
+                    existing_tests=existing_tests,
+                    task_name=task_context.task_name,
+                    attempt=attempt,
+                )
+            if added_tests:
+                updated_files.update(added_tests)
+                generated_files.update(added_tests)
+                self.orch.workspace.flush_to_staging(task_context.task_name, added_tests)
+            if code_revision and allow_code_revision_before_run:
+                diagnosis = {
+                    "target": "CODER",
+                    "root_cause": "QA Engineer identified test scope or testability gaps.",
+                    "fix_instructions": code_revision,
+                }
+                self._write_qa_todo(
+                    task_context.task_name,
+                    tests_written=True,
+                    tests_passed=False,
+                    note=f"Requested Coder test/scope updates: {code_revision[:120]}",
+                )
+                return "fix_code", None, diagnosis, updated_files
+        elif force_generate_tests or not existing_tests or bool(qa_feedback):
             with console.status(
                 f"[bold cyan]QA Engineer is writing automated tests (Attempt {attempt})...",
                 spinner="dots",
@@ -205,6 +246,19 @@ class QAStage:
                     tech_context=task_context.tech_context,
                     timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
                     require_tests_run=True,
+                    deleted_files=deleted_files,
+                )
+
+        if result.passed and not skip_external_runner:
+            stripped_tests = find_unannotated_test_files(generated_files)
+            if stripped_tests:
+                result = replace(
+                    result,
+                    tests_passed=False,
+                    summary=(
+                        "Test file(s) missing executable test annotations (@Test / def test_): "
+                        + ", ".join(stripped_tests)
+                    ),
                 )
 
         # Persist report, todo, and TaskContext

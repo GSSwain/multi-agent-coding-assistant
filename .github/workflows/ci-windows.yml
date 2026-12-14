@@ -11,4 +11,4 @@ jobs:
     with:
       os: windows-latest
       e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_WINDOWS || 'windows-latest' }}
-      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL || 'gemma4:e2b' }}
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL || 'gemma4:e4b-it-qat' }}

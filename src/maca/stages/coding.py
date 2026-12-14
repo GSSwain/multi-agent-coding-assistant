@@ -142,6 +142,82 @@ class CodingStage:
 
         return files, file_blocks, coder_response
 
+    def apply_deletions_from_response(
+        self,
+        *,
+        response_text: str,
+        updated_files: Dict[str, str],
+        generated_files: Dict[str, str],
+        repo_files_content: Dict[str, str],
+        task_context: TaskContext,
+        deleted_files: Optional[List[str]] = None,
+        exclude_test_files: bool = False,
+    ) -> List[str]:
+        """Parse and safely apply ``[DELETE: path]`` directives from a coder response.
+
+        Supports both in-file snippet deletions (updating ``updated_files``) and whole-file
+        deletions (removing from ``generated_files`` and staging, and recording in
+        ``deleted_files`` for atomic promotion). Strictly enforced within the approved
+        workspace directory.
+        """
+        if not response_text or "[delete:" not in response_text.lower():
+            return []
+
+        parser_agent = SimpleCoderAgent(
+            "SimpleCoder",
+            None,
+            repo_path=self.orch.repo_path,
+            allowed_directory=self.orch.allowed_directory,
+        )
+        file_deletions, content_deletions = parser_agent.parse_deletions(response_text)
+        ws = self.orch.workspace
+
+        # 1. In-file content deletions
+        for fp, snippets in content_deletions.items():
+            if not ws.is_path_deletable(fp):
+                continue
+            if exclude_test_files and is_test_file_path(fp):
+                continue
+            clean_fp = ws.normalize_relative_path(fp)
+            current = (
+                updated_files.get(clean_fp)
+                or generated_files.get(clean_fp)
+                or repo_files_content.get(clean_fp)
+            )
+            if current is None:
+                raw_existing = ws.read_file(clean_fp)
+                if not raw_existing.startswith("Error"):
+                    current = raw_existing
+            if not current:
+                continue
+            modified = current
+            changed_any = False
+            for snippet in snippets:
+                modified, changed = ws.apply_content_deletion(modified, snippet)
+                if changed:
+                    changed_any = True
+            if changed_any:
+                updated_files[clean_fp] = modified
+
+        # 2. Whole-file deletions
+        applied_file_deletions: List[str] = []
+        for fp in file_deletions:
+            if not ws.is_path_deletable(fp):
+                continue
+            if exclude_test_files and is_test_file_path(fp):
+                continue
+            clean_fp = ws.normalize_relative_path(fp)
+            if clean_fp in updated_files:
+                # Recreated/rewritten in the same turn — keep the updated file
+                continue
+            generated_files.pop(clean_fp, None)
+            ws.remove_from_staging(task_context.task_name, [clean_fp])
+            applied_file_deletions.append(clean_fp)
+            if deleted_files is not None and clean_fp not in deleted_files:
+                deleted_files.append(clean_fp)
+
+        return applied_file_deletions
+
     def apply_coder_update(
         self,
         updated_files: Dict[str, str],
@@ -150,19 +226,32 @@ class CodingStage:
         task_context: TaskContext,
         summary_label: str,
         persist_changes: bool = False,
+        deleted_paths: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         generated_files.update(updated_files)
         file_blocks = self.orch.workspace.compute_file_blocks(generated_files, repo_files_content)
         if updated_files:
             self.orch.workspace.flush_to_staging(task_context.task_name, updated_files)
         if persist_changes and not config.SANDBOX_READ_ONLY:
-            self.orch.workspace.apply_changes(updated_files, sandbox_read_only=False)
+            if updated_files:
+                self.orch.workspace.apply_changes(updated_files, sandbox_read_only=False)
+            if deleted_paths:
+                self.orch.workspace.apply_deletions(deleted_paths, sandbox_read_only=False)
         task_context.refresh_todo_status()
+        summary_parts = []
+        if updated_files:
+            summary_parts.append(f"Updated {len(updated_files)} file(s)")
+        if deleted_paths:
+            summary_parts.append(f"Deleted {len(deleted_paths)} file(s)")
         task_context.update_agent(
             "coder",
             completed=True,
-            summary=f"Updated {len(updated_files)} files after {summary_label}",
-            details={"files": list(generated_files.keys()), "file_blocks": file_blocks},
+            summary=f"{', '.join(summary_parts) or 'No file changes'} after {summary_label}",
+            details={
+                "files": list(generated_files.keys()),
+                "deleted_files": list(deleted_paths or []),
+                "file_blocks": file_blocks,
+            },
         )
         return cast(Dict[str, Any], file_blocks)
 
@@ -184,15 +273,23 @@ class CodingStage:
         banner: str,
         spinner_text: str,
         summary_label: str,
-        skip_research: bool = True,
+        skip_research: Optional[bool] = None,
         exclude_test_files: bool = False,
         attempt: int = 1,
+        deleted_files: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Run a delta-context coder follow-up pass and merge any updated files."""
+        """Run a delta-context coder follow-up pass and merge any updated/deleted files."""
         delta_files = build_delta_file_context(repo_files_content, generated_files, feedback_text)
+        # Option 1: Keep Attempt 1 fast (skip_research=True), but automatically enable
+        # error-driven Researcher lookup on retries (attempt >= 2 or post-rollback).
+        effective_skip_research = (
+            skip_research
+            if skip_research is not None
+            else (attempt < 2 and "REGRESSION WARNING" not in (nudge_prompt or ""))
+        )
         console.print(banner)
         with console.status(spinner_text, spinner="dots"):
-            updated_files, _, _ = self.run_coder_step(
+            updated_files, _, coder_response = self.run_coder_step(
                 coder_type=coder_type,
                 task_description=task_description,
                 plan=plan,
@@ -202,7 +299,7 @@ class CodingStage:
                 model_name=model_name,
                 task_context=task_context,
                 nudge=nudge_prompt,
-                skip_research=skip_research,
+                skip_research=effective_skip_research,
                 phase="fix",
                 attempt=attempt,
             )
@@ -212,7 +309,16 @@ class CodingStage:
                     for fp, content in updated_files.items()
                     if not is_test_file_path(fp)
                 }
-            if updated_files:
+            applied_deletions = self.apply_deletions_from_response(
+                response_text=coder_response,
+                updated_files=updated_files,
+                generated_files=generated_files,
+                repo_files_content=repo_files_content,
+                task_context=task_context,
+                deleted_files=deleted_files,
+                exclude_test_files=exclude_test_files,
+            )
+            if updated_files or applied_deletions:
                 return self.apply_coder_update(
                     updated_files=updated_files,
                     generated_files=generated_files,
@@ -220,6 +326,7 @@ class CodingStage:
                     task_context=task_context,
                     summary_label=summary_label,
                     persist_changes=False,
+                    deleted_paths=applied_deletions,
                 )
         return file_blocks
 
@@ -402,6 +509,7 @@ class CodingStage:
         task_context: TaskContext,
         model_override: Optional[str] = None,
         subtasks: Optional[List[SubTask]] = None,
+        deleted_files: Optional[List[str]] = None,
     ) -> Tuple[Dict[str, str], Dict[str, Any], str]:
         """Execute spec sub-tasks sequentially in topological DAG order with per-subtask routing."""
         parsed = (
@@ -456,8 +564,26 @@ class CodingStage:
                 total=total,
                 completed_summary=completed_summary,
             )
-            # Downstream sub-tasks see both original repo files and files generated by upstream tasks
-            subtask_files_ctx = {**repo_files_content, **generated_files}
+            # Downstream sub-tasks see relevant original repo files and upstream generated files,
+            # excluding bulky build wrapper scripts (mvnw/gradlew) and unrelated test files during
+            # production sub-tasks so local model prompts stay compact and fast.
+            is_test_subtask = bool(
+                subtask.target_files and all(is_test_file_path(fp) for fp in subtask.target_files)
+            )
+            _WRAPPER_BASENAMES = {
+                "mvnw",
+                "mvnw.cmd",
+                "gradlew",
+                "gradlew.bat",
+                "maven-wrapper.properties",
+                "gradle-wrapper.properties",
+            }
+            subtask_files_ctx = {
+                fp: content
+                for fp, content in {**repo_files_content, **generated_files}.items()
+                if fp.replace("\\", "/").rsplit("/", 1)[-1].lower() not in _WRAPPER_BASENAMES
+                and (is_test_subtask or not is_test_file_path(fp))
+            }
 
             with console.status(
                 f"[bold yellow]Executing {subtask.id} ({subtask.complexity} -> {sub_model_name})...",
@@ -478,9 +604,18 @@ class CodingStage:
                 )
 
             last_response = sub_response
-            if sub_files:
-                generated_files.update(sub_files)
-                self.orch.workspace.flush_to_staging(task_context.task_name, sub_files)
+            sub_deleted = self.apply_deletions_from_response(
+                response_text=sub_response,
+                updated_files=sub_files,
+                generated_files=generated_files,
+                repo_files_content=repo_files_content,
+                task_context=task_context,
+                deleted_files=deleted_files,
+            )
+            if sub_files or sub_deleted:
+                if sub_files:
+                    generated_files.update(sub_files)
+                    self.orch.workspace.flush_to_staging(task_context.task_name, sub_files)
                 file_blocks = self.orch.workspace.compute_file_blocks(
                     generated_files, repo_files_content
                 )

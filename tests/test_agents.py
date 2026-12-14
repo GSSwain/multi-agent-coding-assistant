@@ -94,6 +94,27 @@ class TestAgentsPrompts(unittest.TestCase):
         self.assertIn("[Block: Lines 10-20 (modified)]", prompt)
         self.assertIn("def hello(): pass", prompt)
 
+    def test_reviewer_deduplicates_added_blocks_and_skips_wrapper_boilerplate(self):
+        unique_body = "public class Service { /* UNIQUE_MARKER_123 */ }\n"
+        file_blocks = {
+            "src/Service.java": [
+                {"start_line": 1, "end_line": 1, "tag": "added", "code": unique_body}
+            ],
+            "mvnw": [
+                {"start_line": 1, "end_line": 1, "tag": "added", "code": "#!/bin/sh\necho mvnw\n"}
+            ],
+        }
+        prompt = self.reviewer._build_prompt(
+            "test task",
+            {"src/Service.java": unique_body, "mvnw": "#!/bin/sh\necho mvnw\n"},
+            [],
+            "test plan",
+            file_blocks=file_blocks,
+        )
+        self.assertEqual(prompt.count("UNIQUE_MARKER_123"), 1)
+        self.assertIn("(full file shown above)", prompt)
+        self.assertNotIn("echo mvnw", prompt)
+
     def test_coder_compute_file_blocks(self):
         blocks = self.simple_coder.compute_file_blocks(
             {"new_file.py": "line 1\nline 2\n"},

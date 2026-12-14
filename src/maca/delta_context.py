@@ -8,7 +8,29 @@ _TOP_LEVEL_SYMBOL_RE = re.compile(
     r"^(?:async\s+def|def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\s*[\(:]",
     flags=re.MULTILINE,
 )
+_POLYGLOT_SYMBOL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|export|default|abstract|final|sealed|static|data|open)\s+)*"
+    r"(?:class|interface|record|enum|struct|trait|func|fn|function)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    flags=re.MULTILINE,
+)
+_JAVA_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*(?:\.\*)?)\s*;",
+    flags=re.MULTILINE,
+)
+_PY_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\s+([A-Za-z0-9_,\s*]+)|"
+    r"import\s+([A-Za-z_][A-Za-z0-9_.,\s]*))",
+    flags=re.MULTILINE,
+)
+_JS_IMPORT_RE = re.compile(
+    r"""(?:import\s+.*?\s+from\s+|require\s*\(\s*)['"]([^'"]+)['"]""",
+    flags=re.MULTILINE,
+)
+_QUALIFIED_JVM_TYPE_RE = re.compile(
+    r"\b([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\.[A-Z][A-Za-z0-9_]*)\b"
+)
 _MAX_SUMMARY_SYMBOLS = 20
+_MAX_IMPORTED_DEPENDENCY_FILES = 12
 
 
 def _normalize_path(path: str) -> str:
@@ -36,7 +58,7 @@ def _standalone_basename_in_text(basename: str, text: str) -> bool:
 
 
 def _extract_top_level_symbols(content: str) -> List[str]:
-    """Extract top-level Python function and class names via AST with regex fallback."""
+    """Extract top-level symbols via Python AST with polyglot regex fallback."""
     if not content.strip():
         return []
     try:
@@ -45,9 +67,125 @@ def _extract_top_level_symbols(content: str) -> List[str]:
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 symbols.append(node.name)
-        return symbols
+        if symbols:
+            return symbols
     except (SyntaxError, ValueError, TypeError):
-        return [str(match.group(1)) for match in _TOP_LEVEL_SYMBOL_RE.finditer(content)]
+        pass
+    py_matches = [str(match.group(1)) for match in _TOP_LEVEL_SYMBOL_RE.finditer(content)]
+    if py_matches:
+        return py_matches
+    seen: Set[str] = set()
+    polyglot: List[str] = []
+    for match in _POLYGLOT_SYMBOL_RE.finditer(content):
+        name = str(match.group(1))
+        if name not in seen:
+            seen.add(name)
+            polyglot.append(name)
+    return polyglot
+
+
+def _extract_imported_dependencies(
+    mentioned_files: Set[str],
+    merged: Dict[str, str],
+    feedback: str = "",
+    *,
+    max_extra: int = _MAX_IMPORTED_DEPENDENCY_FILES,
+) -> Set[str]:
+    """Resolve 1-hop local project imports from mentioned files (and JVM FQNs in feedback)."""
+    if not mentioned_files or not merged or max_extra <= 0:
+        return set()
+
+    norm_map: List[Tuple[str, str]] = [(fp, _normalize_path(fp)) for fp in merged]
+    jvm_suffixes: Set[str] = set()
+    jvm_pkg_prefixes: Set[str] = set()
+    py_module_suffixes: Set[str] = set()
+    js_rel_targets: Set[str] = set()
+
+    for fqn in _QUALIFIED_JVM_TYPE_RE.findall(feedback or ""):
+        rel = fqn.replace(".", "/")
+        jvm_suffixes.add(f"{rel}.java")
+        jvm_suffixes.add(f"{rel}.kt")
+
+    for src_path in mentioned_files:
+        content = merged.get(src_path, "")
+        if not content:
+            continue
+        norm_src = _normalize_path(src_path)
+        src_dir = os.path.dirname(norm_src)
+
+        for imp in _JAVA_IMPORT_RE.findall(content):
+            if imp.endswith(".*"):
+                pkg_rel = imp[:-2].replace(".", "/") + "/"
+                jvm_pkg_prefixes.add(pkg_rel)
+            else:
+                parts = imp.split(".")
+                # Handle both `import a.b.Type` and `import static a.b.Type.MEMBER`
+                for cut in (len(parts), len(parts) - 1):
+                    if cut >= 2 and parts[cut - 1][:1].isupper():
+                        rel = "/".join(parts[:cut])
+                        jvm_suffixes.add(f"{rel}.java")
+                        jvm_suffixes.add(f"{rel}.kt")
+
+        if norm_src.endswith(".py"):
+            for from_mod, _names, raw_imports in _PY_IMPORT_RE.findall(content):
+                mods: List[str] = []
+                if from_mod:
+                    mods.append(from_mod.strip())
+                if raw_imports:
+                    for item in raw_imports.split(","):
+                        mod = item.strip().split(" as ")[0].strip()
+                        if mod:
+                            mods.append(mod)
+                for mod in mods:
+                    if mod.startswith("."):
+                        stripped = mod.lstrip(".")
+                        if stripped:
+                            rel_mod = stripped.replace(".", "/")
+                            base = f"{src_dir}/{rel_mod}" if src_dir else rel_mod
+                            py_module_suffixes.add(f"{base}.py")
+                            py_module_suffixes.add(f"{base}/__init__.py")
+                    else:
+                        rel_mod = mod.replace(".", "/")
+                        py_module_suffixes.add(f"{rel_mod}.py")
+                        py_module_suffixes.add(f"{rel_mod}/__init__.py")
+
+        for spec in _JS_IMPORT_RE.findall(content):
+            if spec.startswith("."):
+                joined = os.path.normpath(os.path.join(src_dir, spec)).replace("\\", "/")
+                joined = _normalize_path(joined)
+                for ext in ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"):
+                    js_rel_targets.add(f"{joined}{ext}")
+
+    deps: Set[str] = set()
+    for orig_fp, norm_fp in norm_map:
+        if orig_fp in mentioned_files:
+            continue
+        matched = False
+        for suffix in jvm_suffixes:
+            if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
+                matched = True
+                break
+        if not matched and jvm_pkg_prefixes:
+            for pkg_prefix in jvm_pkg_prefixes:
+                if (
+                    f"/{pkg_prefix}" in f"/{norm_fp}"
+                    and "/" not in norm_fp.split(pkg_prefix, 1)[-1]
+                ):
+                    matched = True
+                    break
+        if not matched and py_module_suffixes:
+            for suffix in py_module_suffixes:
+                if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
+                    matched = True
+                    break
+        if not matched and norm_fp in js_rel_targets:
+            matched = True
+        if matched:
+            deps.add(orig_fp)
+            if len(deps) >= max_extra:
+                break
+
+    return deps
 
 
 def extract_mentioned_files(feedback: str, candidate_files: Iterable[str]) -> Set[str]:
@@ -124,8 +262,11 @@ def build_delta_file_context(
     delta_context: Dict[str, str] = {}
 
     if mentioned:
+        # Include 1-hop imported project dependencies in full so fix passes can inspect
+        # DTO/model/interface definitions referenced by the failing file(s).
+        expanded = mentioned | _extract_imported_dependencies(mentioned, merged, feedback)
         for filepath, content in merged.items():
-            if filepath in mentioned:
+            if filepath in expanded:
                 delta_context[filepath] = content
             else:
                 delta_context[filepath] = summarize_unchanged_file(filepath, content)
