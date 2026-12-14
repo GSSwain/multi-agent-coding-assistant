@@ -7,6 +7,7 @@
     "tech_discovery_accuracy_score": 1.0,
     "subtask_dag_accuracy_score": 1.0,
     "qa_gate_accuracy_score": 1.0,
+    "structured_schema_accuracy_score": 1.0,
     "overall_pass_rate": 1.0
   }
 }

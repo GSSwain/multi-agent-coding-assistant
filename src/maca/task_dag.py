@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from maca.schemas import SubTaskSchema, parse_jsonl_models
+
 logger = logging.getLogger(__name__)
 
 VALID_COMPLEXITIES: Tuple[str, ...] = ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX")
@@ -153,6 +155,69 @@ class SubTask:
         )
 
 
+def render_subtasks_markdown(tasks: Sequence[SubTaskSchema]) -> str:
+    """Render structured ``SubTaskSchema`` records into human-editable ``spec.md`` bullets."""
+    lines: List[str] = []
+    for idx, task in enumerate(tasks, start=1):
+        tid = task.id or f"T{idx}"
+        deps = ", ".join(task.depends_on) if task.depends_on else "none"
+        files_part = f" [FILES: {', '.join(task.files)}]" if task.files else ""
+        lines.append(
+            f"- **{tid}**: {task.title} [COMPLEXITY: {task.complexity}] [DEPENDS: {deps}]{files_part}"
+        )
+        if task.description:
+            lines.append(f"  {task.description.strip()}")
+    return "\n".join(lines)
+
+
+def replace_implementation_tasks_section(spec_text: str, new_tasks_md: str) -> str:
+    """Replace the ``## Implementation Tasks`` section in ``spec_text`` while preserving surrounding markdown."""
+    if not new_tasks_md.strip():
+        return spec_text
+    pattern = re.compile(
+        r"(^##\s+Implementation Tasks[^\n]*\n)(.*?)(?=^##\s+|\Z)", re.MULTILINE | re.DOTALL
+    )
+    match = pattern.search(spec_text)
+    if match:
+        replacement = f"{match.group(1)}{new_tasks_md.strip()}\n\n"
+        return spec_text[: match.start()] + replacement + spec_text[match.end() :]
+    return f"{spec_text.rstrip()}\n\n## Implementation Tasks\n{new_tasks_md.strip()}\n"
+
+
+def _parse_structured_subtasks(spec_text: str) -> List[SubTask]:
+    """Extract ``SubTask`` entries when ``spec_text`` contains JSON / JSONL task records."""
+    # Only scan structured JSON/JSONL blocks or pure JSONL payloads (avoid matching arbitrary prose).
+    has_json_hint = (
+        '"complexity"' in spec_text
+        or '"depends_on"' in spec_text
+        or "```jsonl" in spec_text.lower()
+        or spec_text.lstrip().startswith(("{", "["))
+    )
+    if not has_json_hint:
+        return []
+    records = parse_jsonl_models(spec_text, SubTaskSchema)
+    if not records:
+        return []
+    subtasks: List[SubTask] = []
+    seen_ids: Set[str] = set()
+    for idx, rec in enumerate(records, start=1):
+        tid = rec.id or f"T{idx}"
+        if tid in seen_ids:
+            tid = f"T{len(seen_ids) + 1}"
+        seen_ids.add(tid)
+        subtasks.append(
+            SubTask(
+                id=tid,
+                title=rec.title,
+                description=rec.description or rec.title,
+                complexity=normalize_complexity(rec.complexity),
+                depends_on=tuple(d for d in rec.depends_on if d != tid),
+                target_files=tuple(rec.files),
+            )
+        )
+    return subtasks
+
+
 def parse_spec_subtasks(
     spec_text: str,
     *,
@@ -160,6 +225,8 @@ def parse_spec_subtasks(
 ) -> List[SubTask]:
     """Parse structured sub-tasks with complexity and dependency metadata from ``spec_text``.
 
+    Supports structured JSON / JSONL sub-task records as well as human-editable markdown
+    bullets with ``[COMPLEXITY: ...]``, ``[DEPENDS: ...]``, and ``[FILES: ...]`` tags.
     Returns an empty list when ``spec_text`` contains no parseable per-task
     complexity annotations so callers fall back cleanly to overall complexity.
     """
@@ -167,6 +234,9 @@ def parse_spec_subtasks(
         return []
 
     cleaned_spec = _THINKING_BLOCK_RE.sub("", spec_text)
+    structured = _parse_structured_subtasks(cleaned_spec)
+    if structured:
+        return structured
     lines = cleaned_spec.splitlines()
     raw_entries: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None

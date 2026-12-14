@@ -1,0 +1,563 @@
+"""Pydantic input/output schemas and resilient JSON/JSONL parsers for MACA agents.
+
+Control, classification, planning, verification, QA triage, and review agents use
+these Pydantic models with Google ADK's ``input_schema`` / ``output_schema`` and
+provider-native structured-output constraints (Ollama ``format``, Gemini
+``generationConfig.responseSchema``, and Claude ``output_config.format.json_schema``),
+while full-file code/test generation stays in raw unescaped ``[FILE: path]`` blocks.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from typing import Any, Dict, List, Literal, Optional, Type, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+TModel = TypeVar("TModel", bound=BaseModel)
+
+ComplexityLevel = Literal["SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"]
+IntentType = Literal["CONTINUE", "NEW_TASK"]
+QAFixTarget = Literal["CODER", "QA", "BOTH"]
+FindingSeverity = Literal["CRITICAL", "MAJOR", "MINOR", "SUGGESTION"]
+
+_JSON_FENCE_RE = re.compile(r"```(?:json|jsonl)?\s*\n(.*?)\n```", re.IGNORECASE | re.DOTALL)
+
+
+def _normalize_complexity_value(value: Any) -> str:
+    raw = str(value or "").strip().upper().replace("-", "_").replace(" ", "_")
+    if "VERY" in raw and "COMPLEX" in raw:
+        return "VERY_COMPLEX"
+    if "COMPLEX" in raw:
+        return "COMPLEX"
+    if "MEDIUM" in raw:
+        return "MEDIUM"
+    if "SIMPLE" in raw:
+        return "SIMPLE"
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# 1. Task Complexity Classification
+# ---------------------------------------------------------------------------
+
+
+class TaskClassificationInput(BaseModel):
+    """Structured input for task complexity classification."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str = Field(..., description="User's coding task prompt.")
+    is_framework_hint: bool = Field(
+        default=False,
+        description="True if framework or build-tool keywords were detected.",
+    )
+
+
+class TaskClassificationOutput(BaseModel):
+    """Structured output returned by TaskClassifier / ComplexityEvaluator."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    complexity: ComplexityLevel = Field(
+        ..., description="One of SIMPLE, MEDIUM, COMPLEX, VERY_COMPLEX."
+    )
+    reason: str = Field(default="", description="Concise one-sentence justification.")
+
+    @field_validator("complexity", mode="before")
+    @classmethod
+    def _coerce_complexity(cls, value: Any) -> Any:
+        return _normalize_complexity_value(value)
+
+
+# ---------------------------------------------------------------------------
+# 2. User Intent Classification
+# ---------------------------------------------------------------------------
+
+
+class IntentClassificationInput(BaseModel):
+    """Structured input for high-level user intent detection."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    prompt: str = Field(default="", description="Raw user prompt.")
+
+
+class IntentClassificationOutput(BaseModel):
+    """Structured output for high-level user intent detection."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    intent: IntentType = Field(..., description="CONTINUE or NEW_TASK.")
+    target: str = Field(default="", description="Optional target task identifier or phrase.")
+
+    @field_validator("intent", mode="before")
+    @classmethod
+    def _coerce_intent(cls, value: Any) -> Any:
+        raw = str(value or "").strip().upper()
+        if raw in {"CONTINUE", "RESUME"}:
+            return "CONTINUE"
+        return "NEW_TASK"
+
+
+# ---------------------------------------------------------------------------
+# 3. Code Completion Verifier
+# ---------------------------------------------------------------------------
+
+
+class VerificationInput(BaseModel):
+    """Structured input validated before running CodeCompletionVerifier."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str
+    spec: str
+    generated_files: Dict[str, str] = Field(default_factory=dict)
+    build_summary: str = ""
+
+
+class VerificationOutput(BaseModel):
+    """Structured completion verdict from CodeCompletionVerifierAgent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    done: bool = Field(
+        ..., description="True when all planned specification steps are implemented."
+    )
+    missing: List[str] = Field(
+        default_factory=list,
+        description="Concise list of missing or incomplete requirements when done is false.",
+    )
+
+    @field_validator("missing", mode="before")
+    @classmethod
+    def _coerce_missing(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [line.strip("- *").strip() for line in value.splitlines() if line.strip()]
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return [str(value).strip()]
+
+
+# ---------------------------------------------------------------------------
+# 4. QA Failure Diagnosis
+# ---------------------------------------------------------------------------
+
+
+class QADiagnosisInput(BaseModel):
+    """Structured input validated before QA failure triage."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str
+    spec_excerpt: str = ""
+    summary: str = ""
+    command: str = ""
+    exit_code: int = 1
+    failure_output: str = ""
+    relevant_files: Dict[str, str] = Field(default_factory=dict)
+    research_context: str = ""
+
+
+class QADiagnosisOutput(BaseModel):
+    """Structured failure diagnosis routing fixes to CODER, QA, or BOTH."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    target: QAFixTarget = Field(..., description="Responsible owner: CODER, QA, or BOTH.")
+    root_cause: str = Field(default="", description="Concise root cause of the failure.")
+    fix_instructions: str = Field(default="", description="Specific actionable fix instructions.")
+
+    @field_validator("target", mode="before")
+    @classmethod
+    def _coerce_target(cls, value: Any) -> Any:
+        return str(value or "").strip().upper()
+
+    @field_validator("fix_instructions", mode="before")
+    @classmethod
+    def _coerce_fix_instructions(cls, value: Any) -> str:
+        if isinstance(value, list):
+            return "\n".join(f"- {item}" for item in value if str(item).strip())
+        return str(value or "").strip()
+
+
+# ---------------------------------------------------------------------------
+# 5. Spec Sub-Task DAG (JSON / JSONL)
+# ---------------------------------------------------------------------------
+
+
+class SubTaskSchema(BaseModel):
+    """Single discrete sub-task node in a Spec DAG."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., description="Task identifier such as T1, T2, ...")
+    title: str = Field(..., description="Short imperative title.")
+    complexity: ComplexityLevel = Field(default="SIMPLE")
+    depends_on: List[str] = Field(default_factory=list)
+    files: List[str] = Field(default_factory=list)
+    description: str = Field(default="")
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _coerce_id(cls, value: Any) -> str:
+        raw = str(value or "").strip().upper()
+        if raw.isdigit():
+            return f"T{raw}"
+        return raw
+
+    @field_validator("complexity", mode="before")
+    @classmethod
+    def _coerce_complexity(cls, value: Any) -> Any:
+        norm = _normalize_complexity_value(value)
+        return norm if norm in {"SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"} else "SIMPLE"
+
+    @field_validator("depends_on", mode="before")
+    @classmethod
+    def _coerce_depends(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw or raw.lower() in {"none", "n/a", "-", "null", "[]"}:
+                return []
+            items = [p.strip() for p in re.split(r"[,;\s]+", raw) if p.strip()]
+        elif isinstance(value, list):
+            items = [str(x).strip() for x in value if str(x).strip()]
+        else:
+            return []
+        cleaned: List[str] = []
+        for item in items:
+            low = item.lower()
+            if low in {"none", "n/a", "-", "null"}:
+                continue
+            norm = f"T{item}" if item.isdigit() else item.upper()
+            if norm not in cleaned:
+                cleaned.append(norm)
+        return cleaned
+
+    @field_validator("files", mode="before")
+    @classmethod
+    def _coerce_files(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            items = [p.strip().strip("`'\"") for p in re.split(r"[,;]", value) if p.strip()]
+        elif isinstance(value, list):
+            items = [str(x).strip().strip("`'\"") for x in value if str(x).strip()]
+        else:
+            return []
+        out: List[str] = []
+        for item in items:
+            norm = item.replace("\\", "/")
+            if norm and norm.lower() not in {"none", "n/a", "-"} and norm not in out:
+                out.append(norm)
+        return out
+
+
+class SpecDAGInput(BaseModel):
+    """Structured input for sub-task DAG extraction or simplification."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str
+    spec: str
+    candidate_ids: List[str] = Field(default_factory=list)
+
+
+class SpecDAGOutput(BaseModel):
+    """Structured sub-task dependency DAG output."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    tasks: List[SubTaskSchema] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 6. Reviewer Verdict & Findings
+# ---------------------------------------------------------------------------
+
+
+class ReviewFinding(BaseModel):
+    """Single actionable finding reported by ReviewerAgent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    severity: FindingSeverity = Field(default="MAJOR")
+    file: str = Field(default="")
+    summary: str = Field(default="")
+    suggestion: str = Field(default="")
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _coerce_severity(cls, value: Any) -> str:
+        raw = str(value or "MAJOR").strip().upper()
+        if raw in {"CRITICAL", "MAJOR", "MINOR", "SUGGESTION"}:
+            return raw
+        if raw in {"HIGH", "ERROR", "BLOCKER"}:
+            return "CRITICAL"
+        if raw in {"MEDIUM", "WARN", "WARNING"}:
+            return "MAJOR"
+        if raw in {"LOW", "INFO", "NIT"}:
+            return "MINOR"
+        return "MAJOR"
+
+
+class ReviewInput(BaseModel):
+    """Structured input validated before running ReviewerAgent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str
+    generated_files: Dict[str, str] = Field(default_factory=dict)
+    plan_or_spec: str = ""
+    history: List[str] = Field(default_factory=list)
+    file_blocks: Dict[str, Any] = Field(default_factory=dict)
+    qa_report: Optional[Dict[str, Any]] = None
+    research_context: str = ""
+
+
+class ReviewOutput(BaseModel):
+    """Structured code-review verdict and findings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    approved: bool = Field(..., description="True if implementation is approved without revisions.")
+    summary: str = Field(default="", description="Concise overall audit summary.")
+    findings: List[ReviewFinding] = Field(
+        default_factory=list,
+        description="Structured list of issues to fix when approved is false.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# JSON Schema Normalization Helpers (Ollama / Gemini / Claude)
+# ---------------------------------------------------------------------------
+
+
+def _inline_json_schema_refs(node: Any, defs: Dict[str, Any]) -> Any:
+    """Recursively inline local ``$ref`` entries from ``$defs`` / ``definitions``."""
+    if isinstance(node, list):
+        return [_inline_json_schema_refs(item, defs) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node and isinstance(node["$ref"], str):
+        ref = node["$ref"]
+        key = ref.rsplit("/", 1)[-1]
+        if key in defs:
+            resolved = copy.deepcopy(defs[key])
+            # Preserve sibling description if any
+            if "description" in node and "description" not in resolved:
+                resolved["description"] = node["description"]
+            return _inline_json_schema_refs(resolved, defs)
+    cleaned: Dict[str, Any] = {}
+    for k, v in node.items():
+        if k in {"$defs", "definitions", "$schema"}:
+            continue
+        cleaned[k] = _inline_json_schema_refs(v, defs)
+    return cleaned
+
+
+def pydantic_to_json_schema(schema: Any) -> Optional[Dict[str, Any]]:
+    """Convert a Pydantic ``BaseModel`` class or raw schema dict into a self-contained JSON Schema."""
+    if schema is None:
+        return None
+    if isinstance(schema, dict):
+        defs: Dict[str, Any] = {}
+        if isinstance(schema.get("$defs"), dict):
+            defs.update(schema["$defs"])
+        if isinstance(schema.get("definitions"), dict):
+            defs.update(schema["definitions"])
+        inlined = _inline_json_schema_refs(copy.deepcopy(schema), defs)
+        return inlined if isinstance(inlined, dict) else None
+    if isinstance(schema, type) and issubclass(schema, BaseModel):
+        raw = schema.model_json_schema()
+        defs = raw.get("$defs") or raw.get("definitions") or {}
+        inlined = _inline_json_schema_refs(raw, defs)
+        return inlined if isinstance(inlined, dict) else None
+    return None
+
+
+def to_ollama_format_schema(schema: Any) -> Any:
+    """Return Ollama ``format`` payload (JSON Schema dict or literal ``'json'``)."""
+    if schema == "json":
+        return "json"
+    return pydantic_to_json_schema(schema)
+
+
+def _clean_gemini_schema(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_clean_gemini_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out: Dict[str, Any] = {}
+    # Collapse simple anyOf [T, null] into nullable T
+    if "anyOf" in node and isinstance(node["anyOf"], list):
+        non_null = [
+            x for x in node["anyOf"] if not (isinstance(x, dict) and x.get("type") == "null")
+        ]
+        if len(non_null) == 1:
+            merged = dict(non_null[0])
+            if "description" in node and "description" not in merged:
+                merged["description"] = node["description"]
+            return _clean_gemini_schema(merged)
+    for k, v in node.items():
+        if k in {"additionalProperties", "title", "default", "$schema", "$defs", "definitions"}:
+            continue
+        out[k] = _clean_gemini_schema(v)
+    return out
+
+
+def to_gemini_response_schema(schema: Any) -> Optional[Dict[str, Any]]:
+    """Convert a Pydantic model or JSON Schema dict to Gemini ``generationConfig.responseSchema``."""
+    base = pydantic_to_json_schema(schema)
+    if not base:
+        return None
+    cleaned = _clean_gemini_schema(base)
+    return cleaned if isinstance(cleaned, dict) else None
+
+
+def _clean_claude_schema(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_clean_claude_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out: Dict[str, Any] = {}
+    for k, v in node.items():
+        if k in {"default", "$schema", "$defs", "definitions"}:
+            continue
+        out[k] = _clean_claude_schema(v)
+    if out.get("type") == "object":
+        out["additionalProperties"] = False
+        props = out.get("properties")
+        if isinstance(props, dict):
+            out["required"] = list(props.keys())
+    return out
+
+
+def to_claude_json_schema(schema: Any) -> Optional[Dict[str, Any]]:
+    """Convert a Pydantic model or JSON Schema dict to Claude ``output_config.format.json_schema``."""
+    base = pydantic_to_json_schema(schema)
+    if not base:
+        return None
+    cleaned = _clean_claude_schema(base)
+    return cleaned if isinstance(cleaned, dict) else None
+
+
+# ---------------------------------------------------------------------------
+# Resilient JSON / JSONL Parsing Helpers
+# ---------------------------------------------------------------------------
+
+
+def _loads_relaxed(candidate: str) -> Any:
+    try:
+        return json.loads(candidate)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return json.loads(candidate, strict=False)
+
+
+def _try_validate_model(data: Any, model_cls: Type[TModel]) -> Optional[TModel]:
+    if not isinstance(data, dict):
+        return None
+    try:
+        return model_cls.model_validate(data)
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_json_model(raw_text: str, model_cls: Type[TModel]) -> Optional[TModel]:
+    """Parse a JSON object from raw/fenced model output and validate it with ``model_cls``."""
+    if not raw_text or not str(raw_text).strip():
+        return None
+    text = str(raw_text).strip()
+    candidates: List[str] = [text]
+    for match in _JSON_FENCE_RE.finditer(text):
+        fenced = match.group(1).strip()
+        if fenced:
+            candidates.append(fenced)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start : end + 1])
+
+    for cand in candidates:
+        try:
+            data = _loads_relaxed(cand)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            data = None
+        validated = _try_validate_model(data, model_cls)
+        if validated is not None:
+            return validated
+    return None
+
+
+def parse_jsonl_models(raw_text: str, model_cls: Type[TModel]) -> List[TModel]:
+    """Parse newline-delimited JSON objects (JSONL) or JSON arrays with resilient line recovery."""
+    if not raw_text or not str(raw_text).strip():
+        return []
+    text = str(raw_text).strip()
+
+    # Check fenced json/jsonl blocks first if present, falling back to full text
+    blocks: List[str] = [
+        m.group(1).strip() for m in _JSON_FENCE_RE.finditer(text) if m.group(1).strip()
+    ]
+    if not blocks:
+        blocks = [text]
+
+    results: List[TModel] = []
+    for block in blocks:
+        # 1. Try whole-block JSON (either list[...] or {"tasks": [...]}/{"findings": [...]})
+        try:
+            whole = _loads_relaxed(block)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            whole = None
+
+        if isinstance(whole, list):
+            for item in whole:
+                validated = _try_validate_model(item, model_cls)
+                if validated is not None:
+                    results.append(validated)
+            if results:
+                return results
+        elif isinstance(whole, dict):
+            # Single record or container list
+            for list_key in ("tasks", "items", "findings", "records"):
+                val = whole.get(list_key)
+                if isinstance(val, list):
+                    for item in val:
+                        validated = _try_validate_model(item, model_cls)
+                        if validated is not None:
+                            results.append(validated)
+                    if results:
+                        return results
+            single = _try_validate_model(whole, model_cls)
+            if single is not None:
+                return [single]
+
+        # 2. Line-by-line JSONL recovery (skips prose, blank lines, and malformed lines)
+        for line in block.splitlines():
+            stripped = line.strip().rstrip(",")
+            if not stripped:
+                continue
+            if not stripped.startswith("{"):
+                idx = stripped.find("{")
+                ridx = stripped.rfind("}")
+                if idx != -1 and ridx > idx:
+                    stripped = stripped[idx : ridx + 1]
+                else:
+                    continue
+            try:
+                obj = _loads_relaxed(stripped)
+            except (json.JSONDecodeError, ValueError, TypeError):
+                obj = None
+            validated = _try_validate_model(obj, model_cls)
+            if validated is not None:
+                results.append(validated)
+        if results:
+            return results
+
+    return results

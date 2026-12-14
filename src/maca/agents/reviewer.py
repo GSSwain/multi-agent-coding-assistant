@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
+from maca.schemas import ReviewInput, ReviewOutput, parse_json_model
 from maca.todo import write_todo_file
 
 
@@ -15,6 +16,7 @@ class ReviewerAgent(BaseAgent):
         super().__init__(
             "Reviewer", model_client, repo_path=repo_path, allowed_directory=allowed_directory
         )
+        self.last_review_output: Optional[ReviewOutput] = None
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
         return (
@@ -34,17 +36,11 @@ class ReviewerAgent(BaseAgent):
             "7. Automated Test Quality & Coverage (MANDATORY): Audit BOTH production source code AND automated test code together. "
             "Verify that tests meaningfully exercise requirements, error paths, and edge cases from the specification. "
             "REJECT missing tests, trivial/no-op assertions (`assert True`), skipped/disabled tests, or tests that mock away the core behavior under test.\n\n"
-            "If you find issues that violate these clean code principles or correctness, explain the issues clearly, "
-            "and output the corrected files.\n\n"
-            "CRITICAL: You MUST write the file identifier line in the EXACT format: [FILE: path/to/file.ext]\n"
-            "Do NOT use markdown headers (like '## FILE: ...' or '# FILE: ...'), bullet points, or bold text. "
-            "The parser WILL fail if you do not use square brackets [FILE: ...].\n\n"
-            "Format:\n"
-            "[FILE: path/to/file.ext]\n"
-            "```language\n"
-            "corrected code contents\n"
-            "```\n\n"
-            "If the code is perfect, output a summary and conclude with the word: APPROVED."
+            "OUTPUT FORMAT (JSON ONLY):\n"
+            'Return ONLY valid JSON matching `{"approved": true|false, "summary": "...", "findings": [{"severity": "CRITICAL|MAJOR|MINOR|SUGGESTION", "file": "...", "summary": "...", "suggestion": "..."}]}`.\n'
+            "- Set `approved: true` and `findings: []` if the code and tests are clean, correct, and complete.\n"
+            "- Set `approved: false` and list specific actionable findings (file path, issue, and exact fix instruction for the Coder) when revisions are required.\n"
+            "- Do NOT embed entire rewritten source files inside JSON strings; describe exact fixes cleanly in `findings`."
         )
 
     @staticmethod
@@ -144,7 +140,7 @@ class ReviewerAgent(BaseAgent):
             f"{blocks_context}\n\n"
             "Please review BOTH the production source code and automated test code for correctness, "
             "meaningful test coverage, edge cases, logical bugs, and clean code practices. "
-            "Suggest improvements and output corrected files if needed."
+            'Return ONLY valid JSON matching `{"approved": true|false, "summary": "...", "findings": [...]}`.'
         )
 
     def run(
@@ -172,9 +168,32 @@ class ReviewerAgent(BaseAgent):
             file_blocks=file_blocks,
             qa_report=qa_report,
         )
-        if research_trace is not None:
-            prompt = f"{prompt}\n\n{format_research_context(research_trace)}"
-        response = self._generate(prompt, system_instruction)
+        research_context = (
+            format_research_context(research_trace) if research_trace is not None else ""
+        )
+        if research_context:
+            prompt = f"{prompt}\n\n{research_context}"
+        review_in = ReviewInput(
+            task_description=task_description,
+            generated_files=generated_files,
+            plan_or_spec=plan_or_spec or "",
+            history=list(history or []),
+            file_blocks=dict(file_blocks or {}),
+            qa_report=dict(qa_report) if qa_report else None,
+            research_context=research_context,
+        )
+        parsed_review, raw_response = self._generate_structured(
+            input_schema=ReviewInput,
+            output_schema=ReviewOutput,
+            input_data=review_in,
+            system_instruction=system_instruction,
+            rendered_prompt=prompt,
+            phase="review",
+        )
+        self.last_review_output = parsed_review
+        response = (
+            self.format_review_output(parsed_review) if parsed_review is not None else raw_response
+        )
         decision = "APPROVED" if self.is_approved(response) else "REVISIONS_REQUESTED"
         self.record_research_outcome(
             research_trace,
@@ -209,6 +228,29 @@ class ReviewerAgent(BaseAgent):
             formatted_files += f"--- FILE: {filepath} ---\n{content}\n\n"
         return formatted_files
 
+    @staticmethod
+    def format_review_output(review: ReviewOutput) -> str:
+        """Render a structured ``ReviewOutput`` into a readable review report for UI/Coder feedback."""
+        lines: List[str] = []
+        if review.summary:
+            lines.append(review.summary.strip())
+        if review.findings:
+            lines.append("")
+            lines.append("Findings:")
+            for finding in review.findings:
+                loc = f" `{finding.file}`" if finding.file else ""
+                suggestion = f" — Fix: {finding.suggestion}" if finding.suggestion else ""
+                lines.append(f"- [{finding.severity}]{loc}: {finding.summary}{suggestion}")
+        lines.append("")
+        lines.append("APPROVED" if review.approved else "REVISIONS_REQUESTED")
+        return "\n".join(lines).strip()
+
     def is_approved(self, response_text: str) -> bool:
-        """Parses the reviewer response and determines if the implementation is approved."""
-        return "APPROVED" in response_text.upper()
+        """Parse structured ``ReviewOutput`` JSON or legacy prose to determine approval."""
+        parsed = parse_json_model(response_text, ReviewOutput)
+        if parsed is not None:
+            return bool(parsed.approved)
+        upper = (response_text or "").upper()
+        if "REVISIONS_REQUESTED" in upper or "NOT APPROVED" in upper:
+            return False
+        return "APPROVED" in upper

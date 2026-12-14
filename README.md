@@ -24,6 +24,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
   - **QA Engineer** (`QAEngineerAgent` writes tests, can request Coder testability revisions, consults `Researcher` for testing best practices/commands, and executes isolated subprocess compile + build + test checks in `.maca/<task>/test_report.md` before Reviewer is ever engaged)
   - **Reviewer** (audits both source and test code in `.maca/<task>/staging/` ↔ revision + QA re-verification loop → atomic workspace promotion)
+- **Structured control & triage schemas (Pydantic + ADK):** classification, intent detection, completion verification, QA failure triage, DAG simplification, and review verdicts use Pydantic v2 `input_schema`/`output_schema` contracts forwarded natively to Ollama (`format`), Gemini (`responseSchema`), and Claude (`output_config`), while full-file code and test generation stays in raw unescaped `[FILE: path]` blocks.
 - **Model-cutoff awareness & pre-flight token budgeting:** compares both greenfield and detected brownfield versions against the active model's training cutoff, injects concise version-specific official examples into every agent when post-cutoff, compacts older conversation turns, and enforces head+tail context budgets via Ollama `/api/show` and configurable cloud windows.
 - **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, dry-run fallback on read-only paths, and `--mock` offline simulation.
 

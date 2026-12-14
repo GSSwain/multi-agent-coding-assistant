@@ -3,10 +3,13 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+
+from pydantic import BaseModel
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
+from maca.models.adk_bridge import run_adk_structured_agent
 from maca.models.local_gemma import LocalGemmaClient
 from maca.research_trace import (
     A2AResearchTrace,
@@ -17,6 +20,8 @@ from maca.thinking_policy import ThinkingLevel, resolve_thinking_level
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 
 logger = logging.getLogger(__name__)
+_TIn = TypeVar("_TIn", bound=BaseModel)
+_TOut = TypeVar("_TOut", bound=BaseModel)
 
 
 class BaseAgent(abc.ABC):
@@ -312,6 +317,129 @@ class BaseAgent(abc.ABC):
                 status="ok",
             )
         return output
+
+    def _generate_structured(
+        self,
+        *,
+        input_schema: Type[_TIn],
+        output_schema: Type[_TOut],
+        input_data: _TIn | Dict[str, Any],
+        system_instruction: str = "",
+        rendered_prompt: Optional[str] = None,
+        think: Optional[ThinkingLevel] = None,
+        complexity: Optional[str] = None,
+        phase: Optional[str] = None,
+        attempt: int = 1,
+    ) -> Tuple[Optional[_TOut], str]:
+        """Validate input/output via ADK ``Agent(input_schema=..., output_schema=...)`` with token budgeting."""
+        validated_in = (
+            input_data
+            if isinstance(input_data, input_schema)
+            else input_schema.model_validate(input_data)
+        )
+        prompt_to_send = (
+            rendered_prompt if rendered_prompt is not None else validated_in.model_dump_json()
+        )
+        final_prompt = prompt_to_send
+        final_system = system_instruction
+        self.last_budget_result = None
+
+        max_context_tokens = self._resolve_context_budget()
+        if max_context_tokens > 0:
+            budget_result = enforce_token_budget(
+                prompt=prompt_to_send,
+                system_instruction=system_instruction,
+                max_context_tokens=max_context_tokens,
+                output_reserve_ratio=config.CONTEXT_OUTPUT_RESERVE_RATIO,
+            )
+            self.last_budget_result = budget_result
+            final_prompt = budget_result.prompt
+            final_system = budget_result.system_instruction
+            if budget_result.trimmed and budget_result.warning:
+                logger.warning("[%s] %s", self.name, budget_result.warning)
+
+        resolved_think = resolve_thinking_level(
+            self.name,
+            complexity=complexity,
+            phase=phase,
+            attempt=attempt,
+            explicit_override=think,
+            global_override=getattr(config, "OLLAMA_THINK", None),
+            adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
+        )
+        client_model = str(
+            getattr(self.model_client, "model", None)
+            or getattr(self.model_client, "model_name", None)
+            or type(self.model_client).__name__
+        )
+        client_provider = type(self.model_client).__name__
+        t0 = time.monotonic()
+        try:
+            parsed, raw_output = run_adk_structured_agent(
+                name=self.name,
+                client=self.model_client,
+                system_instruction=final_system,
+                input_schema=input_schema,
+                output_schema=output_schema,
+                input_data=validated_in,
+                rendered_prompt=final_prompt,
+                think=resolved_think,
+            )
+        except Exception as e:
+            active_tc = get_active_task_context()
+            if active_tc is not None:
+                active_tc.record_model_call(
+                    agent=self.name,
+                    model=client_model,
+                    provider=client_provider,
+                    duration_seconds=time.monotonic() - t0,
+                    thinking_level=resolved_think
+                    if isinstance(self.model_client, LocalGemmaClient)
+                    else None,
+                    complexity=complexity,
+                    phase=phase,
+                    input_tokens_est=(
+                        self.last_budget_result.estimated_input_tokens
+                        if self.last_budget_result is not None
+                        else None
+                    ),
+                    context_budget_tokens=max_context_tokens or None,
+                    trimmed=bool(
+                        self.last_budget_result.trimmed
+                        if self.last_budget_result is not None
+                        else False
+                    ),
+                    status="error",
+                    error=str(e),
+                )
+            raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
+
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_model_call(
+                agent=self.name,
+                model=client_model,
+                provider=client_provider,
+                duration_seconds=time.monotonic() - t0,
+                thinking_level=resolved_think
+                if isinstance(self.model_client, LocalGemmaClient)
+                else None,
+                complexity=complexity,
+                phase=phase,
+                input_tokens_est=(
+                    self.last_budget_result.estimated_input_tokens
+                    if self.last_budget_result is not None
+                    else None
+                ),
+                context_budget_tokens=max_context_tokens or None,
+                trimmed=bool(
+                    self.last_budget_result.trimmed
+                    if self.last_budget_result is not None
+                    else False
+                ),
+                status="ok",
+            )
+        return parsed, raw_output
 
     def run(self, *args: Any, **kwargs: Any) -> str:
         """Consolidated run method implementing the template pattern.

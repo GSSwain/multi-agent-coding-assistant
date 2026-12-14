@@ -16,7 +16,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -25,6 +24,7 @@ from maca.agents.base import BaseAgent
 from maca.delta_context import build_delta_file_context
 from maca.repo_summarizer import summarize_file_source
 from maca.research_trace import format_research_context
+from maca.schemas import QADiagnosisInput, QADiagnosisOutput, parse_json_model
 from maca.test_runner import (
     BuildTestResult,
     extract_concise_failure_output,
@@ -38,7 +38,6 @@ _CODE_REVISION_RE = re.compile(
     r"\[NEEDS_CODE_REVISION\s*:\s*(.*?)\]",
     re.IGNORECASE | re.DOTALL,
 )
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 class QAEngineerAgent(BaseAgent):
@@ -663,9 +662,20 @@ class QAEngineerAgent(BaseAgent):
             )
             if diag_trace is not None:
                 research_block = f"\n\n{format_research_context(diag_trace)}"
+        compact_spec = self._extract_compact_spec(spec, max_chars=900)
+        diag_in = QADiagnosisInput(
+            task_description=task_description,
+            spec_excerpt=compact_spec,
+            summary=test_result.summary,
+            command=test_result.test_command,
+            exit_code=test_result.exit_code,
+            failure_output=combined_err[-4000:],
+            relevant_files=relevant_files,
+            research_context=research_block.strip(),
+        )
         prompt = (
             f"User Task: {task_description}\n\n"
-            f"Specification Excerpt:\n{self._extract_compact_spec(spec, max_chars=900)}\n\n"
+            f"Specification Excerpt:\n{compact_spec}\n\n"
             f"Build/Test Result Summary: {test_result.summary}\n"
             f"Command: {test_result.test_command}\n"
             f"Exit Code: {test_result.exit_code}\n\n"
@@ -675,12 +685,23 @@ class QAEngineerAgent(BaseAgent):
             "Return ONLY raw valid JSON (no prose outside JSON; escape newlines as \\n inside strings) "
             "with keys `target` (`CODER` | `QA` | `BOTH`), `root_cause`, and `fix_instructions`."
         )
-        raw = self._generate(
-            prompt,
-            self._build_diagnosis_system_instruction(),
+        parsed_model, raw = self._generate_structured(
+            input_schema=QADiagnosisInput,
+            output_schema=QADiagnosisOutput,
+            input_data=diag_in,
+            system_instruction=self._build_diagnosis_system_instruction(),
+            rendered_prompt=prompt,
             phase="qa_diagnose",
             attempt=attempt,
         )
+        if parsed_model is not None:
+            return {
+                "target": parsed_model.target,
+                "root_cause": parsed_model.root_cause or test_result.summary,
+                "fix_instructions": parsed_model.fix_instructions
+                or parsed_model.root_cause
+                or "Fix the failing build/test error.",
+            }
         parsed = self._parse_diagnosis_json(raw)
         if parsed:
             return parsed
@@ -700,39 +721,13 @@ class QAEngineerAgent(BaseAgent):
 
     @staticmethod
     def _parse_diagnosis_json(raw_text: str) -> Optional[Dict[str, str]]:
-        if not raw_text:
+        parsed = parse_json_model(raw_text, QADiagnosisOutput)
+        if parsed is None:
             return None
-        candidate = raw_text.strip()
-        fence_m = _JSON_FENCE_RE.search(candidate)
-        if fence_m:
-            candidate = fence_m.group(1).strip()
-        else:
-            start = candidate.find("{")
-            end = candidate.rfind("}")
-            if start != -1 and end > start:
-                candidate = candidate[start : end + 1]
-        try:
-            data = json.loads(candidate)
-        except Exception:
-            try:
-                data = json.loads(candidate, strict=False)
-            except Exception:
-                return None
-        if not isinstance(data, dict):
-            return None
-        raw_target = str(data.get("target") or "").strip().upper()
-        if raw_target not in {"CODER", "QA", "BOTH"}:
-            return None
-        root_cause = str(data.get("root_cause") or "").strip()
-        raw_fix = data.get("fix_instructions")
-        if isinstance(raw_fix, list):
-            fix_instructions = "\n".join(f"- {item}" for item in raw_fix if str(item).strip())
-        else:
-            fix_instructions = str(raw_fix or "").strip()
-        if not fix_instructions:
-            fix_instructions = root_cause or "Fix the failing build/test error."
         return {
-            "target": raw_target,
-            "root_cause": root_cause or "Automated test failure",
-            "fix_instructions": fix_instructions,
+            "target": parsed.target,
+            "root_cause": parsed.root_cause or "Automated test failure",
+            "fix_instructions": parsed.fix_instructions
+            or parsed.root_cause
+            or "Fix the failing build/test error.",
         }

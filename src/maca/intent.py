@@ -1,7 +1,10 @@
 import re
+from typing import Literal
 
-INTENT_CONTINUE = "CONTINUE"
-INTENT_NEW_TASK = "NEW_TASK"
+from maca.schemas import IntentClassificationInput, IntentClassificationOutput
+
+INTENT_CONTINUE: Literal["CONTINUE"] = "CONTINUE"
+INTENT_NEW_TASK: Literal["NEW_TASK"] = "NEW_TASK"
 
 _CONTINUE_PHRASES = frozenset(
     {
@@ -36,12 +39,17 @@ _CONTINUE_PHRASES = frozenset(
 class IntentClassifier:
     """Identifies high-level user prompt intent prior to task complexity classification."""
 
+    def identify_structured(self, prompt: str) -> IntentClassificationOutput:
+        """Validate input with ``IntentClassificationInput`` and return structured ``IntentClassificationOutput``."""
+        validated = IntentClassificationInput(prompt=prompt or "")
+        if not validated.prompt:
+            return IntentClassificationOutput(intent=INTENT_NEW_TASK, target="")
+
+        normalized = re.sub(r"\s+", " ", validated.prompt.strip()).rstrip(".!?").strip().lower()
+        if normalized in _CONTINUE_PHRASES:
+            return IntentClassificationOutput(intent=INTENT_CONTINUE, target=normalized)
+        return IntentClassificationOutput(intent=INTENT_NEW_TASK, target="")
+
     def identify(self, prompt: str) -> str:
         """Return INTENT_CONTINUE for continue/resume prompts, otherwise INTENT_NEW_TASK."""
-        if not prompt:
-            return INTENT_NEW_TASK
-
-        normalized = re.sub(r"\s+", " ", prompt.strip()).rstrip(".!?").strip().lower()
-        if normalized in _CONTINUE_PHRASES:
-            return INTENT_CONTINUE
-        return INTENT_NEW_TASK
+        return self.identify_structured(prompt).intent

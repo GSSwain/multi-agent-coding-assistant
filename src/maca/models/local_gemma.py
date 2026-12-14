@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
+from maca.schemas import to_ollama_format_schema
 from maca.thinking_policy import (
     ThinkingLevel,
     format_cli_think_flag,
@@ -261,6 +262,8 @@ class LocalGemmaClient:
         system_instruction="",
         *,
         think: Optional[ThinkingLevel] = None,
+        response_schema: Optional[Any] = None,
+        response_format: Optional[Any] = None,
     ):
         if config.MOCK_GEMMA_FALLBACK:
             return self._generate_mock(prompt, system_instruction)
@@ -297,6 +300,11 @@ class LocalGemmaClient:
             }
             if effective_think is not None:
                 payload["think"] = effective_think
+            ollama_format = to_ollama_format_schema(
+                response_schema if response_schema is not None else response_format
+            )
+            if ollama_format is not None:
+                payload["format"] = ollama_format
             if config.OLLAMA_NUM_CTX > 0:
                 payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
 
@@ -314,9 +322,9 @@ class LocalGemmaClient:
             try:
                 return _post_generate(payload)
             except urllib.error.HTTPError as http_err:
-                if http_err.code == 400 and "think" in payload:
+                if http_err.code == 400 and ("think" in payload or "format" in payload):
                     # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
-                    if isinstance(payload["think"], str):
+                    if isinstance(payload.get("think"), str):
                         payload["think"] = True
                         active_think = True
                         try:
@@ -324,10 +332,19 @@ class LocalGemmaClient:
                         except urllib.error.HTTPError as bool_err:
                             if bool_err.code != 400:
                                 raise
-                    # Fallback 2: omit `think` for older Ollama servers or non-thinking models
-                    payload.pop("think", None)
-                    active_think = None
-                    return _post_generate(payload)
+                    # Fallback 2: drop `think` if present (preserving `format` first)
+                    if "think" in payload:
+                        payload.pop("think", None)
+                        active_think = None
+                        try:
+                            return _post_generate(payload)
+                        except urllib.error.HTTPError as no_think_err:
+                            if no_think_err.code != 400 or "format" not in payload:
+                                raise
+                    # Fallback 3: drop `format` for older Ollama servers / unsupported schemas
+                    if "format" in payload:
+                        payload.pop("format", None)
+                        return _post_generate(payload)
                 raise
             except (TimeoutError, urllib.error.URLError) as err:
                 is_timeout_err = isinstance(err, TimeoutError) or (
