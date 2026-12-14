@@ -148,7 +148,7 @@ export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override
 
 ### 5. Local Build, Tests & Static Analysis
 
-MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml` / `ci-windows.yml` with `gemma4:e2b`; `ci-macos.yml` with `gemma2:2b-instruct-q4_K_M`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`).
+MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in cross-OS GitHub Actions CI (`ci-linux.yml`, `ci-windows.yml`, and Intel `ci-macos.yml` (`macos-15-intel`) all running Gemma 4 E4B Q4_0 4-bit `gemma4:e4b-it-qat`, overridable via `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*`).
 
 All tasks are defined once in [pyproject.toml](pyproject.toml) via [`poethepoet`](https://poethepoet.natn.io/) (installed automatically by `uv sync`) and run identically on **Linux, macOS, and Windows**:
 

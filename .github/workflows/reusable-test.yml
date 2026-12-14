@@ -16,7 +16,7 @@ on:
         description: Ollama model tag for E2E tests
         required: false
         type: string
-        default: "gemma4:e2b"
+        default: "gemma4:e4b-it-qat"
 
 jobs:
   test:
@@ -46,12 +46,12 @@ jobs:
     name: E2E Tests (${{ inputs.os }})
     needs: test
     runs-on: ${{ inputs.e2e_os || inputs.os }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
       OLLAMA_API_URL: http://127.0.0.1:11434
       OLLAMA_NUM_CTX: "4096"
-      OLLAMA_TIMEOUT_SECONDS: "240"
+      OLLAMA_TIMEOUT_SECONDS: "300"
     steps:
       - uses: actions/checkout@v4
       - name: Set up uv
@@ -94,7 +94,7 @@ jobs:
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_THINK: "false"
           MACA_RESEARCHER_MODE: "off"
-        run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1200 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+        run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1500 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
       - name: Upload E2E diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4

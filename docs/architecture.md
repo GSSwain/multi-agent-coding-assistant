@@ -291,7 +291,7 @@ C4Component
 
 ## Verification & Quality Gates
 
-Dependencies and tasks are managed with `uv` + `poethepoet` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, output quality evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`, `gemma4:e2b`), **Windows** (`ci-windows.yml`, `gemma4:e2b`), and **macOS** (`ci-macos.yml`, `gemma2:2b-instruct-q4_K_M`).
+Dependencies and tasks are managed with `uv` + `poethepoet` (`pyproject.toml` + `uv.lock`; run `uv sync --locked`). GitHub Actions runs identical static analysis, unit tests, output quality evals, and live Ollama E2E tests via `reusable-test.yml` across **Linux** (`ci-linux.yml`), **Windows** (`ci-windows.yml`), and Intel **macOS** (`ci-macos.yml`, `macos-15-intel`) using Gemma 4 E4B Q4_0 4-bit (`gemma4:e4b-it-qat`).
 
 | Scope | Command (Linux / macOS / Windows) | Notes |
 | :--- | :--- | :--- |

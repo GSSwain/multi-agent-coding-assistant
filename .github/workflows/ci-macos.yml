@@ -9,10 +9,8 @@ jobs:
   macos:
     uses: ./.github/workflows/reusable-test.yml
     with:
-      os: macos-latest
-      e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-latest' }}
-      # GitHub-hosted macos-latest VMs only have 3 vCPU / 7 GiB RAM (4.2 GiB available to Ollama),
-      # which cannot load gemma4:e2b (6.9 GiB). Use Google's official Gemma 2 2B Instruct Q4_K_M
-      # model (~1.8 GB) from the Ollama library for reliable instruction following within the
-      # 7 GiB runner limit.
-      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma2:2b-instruct-q4_K_M' }}
+      # GitHub-hosted Intel macOS runners provide 4 vCPU / 14 GiB RAM (vs. 7 GiB on macos-latest ARM64),
+      # allowing all three OSes to run the same Gemma 4 E4B Q4_0 4-bit model (gemma4:e4b-it-qat, ~6.1 GB).
+      os: macos-15-intel
+      e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-15-intel' }}
+      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma4:e4b-it-qat' }}
