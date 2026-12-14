@@ -25,6 +25,7 @@ import os
 import re
 import tempfile
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -834,463 +835,507 @@ def _parse_js_lock(scan_root: Path, wanted: Set[str]) -> Tuple[Dict[str, str], s
     return {}, "", ""
 
 
+@dataclass
+class _StaticDiscoveryState:
+    langs: List[str] = field(default_factory=list)
+    fws: List[str] = field(default_factory=list)
+    build_tools: List[str] = field(default_factory=list)
+    pkg_mgrs: List[str] = field(default_factory=list)
+    bundlers: List[str] = field(default_factory=list)
+    test_fws: List[str] = field(default_factory=list)
+    linters: List[str] = field(default_factory=list)
+    conventions: List[str] = field(default_factory=list)
+    manifests: List[str] = field(default_factory=list)
+    monorepo: List[str] = field(default_factory=list)
+    versions: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    build_tool_version: str = ""
+    build_wrapper: str = ""
+
+
+def _parse_python_manifest_deps(
+    pyproject: Optional[str], req_txt: Optional[str], state: _StaticDiscoveryState
+) -> Dict[str, str]:
+    py_deps: Dict[str, str] = {}
+    if pyproject:
+        _append_unique(state.manifests, "pyproject.toml")
+        try:
+            parsed_py = tomllib.loads(pyproject)
+        except Exception:
+            parsed_py = {}
+        req_py = str(
+            (parsed_py.get("project") or {}).get("requires-python")
+            or parsed_py.get("requires-python")
+            or ""
+        ).strip()
+        if req_py:
+            _record_version(state.versions, "python", declared=req_py, source="pyproject.toml")
+        raw_dep_lists: List[Any] = list((parsed_py.get("project") or {}).get("dependencies") or [])
+        for grp in (parsed_py.get("dependency-groups") or {}).values():
+            if isinstance(grp, list):
+                raw_dep_lists.extend(grp)
+        for item in raw_dep_lists:
+            m = re.match(
+                r"^([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(.*)$", str(item).split(";")[0].strip()
+            )
+            if m:
+                py_deps.setdefault(m.group(1).lower().replace("_", "-"), m.group(2).strip())
+        tools = parsed_py.get("tool") or {}
+        for linter_name in ("ruff", "mypy", "bandit", "flake8", "black"):
+            if linter_name in tools or linter_name in py_deps:
+                _append_unique(state.linters, linter_name)
+        if "pytest" in tools or "pytest" in py_deps:
+            _append_unique(state.test_fws, "pytest")
+
+    if req_txt:
+        _append_unique(state.manifests, "requirements.txt")
+        for ln in req_txt.splitlines():
+            ln = ln.strip()
+            if ln and not ln.startswith("#"):
+                m = re.match(r"^([A-Za-z0-9_.\-]+)\s*(.*)$", ln.split(";")[0])
+                if m:
+                    py_deps.setdefault(m.group(1).lower().replace("_", "-"), m.group(2).strip())
+    return py_deps
+
+
+def _detect_python_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    pyproject = _safe_read_file(scan_root, "pyproject.toml")
+    req_txt = _safe_read_file(scan_root, "requirements.txt")
+    if not (pyproject or req_txt or _safe_exists(scan_root, ".python-version")):
+        return
+
+    _append_unique(state.langs, "Python")
+    py_deps = _parse_python_manifest_deps(pyproject, req_txt, state)
+    py_lock_vers: Dict[str, str] = {}
+    py_lock_src = ""
+    for lf, pm in (("uv.lock", "uv"), ("poetry.lock", "poetry")):
+        lf_text = _safe_read_file(scan_root, lf, max_bytes=_MAX_LOCKFILE_BYTES)
+        if lf_text:
+            _append_unique(state.manifests, lf)
+            _append_unique(state.pkg_mgrs, pm)
+            _append_unique(state.build_tools, pm)
+            wanted = {p for p, _, _ in _FALLBACK_PY_FRAMEWORKS} | {"pytest"} | set(py_deps)
+            py_lock_vers = _parse_toml_lock(lf_text, wanted)
+            py_lock_src = lf
+            break
+    if not state.pkg_mgrs:
+        _append_unique(state.pkg_mgrs, "pip")
+    default_src = "pyproject.toml" if pyproject else "requirements.txt"
+    for pkg, disp, slug in _FALLBACK_PY_FRAMEWORKS:
+        if pkg in py_deps or pkg in py_lock_vers:
+            _append_unique(state.fws, disp)
+            pv = py_lock_vers.get(pkg, "")
+            _record_version(
+                state.versions,
+                slug,
+                version=pv,
+                declared=py_deps.get(pkg, pv),
+                source=py_lock_src or default_src,
+                pinned=bool(pv),
+            )
+    if _safe_exists(scan_root, "src", is_dir=True):
+        _append_unique(state.conventions, "src/ layout")
+
+
+def _collect_js_workspaces(scan_root: Path, ws: Any, state: _StaticDiscoveryState) -> None:
+    if not ws:
+        return
+    _append_unique(state.conventions, "monorepo workspaces")
+    pats = ws if isinstance(ws, list) else (ws.get("packages", []) if isinstance(ws, dict) else [])
+    for pat in pats:
+        if not (isinstance(pat, str) and pat.endswith("/*")):
+            continue
+        parent = scan_root / pat[:-2]
+        if not (_is_contained(scan_root, parent) and parent.is_dir()):
+            continue
+        for ch in sorted(parent.iterdir()):
+            if ch.is_dir() and ch.name not in _IGNORED_DIRS and _is_contained(scan_root, ch):
+                _append_unique(state.monorepo, ch.resolve().relative_to(scan_root).as_posix())
+
+
+def _detect_js_ts_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    pkg_json = _safe_read_file(scan_root, "package.json")
+    has_tsconfig = _safe_exists(scan_root, "tsconfig.json")
+    if not (pkg_json or has_tsconfig):
+        return
+
+    if pkg_json:
+        _append_unique(state.manifests, "package.json")
+    if has_tsconfig:
+        _append_unique(state.manifests, "tsconfig.json")
+    try:
+        pdata = json.loads(pkg_json) if pkg_json else {}
+    except ValueError:
+        pdata = {}
+    js_deps: Dict[str, str] = {}
+    if isinstance(pdata, dict):
+        if isinstance(pdata.get("engines"), dict) and pdata["engines"].get("node"):
+            _record_version(
+                state.versions,
+                "nodejs",
+                declared=str(pdata["engines"]["node"]),
+                source="package.json",
+            )
+        for sec in ("dependencies", "devDependencies"):
+            if isinstance(pdata.get(sec), dict):
+                for k, v in pdata[sec].items():
+                    js_deps.setdefault(str(k), str(v))
+        _collect_js_workspaces(scan_root, pdata.get("workspaces"), state)
+
+    is_ts = has_tsconfig or "typescript" in js_deps
+    _append_unique(state.langs, "TypeScript" if is_ts else "JavaScript")
+    if is_ts:
+        _append_unique(state.conventions, "TypeScript")
+
+    wanted_js = {p for p, _, _ in _FALLBACK_JS_FRAMEWORKS} | {
+        "typescript",
+        "vite",
+        "jest",
+        "vitest",
+        "@playwright/test",
+        "eslint",
+    }
+    js_lock, js_lock_src, js_pm = _parse_js_lock(scan_root, wanted_js)
+    if js_lock_src:
+        _append_unique(state.manifests, js_lock_src)
+    _append_unique(state.pkg_mgrs, js_pm or "npm")
+    ver_source = js_lock_src or "package.json"
+
+    for pkg, disp, slug in _FALLBACK_JS_FRAMEWORKS:
+        if pkg in js_deps or pkg in js_lock:
+            _append_unique(state.fws, disp)
+            pv = js_lock.get(pkg, "")
+            _record_version(
+                state.versions,
+                slug,
+                version=pv,
+                declared=js_deps.get(pkg, pv),
+                source=ver_source,
+                pinned=bool(pv),
+            )
+    for pkg, slug in (("typescript", "typescript"), ("vite", "vite")):
+        if pkg in js_deps or pkg in js_lock:
+            if pkg == "vite":
+                _append_unique(state.bundlers, "Vite")
+            pv = js_lock.get(pkg, "")
+            _record_version(
+                state.versions,
+                slug,
+                version=pv,
+                declared=js_deps.get(pkg, pv),
+                source=ver_source,
+                pinned=bool(pv),
+            )
+    for k, nm in (("vitest", "Vitest"), ("jest", "Jest"), ("@playwright/test", "Playwright")):
+        if k in js_deps or k in js_lock:
+            _append_unique(state.test_fws, nm)
+    if "eslint" in js_deps:
+        _append_unique(state.linters, "eslint")
+    if "Next.js" in state.fws and (
+        _safe_exists(scan_root, "app", is_dir=True)
+        or _safe_exists(scan_root, "src/app", is_dir=True)
+    ):
+        _append_unique(state.conventions, "Next.js App Router")
+
+
+def _detect_maven_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    pom_xml = _safe_read_file(scan_root, "pom.xml")
+    if not pom_xml:
+        return
+
+    _append_unique(state.manifests, "pom.xml")
+    _append_unique(state.langs, "Kotlin" if "kotlin-stdlib" in pom_xml else "Java")
+    _append_unique(state.build_tools, "Maven")
+    _append_unique(state.pkg_mgrs, "maven")
+    if _safe_exists(scan_root, "mvnw") or _safe_exists(scan_root, "mvnw.cmd"):
+        state.build_wrapper = "mvnw"
+    mw = _safe_read_file(scan_root, ".mvn/wrapper/maven-wrapper.properties", max_bytes=4096) or ""
+    m_mv = re.search(r"apache-maven-([0-9.]+)", mw)
+    if m_mv:
+        state.build_tool_version = m_mv.group(1)
+    m_jv = re.search(r"<(?:java\.version|maven\.compiler\.release)>\s*([^<\s]+)\s*<", pom_xml)
+    if m_jv:
+        _record_version(
+            state.versions, "java", version=m_jv.group(1), declared=m_jv.group(1), source="pom.xml"
+        )
+    m_sb = re.search(
+        r"spring-boot-(?:starter-parent|dependencies).*?<version>\s*([^<\s]+)\s*</version>",
+        pom_xml,
+        re.DOTALL,
+    )
+    if m_sb:
+        _append_unique(state.fws, "Spring Boot")
+        _record_version(
+            state.versions,
+            "spring-boot",
+            version=m_sb.group(1),
+            declared=m_sb.group(1),
+            source="pom.xml",
+            pinned=True,
+        )
+    if "junit-jupiter" in pom_xml or "spring-boot-starter-test" in pom_xml:
+        _append_unique(state.test_fws, "JUnit 5")
+    for mod in re.findall(r"<module>\s*([^<\s]+)\s*</module>", pom_xml)[:10]:
+        _append_unique(state.monorepo, mod)
+
+
+def _detect_gradle_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    gradle_kts = _safe_read_file(scan_root, "build.gradle.kts")
+    gradle_groovy = _safe_read_file(scan_root, "build.gradle")
+    g_file = "build.gradle.kts" if gradle_kts else ("build.gradle" if gradle_groovy else "")
+    g_text = gradle_kts or gradle_groovy
+    if not (g_text and g_file):
+        return
+
+    _append_unique(state.manifests, g_file)
+    _append_unique(
+        state.langs,
+        "Kotlin" if ("kotlin(" in g_text or "org.jetbrains.kotlin" in g_text) else "Java",
+    )
+    _append_unique(
+        state.build_tools,
+        "Gradle (Kotlin DSL)" if g_file.endswith(".kts") else "Gradle (Groovy DSL)",
+    )
+    _append_unique(state.pkg_mgrs, "gradle")
+    if _safe_exists(scan_root, "gradlew") or _safe_exists(scan_root, "gradlew.bat"):
+        state.build_wrapper = "gradlew"
+    gw = (
+        _safe_read_file(scan_root, "gradle/wrapper/gradle-wrapper.properties", max_bytes=4096) or ""
+    )
+    m_gv = re.search(r"gradle-([0-9.]+)-(?:bin|all)\.zip", gw)
+    if m_gv:
+        state.build_tool_version = m_gv.group(1)
+    libs_toml = _safe_read_file(scan_root, "gradle/libs.versions.toml") or ""
+    if libs_toml:
+        _append_unique(state.manifests, "gradle/libs.versions.toml")
+    m_sb = re.search(
+        r'org\.springframework\.boot["\']?\s*(?:version|\s)\s*["\']([^"\']+)["\']', g_text
+    )
+    sb_v = m_sb.group(1) if m_sb else ""
+    if not sb_v and libs_toml:
+        m_cat = re.search(r'spring[-_]?boot\s*=\s*"([^"]+)"', libs_toml, re.IGNORECASE)
+        if m_cat:
+            sb_v = m_cat.group(1)
+    if sb_v:
+        _append_unique(state.fws, "Spring Boot")
+        _record_version(
+            state.versions,
+            "spring-boot",
+            version=sb_v,
+            declared=sb_v,
+            source=g_file if m_sb else "gradle/libs.versions.toml",
+            pinned=True,
+        )
+    if "useJUnitPlatform" in g_text or "junit-jupiter" in g_text:
+        _append_unique(state.test_fws, "JUnit 5")
+
+
+def _detect_go_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    go_mod = _safe_read_file(scan_root, "go.mod")
+    if not go_mod:
+        return
+
+    _append_unique(state.manifests, "go.mod")
+    _append_unique(state.langs, "Go")
+    _append_unique(state.build_tools, "Go Modules")
+    _append_unique(state.pkg_mgrs, "go")
+    _append_unique(state.test_fws, "go test")
+    m_go = re.search(r"^go\s+([0-9.]+)", go_mod, re.MULTILINE)
+    if m_go:
+        _record_version(
+            state.versions,
+            "go",
+            version=m_go.group(1),
+            declared=m_go.group(1),
+            source="go.mod",
+            pinned=True,
+        )
+    for mod_p, disp, slug in _FALLBACK_GO_FRAMEWORKS:
+        m_d = re.search(re.escape(mod_p) + r"(?:/v\d+)?\s+v?([0-9][^\s]*)", go_mod)
+        if m_d:
+            _append_unique(state.fws, disp)
+            _record_version(
+                state.versions,
+                slug,
+                version=m_d.group(1),
+                declared=m_d.group(1),
+                source="go.mod",
+                pinned=True,
+            )
+    if "github.com/stretchr/testify" in go_mod:
+        _append_unique(state.test_fws, "testify")
+    if _safe_exists(scan_root, ".golangci.yml") or _safe_exists(scan_root, ".golangci.yaml"):
+        _append_unique(state.linters, "golangci-lint")
+
+
+def _detect_rust_stack(scan_root: Path, state: _StaticDiscoveryState) -> None:
+    cargo_toml = _safe_read_file(scan_root, "Cargo.toml")
+    if not cargo_toml:
+        return
+
+    _append_unique(state.manifests, "Cargo.toml")
+    _append_unique(state.langs, "Rust")
+    _append_unique(state.build_tools, "Cargo")
+    _append_unique(state.pkg_mgrs, "cargo")
+    _append_unique(state.test_fws, "cargo test")
+    m_rv = re.search(r'rust-version\s*=\s*["\']([^"\']+)["\']', cargo_toml)
+    if m_rv:
+        _record_version(
+            state.versions,
+            "rust",
+            version=m_rv.group(1),
+            declared=m_rv.group(1),
+            source="Cargo.toml",
+        )
+    m_ed = re.search(r'edition\s*=\s*["\']([^"\']+)["\']', cargo_toml)
+    if m_ed:
+        _append_unique(state.conventions, f"Rust edition {m_ed.group(1)}")
+    c_lock = _safe_read_file(scan_root, "Cargo.lock", max_bytes=_MAX_LOCKFILE_BYTES) or ""
+    c_vers = (
+        _parse_toml_lock(c_lock, {p for p, _, _ in _FALLBACK_RUST_FRAMEWORKS}) if c_lock else {}
+    )
+    if c_lock:
+        _append_unique(state.manifests, "Cargo.lock")
+    for pkg, disp, slug in _FALLBACK_RUST_FRAMEWORKS:
+        if re.search(rf"^\s*{re.escape(pkg)}\s*=", cargo_toml, re.MULTILINE) or pkg in c_vers:
+            _append_unique(state.fws, disp)
+            pv = c_vers.get(pkg, "")
+            _record_version(
+                state.versions,
+                slug,
+                version=pv,
+                declared=pv,
+                source="Cargo.lock" if pv else "Cargo.toml",
+                pinned=bool(pv),
+            )
+
+
+def _detect_dotnet_stack(
+    scan_root: Path, snapshot: Dict[str, Any], state: _StaticDiscoveryState
+) -> None:
+    csproj = [
+        f for f in snapshot.get("config_files") or [] if f.endswith(".csproj") and "/" not in f
+    ]
+    if not (csproj or _safe_exists(scan_root, "global.json")):
+        return
+
+    _append_unique(state.langs, "C#")
+    _append_unique(state.build_tools, ".NET SDK")
+    _append_unique(state.pkg_mgrs, "nuget")
+    for cf in csproj[:2]:
+        _append_unique(state.manifests, cf)
+        ct = _safe_read_file(scan_root, cf) or ""
+        if "AspNetCore" in ct or "Microsoft.NET.Sdk.Web" in ct:
+            _append_unique(state.fws, "ASP.NET Core")
+        if "xunit" in ct.lower():
+            _append_unique(state.test_fws, "xUnit")
+
+
+def _count_languages_by_extension(ext_counts: Dict[str, int]) -> Dict[str, int]:
+    lang_counts: Dict[str, int] = {}
+    for ext, cnt in ext_counts.items():
+        lang = _EXT_TO_LANGUAGE.get(ext)
+        if lang:
+            lang_counts[lang] = lang_counts.get(lang, 0) + cnt
+    return lang_counts
+
+
+def _rank_polyglot_stack(state: _StaticDiscoveryState, ext_counts: Dict[str, int]) -> None:
+    """Rank primary language and framework by manifest, framework, and file-count signals."""
+    if len(state.langs) <= 1:
+        return
+
+    lang_file_counts = _count_languages_by_extension(ext_counts)
+    mset = set(state.manifests)
+    manifest_bonuses = (
+        ({"Python"}, ("pyproject.toml",)),
+        ({"TypeScript", "JavaScript"}, ("package.json",)),
+        ({"Java", "Kotlin"}, ("pom.xml", "build.gradle.kts", "build.gradle")),
+        ({"Go"}, ("go.mod",)),
+        ({"Rust"}, ("Cargo.toml",)),
+    )
+
+    def _score(lang: str) -> Tuple[int, int]:
+        score = 5 if any(lang in _FRAMEWORK_LANG_MAP.get(fw, ()) for fw in state.fws) else 0
+        for lang_group, expected_manifests in manifest_bonuses:
+            if lang in lang_group and any(m in mset for m in expected_manifests):
+                score += 3
+                break
+        if lang in ("Java", "Kotlin") and state.build_wrapper in ("gradlew", "mvnw"):
+            score += 2
+        file_count = lang_file_counts.get(lang, 0)
+        return (score + min(4, file_count), file_count)
+
+    orig = {lg: i for i, lg in enumerate(state.langs)}
+    state.langs.sort(key=lambda lg: (-_score(lg)[0], -_score(lg)[1], orig[lg]))
+    if len(state.fws) > 1:
+        primary_lang = state.langs[0]
+        fw_orig = {fw: i for i, fw in enumerate(state.fws)}
+        state.fws.sort(
+            key=lambda fw: (
+                0 if primary_lang in _FRAMEWORK_LANG_MAP.get(fw, ()) else 1,
+                fw_orig[fw],
+            )
+        )
+
+
 def _fallback_static_discovery(scan_root: Path, snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """Compact deterministic manifest/lockfile fallback for offline or mocked runs."""
     if snapshot.get("is_empty"):
         return {}
 
-    langs: List[str] = []
-    fws: List[str] = []
-    build_tools: List[str] = []
-    pkg_mgrs: List[str] = []
-    bundlers: List[str] = []
-    test_fws: List[str] = []
-    linters: List[str] = []
-    conventions: List[str] = []
-    manifests: List[str] = []
-    monorepo: List[str] = []
-    versions: Dict[str, Dict[str, str]] = {}
-    build_tool_version = ""
-    build_wrapper = ""
+    state = _StaticDiscoveryState()
+    _detect_python_stack(scan_root, state)
+    _detect_js_ts_stack(scan_root, state)
+    _detect_maven_stack(scan_root, state)
+    _detect_gradle_stack(scan_root, state)
+    _detect_go_stack(scan_root, state)
+    _detect_rust_stack(scan_root, state)
+    _detect_dotnet_stack(scan_root, snapshot, state)
 
-    # Python
-    pyproject = _safe_read_file(scan_root, "pyproject.toml")
-    req_txt = _safe_read_file(scan_root, "requirements.txt")
-    if pyproject or req_txt or _safe_exists(scan_root, ".python-version"):
-        _append_unique(langs, "Python")
-        py_deps: Dict[str, str] = {}
-        if pyproject:
-            _append_unique(manifests, "pyproject.toml")
-            try:
-                parsed_py = tomllib.loads(pyproject)
-            except Exception:
-                parsed_py = {}
-            req_py = str(
-                (parsed_py.get("project") or {}).get("requires-python")
-                or parsed_py.get("requires-python")
-                or ""
-            ).strip()
-            if req_py:
-                _record_version(versions, "python", declared=req_py, source="pyproject.toml")
-            raw_dep_lists: List[Any] = list(
-                (parsed_py.get("project") or {}).get("dependencies") or []
-            )
-            for grp in (parsed_py.get("dependency-groups") or {}).values():
-                if isinstance(grp, list):
-                    raw_dep_lists.extend(grp)
-            for item in raw_dep_lists:
-                m = re.match(
-                    r"^([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(.*)$", str(item).split(";")[0].strip()
-                )
-                if m:
-                    py_deps.setdefault(m.group(1).lower().replace("_", "-"), m.group(2).strip())
-            tools = parsed_py.get("tool") or {}
-            for l_name in ("ruff", "mypy", "bandit", "flake8", "black"):
-                if l_name in tools or l_name in py_deps:
-                    _append_unique(linters, l_name)
-            if "pytest" in tools or "pytest" in py_deps:
-                _append_unique(test_fws, "pytest")
-        if req_txt:
-            _append_unique(manifests, "requirements.txt")
-            for ln in req_txt.splitlines():
-                ln = ln.strip()
-                if ln and not ln.startswith("#"):
-                    m = re.match(r"^([A-Za-z0-9_.\-]+)\s*(.*)$", ln.split(";")[0])
-                    if m:
-                        py_deps.setdefault(m.group(1).lower().replace("_", "-"), m.group(2).strip())
-        py_lock_vers: Dict[str, str] = {}
-        py_lock_src = ""
-        for lf, pm in (("uv.lock", "uv"), ("poetry.lock", "poetry")):
-            lf_text = _safe_read_file(scan_root, lf, max_bytes=_MAX_LOCKFILE_BYTES)
-            if lf_text:
-                _append_unique(manifests, lf)
-                _append_unique(pkg_mgrs, pm)
-                _append_unique(build_tools, pm)
-                py_lock_vers = _parse_toml_lock(
-                    lf_text, {p for p, _, _ in _FALLBACK_PY_FRAMEWORKS} | {"pytest"} | set(py_deps)
-                )
-                py_lock_src = lf
-                break
-        if not pkg_mgrs:
-            _append_unique(pkg_mgrs, "pip")
-        for pkg, disp, slug in _FALLBACK_PY_FRAMEWORKS:
-            if pkg in py_deps or pkg in py_lock_vers:
-                _append_unique(fws, disp)
-                pv = py_lock_vers.get(pkg, "")
-                _record_version(
-                    versions,
-                    slug,
-                    version=pv,
-                    declared=py_deps.get(pkg, pv),
-                    source=py_lock_src or ("pyproject.toml" if pyproject else "requirements.txt"),
-                    pinned=bool(pv),
-                )
-        if _safe_exists(scan_root, "src", is_dir=True):
-            _append_unique(conventions, "src/ layout")
-
-    # JS / TS
-    pkg_json = _safe_read_file(scan_root, "package.json")
-    has_tsconfig = _safe_exists(scan_root, "tsconfig.json")
-    if pkg_json or has_tsconfig:
-        if pkg_json:
-            _append_unique(manifests, "package.json")
-        if has_tsconfig:
-            _append_unique(manifests, "tsconfig.json")
-        try:
-            pdata = json.loads(pkg_json) if pkg_json else {}
-        except ValueError:
-            pdata = {}
-        js_deps: Dict[str, str] = {}
-        if isinstance(pdata, dict):
-            if isinstance(pdata.get("engines"), dict) and pdata["engines"].get("node"):
-                _record_version(
-                    versions,
-                    "nodejs",
-                    declared=str(pdata["engines"]["node"]),
-                    source="package.json",
-                )
-            for sec in ("dependencies", "devDependencies"):
-                if isinstance(pdata.get(sec), dict):
-                    for k, v in pdata[sec].items():
-                        js_deps.setdefault(str(k), str(v))
-            ws = pdata.get("workspaces")
-            if ws:
-                _append_unique(conventions, "monorepo workspaces")
-                pats = (
-                    ws
-                    if isinstance(ws, list)
-                    else (ws.get("packages", []) if isinstance(ws, dict) else [])
-                )
-                for pat in pats:
-                    if isinstance(pat, str) and pat.endswith("/*"):
-                        parent = scan_root / pat[:-2]
-                        if _is_contained(scan_root, parent) and parent.is_dir():
-                            for ch in sorted(parent.iterdir()):
-                                if (
-                                    ch.is_dir()
-                                    and ch.name not in _IGNORED_DIRS
-                                    and _is_contained(scan_root, ch)
-                                ):
-                                    _append_unique(
-                                        monorepo, ch.resolve().relative_to(scan_root).as_posix()
-                                    )
-        is_ts = has_tsconfig or "typescript" in js_deps
-        _append_unique(langs, "TypeScript" if is_ts else "JavaScript")
-        if is_ts:
-            _append_unique(conventions, "TypeScript")
-        wanted_js = {p for p, _, _ in _FALLBACK_JS_FRAMEWORKS} | {
-            "typescript",
-            "vite",
-            "jest",
-            "vitest",
-            "@playwright/test",
-            "eslint",
-        }
-        js_lock, js_lock_src, js_pm = _parse_js_lock(scan_root, wanted_js)
-        if js_lock_src:
-            _append_unique(manifests, js_lock_src)
-        _append_unique(pkg_mgrs, js_pm or "npm")
-        for pkg, disp, slug in _FALLBACK_JS_FRAMEWORKS:
-            if pkg in js_deps or pkg in js_lock:
-                _append_unique(fws, disp)
-                pv = js_lock.get(pkg, "")
-                _record_version(
-                    versions,
-                    slug,
-                    version=pv,
-                    declared=js_deps.get(pkg, pv),
-                    source=js_lock_src or "package.json",
-                    pinned=bool(pv),
-                )
-        if "typescript" in js_deps or "typescript" in js_lock:
-            pv = js_lock.get("typescript", "")
-            _record_version(
-                versions,
-                "typescript",
-                version=pv,
-                declared=js_deps.get("typescript", pv),
-                source=js_lock_src or "package.json",
-                pinned=bool(pv),
-            )
-        if "vite" in js_deps or "vite" in js_lock:
-            _append_unique(bundlers, "Vite")
-            pv = js_lock.get("vite", "")
-            _record_version(
-                versions,
-                "vite",
-                version=pv,
-                declared=js_deps.get("vite", pv),
-                source=js_lock_src or "package.json",
-                pinned=bool(pv),
-            )
-        for k, nm in (("vitest", "Vitest"), ("jest", "Jest"), ("@playwright/test", "Playwright")):
-            if k in js_deps or k in js_lock:
-                _append_unique(test_fws, nm)
-        if "eslint" in js_deps:
-            _append_unique(linters, "eslint")
-        if "Next.js" in fws and (
-            _safe_exists(scan_root, "app", is_dir=True)
-            or _safe_exists(scan_root, "src/app", is_dir=True)
-        ):
-            _append_unique(conventions, "Next.js App Router")
-
-    # Java / Kotlin (Maven & Gradle)
-    pom_xml = _safe_read_file(scan_root, "pom.xml")
-    gradle_kts = _safe_read_file(scan_root, "build.gradle.kts")
-    gradle_groovy = _safe_read_file(scan_root, "build.gradle")
-    if pom_xml:
-        _append_unique(manifests, "pom.xml")
-        _append_unique(langs, "Kotlin" if "kotlin-stdlib" in pom_xml else "Java")
-        _append_unique(build_tools, "Maven")
-        _append_unique(pkg_mgrs, "maven")
-        if _safe_exists(scan_root, "mvnw") or _safe_exists(scan_root, "mvnw.cmd"):
-            build_wrapper = "mvnw"
-        mw = (
-            _safe_read_file(scan_root, ".mvn/wrapper/maven-wrapper.properties", max_bytes=4096)
-            or ""
-        )
-        m_mv = re.search(r"apache-maven-([0-9.]+)", mw)
-        if m_mv:
-            build_tool_version = m_mv.group(1)
-        m_jv = re.search(r"<(?:java\.version|maven\.compiler\.release)>\s*([^<\s]+)\s*<", pom_xml)
-        if m_jv:
-            _record_version(
-                versions, "java", version=m_jv.group(1), declared=m_jv.group(1), source="pom.xml"
-            )
-        m_sb = re.search(
-            r"spring-boot-(?:starter-parent|dependencies).*?<version>\s*([^<\s]+)\s*</version>",
-            pom_xml,
-            re.DOTALL,
-        )
-        if m_sb:
-            _append_unique(fws, "Spring Boot")
-            _record_version(
-                versions,
-                "spring-boot",
-                version=m_sb.group(1),
-                declared=m_sb.group(1),
-                source="pom.xml",
-                pinned=True,
-            )
-        if "junit-jupiter" in pom_xml or "spring-boot-starter-test" in pom_xml:
-            _append_unique(test_fws, "JUnit 5")
-        for mod in re.findall(r"<module>\s*([^<\s]+)\s*</module>", pom_xml)[:10]:
-            _append_unique(monorepo, mod)
-
-    g_file = "build.gradle.kts" if gradle_kts else ("build.gradle" if gradle_groovy else "")
-    g_text = gradle_kts or gradle_groovy
-    if g_text and g_file:
-        _append_unique(manifests, g_file)
-        _append_unique(
-            langs, "Kotlin" if ("kotlin(" in g_text or "org.jetbrains.kotlin" in g_text) else "Java"
-        )
-        _append_unique(
-            build_tools, "Gradle (Kotlin DSL)" if g_file.endswith(".kts") else "Gradle (Groovy DSL)"
-        )
-        _append_unique(pkg_mgrs, "gradle")
-        if _safe_exists(scan_root, "gradlew") or _safe_exists(scan_root, "gradlew.bat"):
-            build_wrapper = "gradlew"
-        gw = (
-            _safe_read_file(scan_root, "gradle/wrapper/gradle-wrapper.properties", max_bytes=4096)
-            or ""
-        )
-        m_gv = re.search(r"gradle-([0-9.]+)-(?:bin|all)\.zip", gw)
-        if m_gv:
-            build_tool_version = m_gv.group(1)
-        libs_toml = _safe_read_file(scan_root, "gradle/libs.versions.toml") or ""
-        if libs_toml:
-            _append_unique(manifests, "gradle/libs.versions.toml")
-        m_sb = re.search(
-            r'org\.springframework\.boot["\']?\s*(?:version|\s)\s*["\']([^"\']+)["\']', g_text
-        )
-        sb_v = m_sb.group(1) if m_sb else ""
-        if not sb_v and libs_toml:
-            m_cat = re.search(r'spring[-_]?boot\s*=\s*"([^"]+)"', libs_toml, re.IGNORECASE)
-            if m_cat:
-                sb_v = m_cat.group(1)
-        if sb_v:
-            _append_unique(fws, "Spring Boot")
-            _record_version(
-                versions,
-                "spring-boot",
-                version=sb_v,
-                declared=sb_v,
-                source=g_file if m_sb else "gradle/libs.versions.toml",
-                pinned=True,
-            )
-        if "useJUnitPlatform" in g_text or "junit-jupiter" in g_text:
-            _append_unique(test_fws, "JUnit 5")
-
-    # Go
-    go_mod = _safe_read_file(scan_root, "go.mod")
-    if go_mod:
-        _append_unique(manifests, "go.mod")
-        _append_unique(langs, "Go")
-        _append_unique(build_tools, "Go Modules")
-        _append_unique(pkg_mgrs, "go")
-        _append_unique(test_fws, "go test")
-        m_go = re.search(r"^go\s+([0-9.]+)", go_mod, re.MULTILINE)
-        if m_go:
-            _record_version(
-                versions,
-                "go",
-                version=m_go.group(1),
-                declared=m_go.group(1),
-                source="go.mod",
-                pinned=True,
-            )
-        for mod_p, disp, slug in _FALLBACK_GO_FRAMEWORKS:
-            m_d = re.search(re.escape(mod_p) + r"(?:/v\d+)?\s+v?([0-9][^\s]*)", go_mod)
-            if m_d:
-                _append_unique(fws, disp)
-                _record_version(
-                    versions,
-                    slug,
-                    version=m_d.group(1),
-                    declared=m_d.group(1),
-                    source="go.mod",
-                    pinned=True,
-                )
-        if "github.com/stretchr/testify" in go_mod:
-            _append_unique(test_fws, "testify")
-        if _safe_exists(scan_root, ".golangci.yml") or _safe_exists(scan_root, ".golangci.yaml"):
-            _append_unique(linters, "golangci-lint")
-
-    # Rust
-    cargo_toml = _safe_read_file(scan_root, "Cargo.toml")
-    if cargo_toml:
-        _append_unique(manifests, "Cargo.toml")
-        _append_unique(langs, "Rust")
-        _append_unique(build_tools, "Cargo")
-        _append_unique(pkg_mgrs, "cargo")
-        _append_unique(test_fws, "cargo test")
-        m_rv = re.search(r'rust-version\s*=\s*["\']([^"\']+)["\']', cargo_toml)
-        if m_rv:
-            _record_version(
-                versions, "rust", version=m_rv.group(1), declared=m_rv.group(1), source="Cargo.toml"
-            )
-        m_ed = re.search(r'edition\s*=\s*["\']([^"\']+)["\']', cargo_toml)
-        if m_ed:
-            _append_unique(conventions, f"Rust edition {m_ed.group(1)}")
-        c_lock = _safe_read_file(scan_root, "Cargo.lock", max_bytes=_MAX_LOCKFILE_BYTES) or ""
-        c_vers = (
-            _parse_toml_lock(c_lock, {p for p, _, _ in _FALLBACK_RUST_FRAMEWORKS}) if c_lock else {}
-        )
-        if c_lock:
-            _append_unique(manifests, "Cargo.lock")
-        for pkg, disp, slug in _FALLBACK_RUST_FRAMEWORKS:
-            if re.search(rf"^\s*{re.escape(pkg)}\s*=", cargo_toml, re.MULTILINE) or pkg in c_vers:
-                _append_unique(fws, disp)
-                pv = c_vers.get(pkg, "")
-                _record_version(
-                    versions,
-                    slug,
-                    version=pv,
-                    declared=pv,
-                    source="Cargo.lock" if pv else "Cargo.toml",
-                    pinned=bool(pv),
-                )
-
-    # .NET / C#
-    csproj = [
-        f for f in snapshot.get("config_files") or [] if f.endswith(".csproj") and "/" not in f
-    ]
-    if csproj or _safe_exists(scan_root, "global.json"):
-        _append_unique(langs, "C#")
-        _append_unique(build_tools, ".NET SDK")
-        _append_unique(pkg_mgrs, "nuget")
-        for cf in csproj[:2]:
-            _append_unique(manifests, cf)
-            ct = _safe_read_file(scan_root, cf) or ""
-            if "AspNetCore" in ct or "Microsoft.NET.Sdk.Web" in ct:
-                _append_unique(fws, "ASP.NET Core")
-            if "xunit" in ct.lower():
-                _append_unique(test_fws, "xUnit")
-
-    # Source extension fallback when no manifest matched
     ext_counts: Dict[str, int] = snapshot.get("file_type_counts") or {}
-    if not langs:
-        lang_counts: Dict[str, int] = {}
-        for ext, cnt in ext_counts.items():
-            lang = _EXT_TO_LANGUAGE.get(ext)
-            if lang:
-                lang_counts[lang] = lang_counts.get(lang, 0) + cnt
+    if not state.langs:
+        lang_counts = _count_languages_by_extension(ext_counts)
         for lang, _ in sorted(lang_counts.items(), key=lambda kv: (-kv[1], kv[0])):
-            _append_unique(langs, lang)
+            _append_unique(state.langs, lang)
 
-    if not langs and not manifests:
+    if not state.langs and not state.manifests:
         return {}
 
-    # Signal-rank primary language/framework in polyglot repos
-    if len(langs) > 1:
-        lang_file_counts: Dict[str, int] = {}
-        for ext, cnt in ext_counts.items():
-            lang = _EXT_TO_LANGUAGE.get(ext)
-            if lang:
-                lang_file_counts[lang] = lang_file_counts.get(lang, 0) + cnt
-        mset = set(manifests)
+    _rank_polyglot_stack(state, ext_counts)
 
-        def _score(lang: str) -> Tuple[int, int]:
-            s = 5 if any(lang in _FRAMEWORK_LANG_MAP.get(fw, ()) for fw in fws) else 0
-            if lang == "Python" and "pyproject.toml" in mset:
-                s += 3
-            elif lang in ("TypeScript", "JavaScript") and "package.json" in mset:
-                s += 3
-            elif lang in ("Java", "Kotlin") and any(
-                m in mset for m in ("pom.xml", "build.gradle.kts", "build.gradle")
-            ):
-                s += 3
-            elif lang == "Go" and "go.mod" in mset:
-                s += 3
-            elif lang == "Rust" and "Cargo.toml" in mset:
-                s += 3
-            if lang in ("Java", "Kotlin") and build_wrapper in ("gradlew", "mvnw"):
-                s += 2
-            fc = lang_file_counts.get(lang, 0)
-            return (s + min(4, fc), fc)
-
-        orig = {lg: i for i, lg in enumerate(langs)}
-        langs.sort(key=lambda lg: (-_score(lg)[0], -_score(lg)[1], orig[lg]))
-        if len(fws) > 1:
-            p_lang = langs[0]
-            fw_orig = {fw: i for i, fw in enumerate(fws)}
-            fws.sort(
-                key=lambda fw: (0 if p_lang in _FRAMEWORK_LANG_MAP.get(fw, ()) else 1, fw_orig[fw])
-            )
-
-    primary_lang = langs[0] if langs else ""
-    primary_fw = fws[0] if fws else ""
+    primary_lang = state.langs[0] if state.langs else ""
+    primary_fw = state.fws[0] if state.fws else ""
     lk = normalize_tech_key(primary_lang)
     l_meta: Dict[str, str] = (
-        versions.get(lk)
-        or (versions.get("nodejs") if lk in ("typescript", "javascript") else None)
+        state.versions.get(lk)
+        or (state.versions.get("nodejs") if lk in ("typescript", "javascript") else None)
         or {}
     )
-    fw_meta: Dict[str, str] = versions.get(normalize_tech_key(primary_fw)) or {}
+    fw_meta: Dict[str, str] = state.versions.get(normalize_tech_key(primary_fw)) or {}
 
     ctx: Dict[str, Any] = {
         "is_greenfield": False,
         "discovered_by": "static_fallback",
         "language": primary_lang,
-        "languages": langs[:3],
+        "languages": state.langs[:3],
         "language_version": str(l_meta.get("version") or l_meta.get("declared") or "").strip(),
         "framework": primary_fw,
-        "frameworks": fws[:3],
+        "frameworks": state.fws[:3],
         "framework_version": str(fw_meta.get("version") or fw_meta.get("declared") or "").strip(),
-        "build_tool": build_tools[0] if build_tools else "",
-        "build_tool_version": build_tool_version,
-        "build_wrapper": build_wrapper,
-        "package_manager": pkg_mgrs[0] if pkg_mgrs else "",
-        "bundler": bundlers[0] if bundlers else "",
-        "test_framework": test_fws[0] if test_fws else "",
-        "test_frameworks": test_fws[:3],
-        "linters": linters[:5],
-        "conventions": conventions[:5],
-        "source_manifests": manifests[:12],
-        "versions": versions,
+        "build_tool": state.build_tools[0] if state.build_tools else "",
+        "build_tool_version": state.build_tool_version,
+        "build_wrapper": state.build_wrapper,
+        "package_manager": state.pkg_mgrs[0] if state.pkg_mgrs else "",
+        "bundler": state.bundlers[0] if state.bundlers else "",
+        "test_framework": state.test_fws[0] if state.test_fws else "",
+        "test_frameworks": state.test_fws[:3],
+        "linters": state.linters[:5],
+        "conventions": state.conventions[:5],
+        "source_manifests": state.manifests[:12],
+        "versions": state.versions,
     }
-    if monorepo:
-        ctx["monorepo_packages"] = monorepo[:10]
+    if state.monorepo:
+        ctx["monorepo_packages"] = state.monorepo[:10]
     return ctx
 
 
