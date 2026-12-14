@@ -314,33 +314,20 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         self.assertEqual(len(seen_timeouts), 2)
         self.assertGreaterEqual(seen_timeouts[1], 600.0)
 
-    def test_cli_fallback_passes_think_flag_and_retries_without_on_error(self):
-        cmds = []
-
-        def fake_run(cmd, **kwargs):
-            cmds.append(cmd)
-            res = mock.MagicMock()
-            if len(cmds) == 1:
-                res.returncode = 1
-                res.stdout = ""
-                res.stderr = "unknown flag: --think"
-            else:
-                res.returncode = 0
-                res.stdout = "cli ok"
-                res.stderr = ""
-            return res
-
+    def test_http_unreachable_logs_error_without_spawning_cli(self):
         client = LocalGemmaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with (
             mock.patch("urllib.request.urlopen", side_effect=OSError("http down")),
-            mock.patch("subprocess.run", side_effect=fake_run),
+            mock.patch("subprocess.run") as run_mock,
+            self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
+            self.assertRaises(RuntimeError) as ctx,
         ):
-            out = client.generate("hello", think="low")
+            client.generate("hello", think="low")
 
-        self.assertEqual(out, "cli ok")
-        self.assertIn("--think=low", cmds[0])
-        self.assertNotIn("--think=low", cmds[1])
+        run_mock.assert_not_called()
+        self.assertIn("Ollama is not running", str(ctx.exception))
+        self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
 
     def test_base_agent_forwards_role_and_phase_think_to_local_gemma(self):
         client = LocalGemmaClient()

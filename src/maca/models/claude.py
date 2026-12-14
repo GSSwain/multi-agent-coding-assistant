@@ -2,10 +2,11 @@ import json
 import urllib.error
 import urllib.request
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 from maca import maca_config as config
 from maca.model_knowledge import resolve_model_knowledge_cutoff
+from maca.schemas import to_claude_json_schema
 
 
 class ClaudeClient:
@@ -25,7 +26,7 @@ class ClaudeClient:
             env_override=getattr(config, "MODEL_KNOWLEDGE_CUTOFF", "") or None,
         )
 
-    def generate(self, prompt, system_instruction=""):
+    def generate(self, prompt, system_instruction="", *, response_schema: Optional[Any] = None):
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
@@ -33,7 +34,7 @@ class ClaudeClient:
 
         url = "https://api.anthropic.com/v1/messages"
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 4096,
             "messages": [{"role": "user", "content": prompt}],
@@ -41,6 +42,15 @@ class ClaudeClient:
 
         if system_instruction:
             payload["system"] = system_instruction
+
+        claude_schema = to_claude_json_schema(response_schema)
+        if claude_schema is not None:
+            payload["output_config"] = {
+                "format": {
+                    "type": "json_schema",
+                    "schema": claude_schema,
+                }
+            }
 
         headers = {
             "Content-Type": "application/json",
@@ -58,19 +68,17 @@ class ClaudeClient:
         except ImportError:
             ssl_context = ssl.create_default_context()
 
-        try:
+        def _post_claude(body: dict[str, Any]) -> str:
             req = urllib.request.Request(
                 url,
-                data=json.dumps(payload).encode("utf-8"),
+                data=json.dumps(body).encode("utf-8"),
                 headers=headers,
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=self.timeout, context=ssl_context) as response:
                 res = json.loads(response.read().decode("utf-8"))
-                # Extract response text from the Messages API response
                 content_blocks = res.get("content", [])
                 if content_blocks:
-                    # Concatenate all text blocks
                     texts = [
                         block.get("text", "")
                         for block in content_blocks
@@ -79,6 +87,15 @@ class ClaudeClient:
                     if texts:
                         return "\n".join(texts)
                 return "Error: Empty response from Claude."
+
+        try:
+            try:
+                return _post_claude(payload)
+            except urllib.error.HTTPError as e:
+                if e.code == 400 and "output_config" in payload:
+                    payload.pop("output_config", None)
+                    return _post_claude(payload)
+                raise
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")
             try:

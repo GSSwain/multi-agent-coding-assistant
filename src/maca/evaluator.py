@@ -2,7 +2,9 @@ import time
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
+from maca.models.adk_bridge import run_adk_structured_agent
 from maca.models.local_gemma import LocalGemmaClient
+from maca.schemas import TaskClassificationInput, TaskClassificationOutput
 from maca.thinking_policy import resolve_thinking_level
 
 FRAMEWORK_KEYWORDS = [
@@ -51,12 +53,12 @@ class ComplexityEvaluator:
         prompt_lower = prompt.lower()
         is_framework_task = any(kw in prompt_lower for kw in FRAMEWORK_KEYWORDS)
 
-        # 1. Try evaluating with local Gemma
+        # 1. Try evaluating with local Gemma via ADK input_schema + output_schema
         try:
             system_instruction = (
-                "You are an AI task routing agent. Classify the user task into one of the following complexity levels: "
+                "You are an AI task routing agent. Classify the user task into one of: "
                 "SIMPLE, MEDIUM, COMPLEX, VERY_COMPLEX. "
-                "Respond with EXACTLY ONE WORD from those four choices, nothing else."
+                'Return ONLY valid JSON matching {"complexity": "...", "reason": "..."}.'
             )
             gemma_prompt = (
                 "Categories:\n"
@@ -65,8 +67,7 @@ class ComplexityEvaluator:
                 "- COMPLEX: Application frameworks (Spring Boot, Django, React, NestJS, Rails), multi-file projects, third-party libraries/build tools (Maven, Gradle, npm), APIs, DB integration, web servers, scrapers.\n"
                 "- VERY_COMPLEX: Multi-threaded DB from scratch, AST parser, distributed system, cryptography, compilers.\n\n"
                 "Rule: Any task requesting an application framework project (e.g. Spring Boot, Django, Rails, React) or build scaffolding (Maven, Gradle, npm) is COMPLEX, never SIMPLE, even for hello-world or starter apps.\n\n"
-                f"Task: {prompt}\n\n"
-                "Classification (SIMPLE, MEDIUM, COMPLEX, or VERY_COMPLEX):"
+                f"Input JSON: {TaskClassificationInput(task_description=prompt, is_framework_hint=is_framework_task).model_dump_json()}"
             )
             think_level = resolve_thinking_level(
                 "ComplexityEvaluator",
@@ -75,16 +76,19 @@ class ComplexityEvaluator:
                 adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
             )
             t0 = time.monotonic()
-            if isinstance(self.gemma_client, LocalGemmaClient) and think_level is not None:
-                response = (
-                    self.gemma_client.generate(gemma_prompt, system_instruction, think=think_level)
-                    .strip()
-                    .upper()
-                )
-            else:
-                response = (
-                    self.gemma_client.generate(gemma_prompt, system_instruction).strip().upper()
-                )
+            parsed_out, raw_response = run_adk_structured_agent(
+                name="ComplexityEvaluator",
+                client=self.gemma_client,
+                system_instruction=system_instruction,
+                input_schema=TaskClassificationInput,
+                output_schema=TaskClassificationOutput,
+                input_data=TaskClassificationInput(
+                    task_description=prompt,
+                    is_framework_hint=is_framework_task,
+                ),
+                rendered_prompt=gemma_prompt,
+                think=think_level,
+            )
             active_tc = get_active_task_context()
             if active_tc is not None:
                 active_tc.record_model_call(
@@ -99,14 +103,19 @@ class ComplexityEvaluator:
                     status="ok",
                 )
 
-            # Extract the keyword from response
-            for val in ["VERY_COMPLEX", "COMPLEX", "MEDIUM", "SIMPLE"]:
-                if val in response:
-                    # Guardrail: Application framework projects require multi-file scaffolding
-                    # and must never be downgraded to SIMPLE by a small model.
-                    if val == "SIMPLE" and is_framework_task:
+            if parsed_out is not None:
+                parsed_val = str(parsed_out.complexity)
+                if parsed_val == "SIMPLE" and is_framework_task:
+                    return "COMPLEX"
+                return parsed_val
+
+            # Backwards-compatible fallback when a mock/legacy client returns plain text
+            response = raw_response.strip().upper()
+            for candidate in ("VERY_COMPLEX", "COMPLEX", "MEDIUM", "SIMPLE"):
+                if candidate in response:
+                    if candidate == "SIMPLE" and is_framework_task:
                         return "COMPLEX"
-                    return val
+                    return candidate
         except Exception:
             pass
 

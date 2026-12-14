@@ -15,9 +15,30 @@ from google.adk.evaluation.eval_config import EvalConfig
 from google.adk.evaluation.eval_set import EvalSet
 
 from maca import maca_config as config
+from maca.agents.reviewer import ReviewerAgent
+from maca.intent import INTENT_CONTINUE, IntentClassifier
+from maca.models.adk_bridge import run_adk_structured_agent
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
 from maca.rich_compat import Console, Table
+from maca.schemas import (
+    QADiagnosisInput,
+    QADiagnosisOutput,
+    ReviewFinding,
+    ReviewInput,
+    ReviewOutput,
+    SpecDAGOutput,
+    SubTaskSchema,
+    TaskClassificationInput,
+    TaskClassificationOutput,
+    VerificationInput,
+    VerificationOutput,
+    parse_jsonl_models,
+    to_claude_json_schema,
+    to_gemini_response_schema,
+    to_ollama_format_schema,
+)
+from maca.task_dag import build_execution_order, parse_spec_subtasks
 from maca.tech_discovery import REPO_TECH_FILENAME, load_cached_repo_tech
 from maca.test_runner import is_test_file_path
 
@@ -40,6 +61,7 @@ class EvalCaseScore:
     tech_discovery_accuracy: float = 1.0
     subtask_dag_accuracy: float = 1.0
     qa_gate_accuracy: float = 1.0
+    structured_schema_accuracy: float = 1.0
     details: List[str] = field(default_factory=list)
 
 
@@ -401,6 +423,331 @@ def _check_qa_gate(
     return passed / checks, issues
 
 
+class _SchemaProbeClient:
+    """Deterministic probe client verifying ADK output_schema forwarding & hybrid prompts."""
+
+    model = "eval-probe"
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.seen_schema: Any = None
+        self.seen_prompt: str = ""
+
+    def generate(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        *,
+        response_schema: Any = None,
+    ) -> str:
+        self.seen_schema = response_schema
+        self.seen_prompt = prompt
+        return self.reply
+
+
+def _check_complexity_schema(
+    prompt: str, expected_sio: Dict[str, Any], effective_complexity: str
+) -> Optional[str]:
+    exp_comp = str(expected_sio.get("expected_complexity") or "SIMPLE")
+    probe = _SchemaProbeClient(f'{{"complexity": "{exp_comp}", "reason": "eval verified"}}')
+    parsed_clf, _ = run_adk_structured_agent(
+        name="EvalTaskClassifier",
+        client=probe,
+        system_instruction="Classify task complexity as JSON.",
+        input_schema=TaskClassificationInput,
+        output_schema=TaskClassificationOutput,
+        input_data=TaskClassificationInput(task_description=prompt),
+    )
+    if (
+        parsed_clf is not None
+        and parsed_clf.complexity == exp_comp
+        and probe.seen_schema is TaskClassificationOutput
+        and effective_complexity == exp_comp
+    ):
+        return None
+    return f"TaskClassification schema check failed (parsed={parsed_clf}, actual={effective_complexity})"
+
+
+def _check_intent_schema(prompt: str, expected_sio: Dict[str, Any]) -> Optional[str]:
+    exp_intent = str(expected_sio.get("expected_intent") or "NEW_TASK")
+    out = IntentClassifier().identify_structured(prompt)
+    if out.intent == exp_intent:
+        return None
+    return f"Expected IntentClassificationOutput={exp_intent}, got {out.intent}"
+
+
+def _check_continue_intent_schema() -> Optional[str]:
+    out = IntentClassifier().identify_structured("resume previous task")
+    if out.intent == INTENT_CONTINUE and out.target == "resume previous task":
+        return None
+    return f"Continue intent schema check failed: {out}"
+
+
+def _check_reviewer_approved_schema(
+    workspace: Path, task_name: str, prompt: str, generated_files: Dict[str, str]
+) -> Optional[str]:
+    probe = _SchemaProbeClient('{"approved": true, "summary": "All clean.", "findings": []}')
+    parsed_rev, _ = run_adk_structured_agent(
+        name="EvalReviewer",
+        client=probe,
+        system_instruction="Audit code and return ReviewOutput JSON.",
+        input_schema=ReviewInput,
+        output_schema=ReviewOutput,
+        input_data=ReviewInput(task_description=prompt, generated_files=generated_files),
+        rendered_prompt="Review generated files.",
+    )
+    reviewer_todo = workspace / ".maca" / task_name / "reviewer.todo" if task_name else None
+    todo_ok = bool(
+        reviewer_todo
+        and reviewer_todo.is_file()
+        and "APPROVED" in reviewer_todo.read_text(encoding="utf-8")
+    )
+    if (
+        parsed_rev is not None
+        and parsed_rev.approved is True
+        and parsed_rev.findings == []
+        and probe.seen_schema is ReviewOutput
+        and todo_ok
+    ):
+        return None
+    return f"Reviewer approved schema check failed (parsed={parsed_rev}, todo={todo_ok})"
+
+
+def _check_review_rejection_findings_schema(
+    prompt: str, generated_files: Dict[str, str]
+) -> Optional[str]:
+    finding_payload = ReviewOutput(
+        approved=False,
+        summary="Missing error handling.",
+        findings=[
+            ReviewFinding(
+                severity="MAJOR",
+                file="app.py",
+                summary="Unhandled exception",
+                suggestion="Return 400 JSON error response",
+            )
+        ],
+    ).model_dump_json()
+    probe = _SchemaProbeClient(finding_payload)
+    parsed_rej, _ = run_adk_structured_agent(
+        name="EvalReviewerReject",
+        client=probe,
+        system_instruction="Audit code and return ReviewOutput JSON.",
+        input_schema=ReviewInput,
+        output_schema=ReviewOutput,
+        input_data=ReviewInput(task_description=prompt, generated_files=generated_files),
+        rendered_prompt="Review generated files.",
+    )
+    if parsed_rej is None:
+        return "Review rejection ReviewOutput validation returned None"
+    rendered = ReviewerAgent.format_review_output(parsed_rej)
+    if (
+        parsed_rej.approved is False
+        and len(parsed_rej.findings) == 1
+        and parsed_rej.findings[0].severity == "MAJOR"
+        and not ReviewerAgent(probe).is_approved(rendered)
+        and "[MAJOR] `app.py`" in rendered
+    ):
+        return None
+    return f"Review rejection findings formatting failed: {rendered}"
+
+
+def _check_provider_schema_adaptations() -> Optional[str]:
+    ollama_s = to_ollama_format_schema(ReviewOutput)
+    gemini_s = to_gemini_response_schema(ReviewOutput)
+    claude_s = to_claude_json_schema(ReviewOutput)
+    if (
+        isinstance(ollama_s, dict)
+        and "$defs" not in ollama_s
+        and isinstance(gemini_s, dict)
+        and "additionalProperties" not in str(gemini_s)
+        and isinstance(claude_s, dict)
+        and claude_s.get("additionalProperties") is False
+    ):
+        return None
+    return "Provider schema conversion check failed for Ollama/Gemini/Claude"
+
+
+def _check_raw_file_blocks_preserved(generated_files: Dict[str, str]) -> Optional[str]:
+    py_files = [fp for fp in generated_files if fp.endswith(".py")]
+    if py_files and all(not generated_files[fp].lstrip().startswith("{") for fp in py_files):
+        return None
+    return "Generated Python code was missing or unexpectedly JSON-wrapped"
+
+
+def _check_spec_dag_schema_roundtrip(workspace: Path, task_name: str) -> Optional[str]:
+    spec_p = workspace / ".maca" / task_name / "spec.md"
+    if not spec_p.is_file():
+        return "Missing spec.md for SpecDAGOutput roundtrip check"
+
+    subtasks = parse_spec_subtasks(spec_p.read_text(encoding="utf-8"))
+    schema_tasks = [
+        SubTaskSchema(
+            id=t.id,
+            title=t.title,
+            complexity=t.complexity,  # type: ignore[arg-type]
+            depends_on=list(t.depends_on),
+            files=list(t.target_files),
+            description=t.description,
+        )
+        for t in subtasks
+    ]
+    dag_model = SpecDAGOutput(tasks=schema_tasks)
+    jsonl_blob = "\n".join(t.model_dump_json() for t in dag_model.tasks)
+    roundtrip = parse_spec_subtasks(jsonl_blob)
+    if len(roundtrip) == len(subtasks) and len(roundtrip) >= 2:
+        build_execution_order(roundtrip, allow_cycle_break=False)
+        return None
+    return f"SpecDAGOutput JSONL roundtrip mismatch ({len(roundtrip)} vs {len(subtasks)})"
+
+
+def _check_jsonl_partial_recovery() -> Optional[str]:
+    noisy = (
+        '{"id":"T1","title":"Model","complexity":"SIMPLE","depends_on":[],"files":["m.py"]}\n'
+        "{malformed json line\n"
+        '{"id":"T2","title":"Tests","complexity":"SIMPLE","depends_on":["T1"],"files":["t.py"]}\n'
+    )
+    recovered = parse_jsonl_models(noisy, SubTaskSchema)
+    if len(recovered) == 2 and recovered[1].depends_on == ["T1"]:
+        return None
+    return f"JSONL partial recovery failed: {recovered}"
+
+
+def _check_verifier_hybrid_schema(prompt: str) -> Optional[str]:
+    sample_src = 'def ok():\n    return "quoted"\n'
+    probe = _SchemaProbeClient('{"done": true, "missing": []}')
+    parsed_ver, _ = run_adk_structured_agent(
+        name="EvalVerifier",
+        client=probe,
+        system_instruction="Verify spec completion as JSON.",
+        input_schema=VerificationInput,
+        output_schema=VerificationOutput,
+        input_data=VerificationInput(
+            task_description=prompt,
+            spec="# Spec",
+            generated_files={"app.py": sample_src},
+            build_summary="All tests passed",
+        ),
+        rendered_prompt=f"--- FILE: app.py ---\n{sample_src}",
+    )
+    if (
+        parsed_ver is not None
+        and parsed_ver.done is True
+        and probe.seen_schema is VerificationOutput
+        and 'return "quoted"' in probe.seen_prompt
+        and '\\"quoted\\"' not in probe.seen_prompt
+    ):
+        return None
+    return "Verifier hybrid input_schema/output_schema check failed"
+
+
+def _check_qa_diagnosis_schema(prompt: str) -> Optional[str]:
+    probe = _SchemaProbeClient(
+        '{"target": "coder", "root_cause": "bad sum", "fix_instructions": ["Fix add()"]}'
+    )
+    parsed_diag, _ = run_adk_structured_agent(
+        name="EvalQADiagnose",
+        client=probe,
+        system_instruction="Diagnose failure as JSON.",
+        input_schema=QADiagnosisInput,
+        output_schema=QADiagnosisOutput,
+        input_data=QADiagnosisInput(
+            task_description=prompt,
+            summary="Tests failed",
+            failure_output="AssertionError: 1 != 2",
+        ),
+        rendered_prompt="Failure: AssertionError: 1 != 2",
+    )
+    if (
+        parsed_diag is not None
+        and parsed_diag.target == "CODER"
+        and "Fix add()" in parsed_diag.fix_instructions
+        and probe.seen_schema is QADiagnosisOutput
+    ):
+        return None
+    return f"QADiagnosis schema check failed: {parsed_diag}"
+
+
+def _check_structured_schemas(
+    orch: Orchestrator,
+    workspace: Path,
+    task_name: str,
+    prompt: str,
+    generated_files: Dict[str, str],
+    state_cfg: Dict[str, Any],
+    *,
+    actual_complexity: str = "",
+) -> tuple[float, List[str]]:
+    """Validate Pydantic input_schema/output_schema contracts and provider schema adaptations."""
+    issues: List[str] = []
+    expected_sio = state_cfg.get("expected_structured_io")
+    if not isinstance(expected_sio, dict) or not expected_sio:
+        return 1.0, issues
+
+    tc = getattr(orch, "current_task_context", None)
+    eff_comp = actual_complexity or (getattr(tc, "complexity", "") if tc is not None else "")
+
+    check_specs = [
+        (
+            bool(expected_sio.get("require_complexity_schema")),
+            lambda: _check_complexity_schema(prompt, expected_sio, eff_comp),
+        ),
+        (
+            bool(expected_sio.get("require_intent_schema")),
+            lambda: _check_intent_schema(prompt, expected_sio),
+        ),
+        (
+            bool(expected_sio.get("require_continue_intent_schema")),
+            _check_continue_intent_schema,
+        ),
+        (
+            bool(expected_sio.get("require_reviewer_approved_schema")),
+            lambda: _check_reviewer_approved_schema(workspace, task_name, prompt, generated_files),
+        ),
+        (
+            bool(expected_sio.get("require_review_rejection_findings_schema")),
+            lambda: _check_review_rejection_findings_schema(prompt, generated_files),
+        ),
+        (
+            bool(expected_sio.get("require_provider_schema_adaptations")),
+            _check_provider_schema_adaptations,
+        ),
+        (
+            bool(expected_sio.get("require_raw_file_blocks_preserved")),
+            lambda: _check_raw_file_blocks_preserved(generated_files),
+        ),
+        (
+            bool(expected_sio.get("require_spec_dag_schema_roundtrip") and task_name),
+            lambda: _check_spec_dag_schema_roundtrip(workspace, task_name),
+        ),
+        (
+            bool(expected_sio.get("require_jsonl_partial_recovery")),
+            _check_jsonl_partial_recovery,
+        ),
+        (
+            bool(expected_sio.get("require_verifier_hybrid_schema")),
+            lambda: _check_verifier_hybrid_schema(prompt),
+        ),
+        (
+            bool(expected_sio.get("require_qa_diagnosis_schema")),
+            lambda: _check_qa_diagnosis_schema(prompt),
+        ),
+    ]
+
+    active_checks = [check_fn for enabled, check_fn in check_specs if enabled]
+    if not active_checks:
+        return 1.0, issues
+
+    passed = 0
+    for check_fn in active_checks:
+        error = check_fn()
+        if error is None:
+            passed += 1
+        else:
+            issues.append(error)
+    return passed / len(active_checks), issues
+
+
 def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
@@ -509,6 +856,17 @@ def run_eval_suite(
                 )
                 details.extend(qa_issues)
 
+                schema_score, schema_issues = _check_structured_schemas(
+                    orch,
+                    workspace,
+                    result.task_name,
+                    prompt,
+                    result.generated_files,
+                    state_cfg,
+                    actual_complexity=result.complexity,
+                )
+                details.extend(schema_issues)
+
                 case_passed = (
                     status_score >= thresholds.get("status_match_score", 1.0)
                     and hitl_score >= thresholds.get("hitl_compliance_score", 1.0)
@@ -517,6 +875,7 @@ def run_eval_suite(
                     and tech_score >= thresholds.get("tech_discovery_accuracy_score", 1.0)
                     and dag_score >= thresholds.get("subtask_dag_accuracy_score", 1.0)
                     and qa_score >= thresholds.get("qa_gate_accuracy_score", 1.0)
+                    and schema_score >= thresholds.get("structured_schema_accuracy_score", 1.0)
                 )
                 case_scores.append(
                     EvalCaseScore(
@@ -531,6 +890,7 @@ def run_eval_suite(
                         tech_discovery_accuracy=tech_score,
                         subtask_dag_accuracy=dag_score,
                         qa_gate_accuracy=qa_score,
+                        structured_schema_accuracy=schema_score,
                         details=details,
                     )
                 )
@@ -563,6 +923,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     table.add_column("Tech", style="blue")
     table.add_column("DAG", style="cyan")
     table.add_column("QA", style="green")
+    table.add_column("Schema", style="magenta")
     table.add_column("Time", style="white")
     table.add_column("Result", style="bold")
 
@@ -577,6 +938,7 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
             f"{c.tech_discovery_accuracy:.2f}",
             f"{c.subtask_dag_accuracy:.2f}",
             f"{c.qa_gate_accuracy:.2f}",
+            f"{c.structured_schema_accuracy:.2f}",
             f"{c.duration_seconds:.2f}s",
             badge,
         )

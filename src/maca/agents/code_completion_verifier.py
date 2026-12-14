@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from maca import maca_config as config
 from maca.agents.base import BaseAgent
 from maca.repo_summarizer import summarize_file_source
+from maca.schemas import VerificationInput, VerificationOutput
 from maca.test_runner import (
     BuildTestResult,
     extract_concise_failure_output,
@@ -47,8 +48,9 @@ class CodeCompletionVerifierAgent(BaseAgent):
             "When files are shown as Structural Summaries, method bodies, annotations, and record fields are intentionally omitted for compactness — NEVER claim a summarized file is empty or stubbed (check its line count in the manifest and the automated build/test status instead). "
             "Binary wrapper jars (`gradle-wrapper.jar`, `maven-wrapper.jar`) are never generated as text; do NOT flag their absence. "
             "For Java projects, verify that every `public` top-level class/interface/enum/record is in a `.java` file matching its exact type name. "
-            "Respond with 'YES' if everything is completely implemented. "
-            "Otherwise, respond with 'NO' followed by a concise list of what is actually missing."
+            'Return ONLY valid JSON matching {"done": true|false, "missing": ["..."]}. '
+            'Use `"done": true` and `"missing": []` if everything is completely implemented; '
+            'otherwise use `"done": false` and list only what is actually missing.'
         )
 
     @staticmethod
@@ -111,7 +113,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
             f"Specification:\n{spec}\n"
             f"{build_section}\n"
             f"{files_section}\n\n"
-            "Are all steps in the specification completely implemented? (Start your response with YES or NO)"
+            'Are all steps in the specification completely implemented? Return JSON `{"done": true|false, "missing": [...]}`.'
         )
 
     def verify_build_and_tests(
@@ -188,13 +190,38 @@ class CodeCompletionVerifierAgent(BaseAgent):
             else:
                 try:
                     passed_summary = build_result.summary if build_result is not None else ""
-                    response = self.run(
+                    ver_in = VerificationInput(
+                        task_description=task_description,
+                        spec=spec,
+                        generated_files=generated_files,
+                        build_summary=passed_summary,
+                    )
+                    rendered_prompt = self._build_prompt(
                         task_description,
                         spec,
                         generated_files,
                         build_summary=passed_summary,
-                    ).strip()
-                    is_done = response.upper().startswith("YES")
+                    )
+                    parsed_out, raw_resp = self._generate_structured(
+                        input_schema=VerificationInput,
+                        output_schema=VerificationOutput,
+                        input_data=ver_in,
+                        system_instruction=self._build_system_instruction(),
+                        rendered_prompt=rendered_prompt,
+                        phase="verify",
+                    )
+                    if parsed_out is not None:
+                        is_done = bool(parsed_out.done)
+                        if is_done:
+                            response = "YES - All specification steps implemented."
+                        elif parsed_out.missing:
+                            bullets = "\n".join(f"- {item}" for item in parsed_out.missing)
+                            response = f"NO\n{bullets}"
+                        else:
+                            response = "NO - Incomplete implementation."
+                    else:
+                        response = raw_resp.strip()
+                        is_done = response.upper().startswith("YES")
                 except Exception as e:
                     is_done, response = True, f"Error validating completion: {e}"
 

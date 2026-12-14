@@ -249,31 +249,26 @@ class TestCrossOsSubprocessAndHealth(unittest.TestCase):
         self.assertEqual(second_args[0], "pgrep")
         self.assertEqual(second_kwargs.get("encoding"), "utf-8")
 
-    def test_local_gemma_cli_fallback_uses_utf8_and_which(self):
+    def test_local_gemma_unreachable_logs_error_without_cli_fallback(self):
         old_mock = config.MOCK_GEMMA_FALLBACK
         config.MOCK_GEMMA_FALLBACK = False
-        cli_ok = subprocess.CompletedProcess(
-            args=["/opt/bin/ollama", "run", "gemma4:e4b"],
-            returncode=0,
-            stdout="✓ generated response\n",
-            stderr="",
-        )
         try:
             client = LocalGemmaClient()
             with ExitStack() as stack:
                 stack.enter_context(
                     mock.patch("urllib.request.urlopen", side_effect=OSError("offline"))
                 )
-                stack.enter_context(mock.patch("shutil.which", return_value="/opt/bin/ollama"))
-                mock_run = stack.enter_context(mock.patch("subprocess.run", return_value=cli_ok))
-                result = client.generate("Say ✓ hello")
+                mock_run = stack.enter_context(mock.patch("subprocess.run"))
+                logs = stack.enter_context(
+                    self.assertLogs("maca.models.local_gemma", level="ERROR")
+                )
+                with self.assertRaises(RuntimeError) as ctx:
+                    client.generate("Say ✓ hello")
 
-            self.assertEqual(result, "✓ generated response")
-            called_cmd = mock_run.call_args.args[0]
-            called_kwargs = mock_run.call_args.kwargs
-            self.assertEqual(called_cmd[0], "/opt/bin/ollama")
-            self.assertEqual(called_kwargs.get("encoding"), "utf-8")
-            self.assertEqual(called_kwargs.get("errors"), "replace")
+            mock_run.assert_not_called()
+            self.assertIn("Ollama is not running", str(ctx.exception))
+            self.assertIn("ollama serve", str(ctx.exception))
+            self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
         finally:
             config.MOCK_GEMMA_FALLBACK = old_mock
 

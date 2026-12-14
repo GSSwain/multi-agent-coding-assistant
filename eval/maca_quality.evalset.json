@@ -333,6 +333,152 @@
           }
         }
       ]
+    },
+    {
+      "eval_id": "structured_io_classification_and_review_verdict",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": true,
+          "expected_status": "completed",
+          "expected_complexity": "SIMPLE",
+          "expected_hitl_kinds": [],
+          "require_python_syntax": true,
+          "require_artifacts": true,
+          "expected_structured_io": {
+            "require_complexity_schema": true,
+            "expected_complexity": "SIMPLE",
+            "require_intent_schema": true,
+            "expected_intent": "NEW_TASK",
+            "require_reviewer_approved_schema": true,
+            "require_provider_schema_adaptations": true,
+            "require_raw_file_blocks_preserved": true
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_structured_clf_review",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Create a simple greeting function in greet.py"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "structured_spec_dag_jsonl_and_qa_diagnosis_schemas",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": true,
+          "expected_status": "completed",
+          "expected_complexity": "COMPLEX",
+          "expected_hitl_kinds": [],
+          "require_python_syntax": true,
+          "require_artifacts": true,
+          "require_spec_artifact": true,
+          "expected_subtask_dag": {
+            "min_subtasks": 2,
+            "all_completed": true,
+            "respects_dependencies": true
+          },
+          "expected_structured_io": {
+            "require_spec_dag_schema_roundtrip": true,
+            "require_jsonl_partial_recovery": true,
+            "require_verifier_hybrid_schema": true,
+            "require_qa_diagnosis_schema": true
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_structured_dag_qa",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Build a microservices order processing API with database persistence in order_service.py"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "structured_review_findings_and_continue_intent",
+      "session_input": {
+        "app_name": "maca",
+        "user_id": "eval_runner",
+        "state": {
+          "skip_permission_gate": true,
+          "interactive": false,
+          "auto_approve_spec": false,
+          "simulated_hitl_replies": {
+            "spec_approval": ""
+          },
+          "expected_status": "completed",
+          "expected_complexity": "COMPLEX",
+          "expected_hitl_kinds": [
+            "spec_approval"
+          ],
+          "require_python_syntax": true,
+          "require_artifacts": true,
+          "require_spec_artifact": true,
+          "expected_structured_io": {
+            "require_continue_intent_schema": true,
+            "require_review_rejection_findings_schema": true,
+            "require_provider_schema_adaptations": true
+          }
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_structured_findings_continue",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Build a Flask REST API with SQL database integration in app.py"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "completed"
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

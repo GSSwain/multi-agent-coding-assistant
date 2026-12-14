@@ -3,7 +3,15 @@ from typing import Any, List, Optional
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
-from maca.task_dag import SubTask, TaskDAGCycleError, build_execution_order, parse_spec_subtasks
+from maca.schemas import SpecDAGInput, SpecDAGOutput
+from maca.task_dag import (
+    SubTask,
+    TaskDAGCycleError,
+    build_execution_order,
+    parse_spec_subtasks,
+    render_subtasks_markdown,
+    replace_implementation_tasks_section,
+)
 from maca.todo import write_todo_file
 
 logger = logging.getLogger(__name__)
@@ -132,34 +140,57 @@ class SpecAgent(BaseAgent):
         )
         refine_system = (
             "You are a Technical Specification Refinement Agent focused on local-first task decomposition. "
-            "Your job is to refine the `## Implementation Tasks` DAG in the provided specification so that "
-            "routine work and test code run locally on Gemma 4 as `SIMPLE` sub-tasks while preserving every "
-            "architectural detail, file contract, and requirement from the original specification.\n\n"
+            "Refine ONLY the implementation sub-task dependency DAG so routine work and test code run "
+            "locally on Gemma 4 as `SIMPLE` sub-tasks while preserving every requirement and file contract.\n\n"
             "RULES:\n"
-            "1. Keep ALL unit/integration test sub-tasks `[COMPLEXITY: SIMPLE]`. If a test sub-task is large, "
-            "split it into focused per-module `SIMPLE` test sub-tasks with minimal `[DEPENDS: ...]` links.\n"
-            "2. For each `COMPLEX` or `VERY_COMPLEX` sub-task, decompose it into 2–3 smaller, single-responsibility "
-            "`SIMPLE` (or `MEDIUM`) sub-tasks connected by `[DEPENDS: ...]` wherever possible.\n"
-            "3. Only retain `COMPLEX` or `VERY_COMPLEX` when the logic is genuinely irreducible (e.g., indivisible "
-            "concurrency/locking algorithm or cryptographic/security core).\n"
-            "4. Preserve all other sections of the specification verbatim and keep the exact sub-task line format:\n"
-            "   `- **T1**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: ...]`\n"
-            "5. Ensure all `[DEPENDS: ...]` references remain valid and strictly acyclic. Do NOT write code."
+            "1. Keep ALL unit/integration test sub-tasks `SIMPLE`. Split large test tasks into per-module `SIMPLE` sub-tasks.\n"
+            "2. Decompose each `COMPLEX` or `VERY_COMPLEX` sub-task into 2-3 smaller, single-responsibility "
+            "`SIMPLE` (or `MEDIUM`) sub-tasks connected via `depends_on` wherever possible.\n"
+            "3. Only retain `COMPLEX` or `VERY_COMPLEX` for genuinely irreducible algorithms or concurrency/security cores.\n"
+            "4. Keep all `depends_on` references valid and strictly acyclic. Do NOT write code.\n"
+            '5. Return ONLY valid JSON matching `{"tasks": [{"id": "T1", "title": "...", "complexity": "SIMPLE", "depends_on": [], "files": ["..."], "description": "..."}]}`.'
+        )
+        dag_in = SpecDAGInput(
+            task_description=task_description,
+            spec=spec,
+            candidate_ids=[t.id for t in candidates],
         )
         refine_prompt = (
             f"User Task: {task_description}\n\n"
             f"Sub-tasks flagged for potential simplification:\n{candidate_summary}\n\n"
             f"Original Technical Specification:\n{spec}\n\n"
-            "Output the complete refined technical specification in markdown."
+            'Return the complete refined acyclic task list as JSON `{"tasks": [...]}`.'
         )
 
         try:
-            refined = self._generate(refine_prompt, refine_system)
+            parsed_dag, refined_raw = self._generate_structured(
+                input_schema=SpecDAGInput,
+                output_schema=SpecDAGOutput,
+                input_data=dag_in,
+                system_instruction=refine_system,
+                rendered_prompt=refine_prompt,
+                phase="spec",
+            )
         except Exception as exc:
             logger.warning("Spec simplification pass failed (%s); keeping original spec.", exc)
             return spec
 
-        refined_tasks = parse_spec_subtasks(refined)
+        if parsed_dag is not None and parsed_dag.tasks:
+            rendered_md = render_subtasks_markdown(parsed_dag.tasks)
+            candidate_spec = replace_implementation_tasks_section(spec, rendered_md)
+            refined_tasks = parse_spec_subtasks(candidate_spec)
+            if refined_tasks:
+                try:
+                    build_execution_order(refined_tasks, allow_cycle_break=False)
+                    return candidate_spec
+                except TaskDAGCycleError:
+                    logger.warning(
+                        "Refined structured DAG introduced a dependency cycle; keeping original spec."
+                    )
+                    return spec
+
+        # Backwards-compatible fallback when a mock/legacy client returns full markdown spec
+        refined_tasks = parse_spec_subtasks(refined_raw)
         if not refined_tasks:
             return spec
         try:
@@ -168,7 +199,7 @@ class SpecAgent(BaseAgent):
             logger.warning("Refined spec introduced a dependency cycle; keeping original spec.")
             return spec
 
-        return refined
+        return refined_raw
 
     def run(
         self,

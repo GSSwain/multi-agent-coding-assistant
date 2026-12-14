@@ -19,12 +19,13 @@ class TestAdk2Evals(unittest.TestCase):
         eval_set = load_eval_set(DEFAULT_EVALSET_PATH)
         eval_cfg = load_eval_config(DEFAULT_CONFIG_PATH)
         self.assertEqual(eval_set.eval_set_id, "maca_output_quality_v1")
-        self.assertGreaterEqual(len(eval_set.eval_cases), 7)
+        self.assertGreaterEqual(len(eval_set.eval_cases), 10)
         self.assertIsNotNone(eval_cfg.criteria)
         self.assertEqual(eval_cfg.criteria["overall_pass_rate"], 1.0)
         self.assertEqual(eval_cfg.criteria["tech_discovery_accuracy_score"], 1.0)
         self.assertEqual(eval_cfg.criteria["subtask_dag_accuracy_score"], 1.0)
         self.assertEqual(eval_cfg.criteria["qa_gate_accuracy_score"], 1.0)
+        self.assertEqual(eval_cfg.criteria["structured_schema_accuracy_score"], 1.0)
 
     def test_run_eval_suite_passes_all_quality_thresholds(self):
         summary = run_eval_suite(mock_mode=True, model_override="gemma")

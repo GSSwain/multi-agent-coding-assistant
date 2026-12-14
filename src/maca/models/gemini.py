@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from maca import maca_config as config
 from maca.model_knowledge import resolve_model_knowledge_cutoff
+from maca.schemas import to_gemini_response_schema
 
 
 class GeminiClient:
@@ -25,7 +26,7 @@ class GeminiClient:
             env_override=getattr(config, "MODEL_KNOWLEDGE_CUTOFF", "") or None,
         )
 
-    def generate(self, prompt, system_instruction=""):
+    def generate(self, prompt, system_instruction="", *, response_schema: Optional[Any] = None):
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
@@ -38,6 +39,13 @@ class GeminiClient:
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
+        gemini_schema = to_gemini_response_schema(response_schema)
+        if gemini_schema is not None:
+            payload["generationConfig"] = {
+                "responseMimeType": "application/json",
+                "responseSchema": gemini_schema,
+            }
+
         # Setup secure SSL context using certifi if available
         import ssl
 
@@ -48,22 +56,30 @@ class GeminiClient:
         except ImportError:
             ssl_context = ssl.create_default_context()
 
-        try:
+        def _post_gemini(body: dict[str, Any]) -> str:
             req = urllib.request.Request(
                 url,
-                data=json.dumps(payload).encode("utf-8"),
+                data=json.dumps(body).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=self.timeout, context=ssl_context) as response:
                 res = json.loads(response.read().decode("utf-8"))
-                # Extract response text
                 candidates = res.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     if parts:
-                        return parts[0].get("text", "")
+                        return str(parts[0].get("text", ""))
                 return "Error: Empty response from Gemini."
+
+        try:
+            try:
+                return _post_gemini(payload)
+            except urllib.error.HTTPError as e:
+                if e.code == 400 and "generationConfig" in payload:
+                    payload.pop("generationConfig", None)
+                    return _post_gemini(payload)
+                raise
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")
             if config.MOCK_GEMMA_FALLBACK:

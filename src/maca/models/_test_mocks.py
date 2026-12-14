@@ -403,6 +403,14 @@ if __name__ == "__main__":
   Finalize main entrypoint and application wiring in `{default_py_file}` building on T1.
 """
 
+    if "reviewer" in sys_lower:
+        header = f"Code Review ({provider_label})" if provider_label else "Code Review"
+        return (
+            '{"approved": true, '
+            f'"summary": "{header}: Syntax and correctness checks passed.", '
+            '"findings": []}'
+        )
+
     if "coder" in sys_lower:
         if is_spring_boot:
             return _render_spring_boot_mock_files(prompt)
@@ -460,13 +468,6 @@ def main():
 if __name__ == "__main__":
     main()
 ```"""
-
-    if "reviewer" in sys_lower:
-        header = f"# Code Review ({provider_label})" if provider_label else "# Code Review"
-        return f"""{header}
-- Syntax check: PASSED
-- Correctness check: PASSED
-APPROVED."""
 
     if is_spring_boot:
         return _render_spring_boot_mock_plan(prompt, label=provider_label or None)
