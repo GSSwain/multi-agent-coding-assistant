@@ -21,7 +21,7 @@ TModel = TypeVar("TModel", bound=BaseModel)
 ComplexityLevel = Literal["SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"]
 IntentType = Literal["CONTINUE", "NEW_TASK"]
 QAFixTarget = Literal["CODER", "QA", "BOTH"]
-FindingSeverity = Literal["CRITICAL", "MAJOR", "MINOR", "SUGGESTION"]
+CodeReviewFindingSeverity = Literal["CRITICAL", "MAJOR", "MINOR", "SUGGESTION"]
 
 _JSON_FENCE_RE = re.compile(r"```(?:json|jsonl)?\s*\n(.*?)\n```", re.IGNORECASE | re.DOTALL)
 
@@ -287,7 +287,7 @@ class ReviewFinding(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    severity: FindingSeverity = Field(default="MAJOR")
+    severity: CodeReviewFindingSeverity = Field(default="MAJOR")
     file: str = Field(default="")
     summary: str = Field(default="")
     suggestion: str = Field(default="")
