@@ -155,106 +155,102 @@ def _ingest_prior_summary(
             other_bullets.append(stripped)
 
 
-def _build_rolling_summary(older: Sequence[HistoryEntry], max_summary_chars: int) -> str:
-    """Deterministically summarize older history turns within max_summary_chars."""
-    if max_summary_chars <= 0:
-        return ""
+def _append_constraint_clauses(raw_text: str, constraint_bullets: List[str]) -> None:
+    for clause in _extract_constraint_clauses(raw_text):
+        clipped = _truncate_text(clause, _MAX_SINGLE_BULLET_CHARS)
+        constraint_bullets.append(f"- Constraint: {clipped}")
 
-    user_bullets: List[str] = []
-    constraint_bullets: List[str] = []
-    decision_bullets: List[str] = []
-    other_bullets: List[str] = []
-    referenced_files: List[str] = []
 
-    for entry in older:
-        role, raw_text = _extract_text_and_role(entry)
-        if not raw_text:
-            continue
+def _classify_history_entry(
+    role: str,
+    raw_text: str,
+    user_bullets: List[str],
+    constraint_bullets: List[str],
+    decision_bullets: List[str],
+    other_bullets: List[str],
+) -> None:
+    """Classify one non-summary history entry into the appropriate bullet bucket."""
+    lower_text = raw_text.lower()
+    compact_text = _normalize_whitespace(raw_text)
 
-        for path in _extract_file_paths(raw_text):
-            if path not in referenced_files:
-                referenced_files.append(path)
+    if role == "user" or lower_text.startswith("user request:"):
+        body = _normalize_whitespace(_strip_prefix(raw_text, "user request:"))
+        if body:
+            user_bullets.append(f"- User request: {_truncate_text(body, _MAX_SINGLE_BULLET_CHARS)}")
+        if len(body) > _MAX_SINGLE_BULLET_CHARS:
+            _append_constraint_clauses(raw_text, constraint_bullets)
+        return
 
-        summary_prefixes = (_SUMMARY_HEADER_PREFIX, f"[{_SUMMARY_HEADER_PREFIX}")
-        if raw_text.startswith(summary_prefixes):
-            _ingest_prior_summary(
-                raw_text, user_bullets, constraint_bullets, decision_bullets, other_bullets
+    if role == "system":
+        constraint_bullets.append(
+            f"- Constraint: {_truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)}"
+        )
+        return
+
+    if lower_text.startswith("reviewer decision:"):
+        body = _normalize_whitespace(_strip_prefix(raw_text, "reviewer decision:"))
+        decision_bullets.append(
+            f"- Reviewer decision: {_truncate_text(body, _MAX_SINGLE_BULLET_CHARS)}"
+        )
+        return
+
+    if lower_text.startswith("decision:"):
+        body = _normalize_whitespace(_strip_prefix(raw_text, "decision:"))
+        decision_bullets.append(f"- Decision: {_truncate_text(body, _MAX_SINGLE_BULLET_CHARS)}")
+        return
+
+    if lower_text.startswith("planner implementation steps:"):
+        step_lines = [_normalize_whitespace(ln) for ln in raw_text.splitlines()[1:] if ln.strip()]
+        steps_text = (
+            "; ".join(step_lines)
+            if step_lines
+            else _strip_prefix(compact_text, "planner implementation steps:")
+        )
+        if steps_text:
+            decision_bullets.append(
+                f"- Plan: {_truncate_text(steps_text, _MAX_SINGLE_BULLET_CHARS)}"
             )
-            continue
+        return
 
-        lower_text = raw_text.lower()
-        compact_text = _normalize_whitespace(raw_text)
+    if lower_text.startswith(("files modified/created:", "files created/modified")):
+        _, _, remainder = raw_text.partition(":")
+        body = _normalize_whitespace(remainder)
+        if body:
+            decision_bullets.append(
+                f"- Files changed: {_truncate_text(body, _MAX_SINGLE_BULLET_CHARS)}"
+            )
+        return
 
-        if role == "user" or lower_text.startswith("user request:"):
-            body = _normalize_whitespace(_strip_prefix(raw_text, "user request:"))
-            if body:
-                clipped = _truncate_text(body, _MAX_SINGLE_BULLET_CHARS)
-                user_bullets.append(f"- User request: {clipped}")
-            if len(body) > _MAX_SINGLE_BULLET_CHARS:
-                for clause in _extract_constraint_clauses(raw_text):
-                    clipped = _truncate_text(clause, _MAX_SINGLE_BULLET_CHARS)
-                    constraint_bullets.append(f"- Constraint: {clipped}")
-        elif role == "system":
-            clipped = _truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)
-            constraint_bullets.append(f"- Constraint: {clipped}")
-        elif lower_text.startswith("reviewer decision:"):
-            body = _normalize_whitespace(_strip_prefix(raw_text, "reviewer decision:"))
-            clipped = _truncate_text(body, _MAX_SINGLE_BULLET_CHARS)
-            decision_bullets.append(f"- Reviewer decision: {clipped}")
-        elif lower_text.startswith("decision:"):
-            body = _normalize_whitespace(_strip_prefix(raw_text, "decision:"))
-            clipped = _truncate_text(body, _MAX_SINGLE_BULLET_CHARS)
-            decision_bullets.append(f"- Decision: {clipped}")
-        elif lower_text.startswith("planner implementation steps:"):
-            step_lines = [
-                _normalize_whitespace(ln) for ln in raw_text.splitlines()[1:] if ln.strip()
-            ]
-            if step_lines:
-                steps_text = "; ".join(step_lines)
-            else:
-                steps_text = _strip_prefix(compact_text, "planner implementation steps:")
-            if steps_text:
-                clipped = _truncate_text(steps_text, _MAX_SINGLE_BULLET_CHARS)
-                decision_bullets.append(f"- Plan: {clipped}")
-        elif lower_text.startswith(("files modified/created:", "files created/modified")):
-            _, _, remainder = raw_text.partition(":")
-            body = _normalize_whitespace(remainder)
-            if body:
-                clipped = _truncate_text(body, _MAX_SINGLE_BULLET_CHARS)
-                decision_bullets.append(f"- Files changed: {clipped}")
-        else:
-            if _DECISION_RE.search(compact_text):
-                clipped = _truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)
-                decision_bullets.append(f"- Decision: {clipped}")
-            elif _CONSTRAINT_RE.search(compact_text):
-                clipped = _truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)
-                constraint_bullets.append(f"- Constraint: {clipped}")
-            else:
-                label = role.capitalize() if role else "Context"
-                clipped = _truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)
-                other_bullets.append(f"- {label}: {clipped}")
-            if len(compact_text) > _MAX_SINGLE_BULLET_CHARS:
-                for clause in _extract_constraint_clauses(raw_text):
-                    clipped = _truncate_text(clause, _MAX_SINGLE_BULLET_CHARS)
-                    constraint_bullets.append(f"- Constraint: {clipped}")
+    clipped = _truncate_text(compact_text, _MAX_SINGLE_BULLET_CHARS)
+    if _DECISION_RE.search(compact_text):
+        decision_bullets.append(f"- Decision: {clipped}")
+    elif _CONSTRAINT_RE.search(compact_text):
+        constraint_bullets.append(f"- Constraint: {clipped}")
+    else:
+        label = role.capitalize() if role else "Context"
+        other_bullets.append(f"- {label}: {clipped}")
+    if len(compact_text) > _MAX_SINGLE_BULLET_CHARS:
+        _append_constraint_clauses(raw_text, constraint_bullets)
 
-    ordered_bullets = _dedupe_bullets(
-        user_bullets + constraint_bullets + decision_bullets + other_bullets
-    )
-    turn_label = "turn" if len(older) == 1 else "turns"
-    header = f"{_SUMMARY_HEADER_PREFIX} ({len(older)} earlier {turn_label}):"
-    files_bullet = f"- Referenced files: {', '.join(referenced_files)}" if referenced_files else ""
 
+def _pack_summary_within_budget(
+    header: str,
+    ordered_bullets: List[str],
+    files_bullet: str,
+    max_summary_chars: int,
+) -> str:
+    """Pack header, priority-ordered bullets, and referenced files line within ``max_summary_chars``."""
     if len(header) >= max_summary_chars:
         return _truncate_text(header, max_summary_chars)
 
     remaining = max_summary_chars - len(header)
     reserved_files_line = ""
     if files_bullet and remaining > 1:
-        if ordered_bullets and remaining >= 80:
-            files_budget = min(len(files_bullet), max(40, remaining // 2))
-        else:
-            files_budget = min(len(files_bullet), remaining - 1)
+        files_budget = (
+            min(len(files_bullet), max(40, remaining // 2))
+            if ordered_bullets and remaining >= 80
+            else min(len(files_bullet), remaining - 1)
+        )
         if files_budget >= 10:
             reserved_files_line = _truncate_text(files_bullet, files_budget)
 
@@ -273,10 +269,14 @@ def _build_rolling_summary(older: Sequence[HistoryEntry], max_summary_chars: int
         else:
             break
 
-    if files_bullet and reserved_files_line and bullet_budget > 0:
-        if len(reserved_files_line) < len(files_bullet):
-            expanded_budget = min(len(files_bullet), len(reserved_files_line) + bullet_budget)
-            reserved_files_line = _truncate_text(files_bullet, expanded_budget)
+    if (
+        files_bullet
+        and reserved_files_line
+        and bullet_budget > 0
+        and len(reserved_files_line) < len(files_bullet)
+    ):
+        expanded_budget = min(len(files_bullet), len(reserved_files_line) + bullet_budget)
+        reserved_files_line = _truncate_text(files_bullet, expanded_budget)
 
     lines: List[str] = [header] + chosen_bullets
     if reserved_files_line:
@@ -286,6 +286,46 @@ def _build_rolling_summary(older: Sequence[HistoryEntry], max_summary_chars: int
     if len(summary) > max_summary_chars:
         return _truncate_text(summary, max_summary_chars)
     return summary
+
+
+def _build_rolling_summary(older: Sequence[HistoryEntry], max_summary_chars: int) -> str:
+    """Deterministically summarize older history turns within max_summary_chars."""
+    if max_summary_chars <= 0:
+        return ""
+
+    user_bullets: List[str] = []
+    constraint_bullets: List[str] = []
+    decision_bullets: List[str] = []
+    other_bullets: List[str] = []
+    referenced_files: List[str] = []
+    summary_prefixes = (_SUMMARY_HEADER_PREFIX, f"[{_SUMMARY_HEADER_PREFIX}")
+
+    for entry in older:
+        role, raw_text = _extract_text_and_role(entry)
+        if not raw_text:
+            continue
+
+        for path in _extract_file_paths(raw_text):
+            if path not in referenced_files:
+                referenced_files.append(path)
+
+        if raw_text.startswith(summary_prefixes):
+            _ingest_prior_summary(
+                raw_text, user_bullets, constraint_bullets, decision_bullets, other_bullets
+            )
+            continue
+
+        _classify_history_entry(
+            role, raw_text, user_bullets, constraint_bullets, decision_bullets, other_bullets
+        )
+
+    ordered_bullets = _dedupe_bullets(
+        user_bullets + constraint_bullets + decision_bullets + other_bullets
+    )
+    turn_label = "turn" if len(older) == 1 else "turns"
+    header = f"{_SUMMARY_HEADER_PREFIX} ({len(older)} earlier {turn_label}):"
+    files_bullet = f"- Referenced files: {', '.join(referenced_files)}" if referenced_files else ""
+    return _pack_summary_within_budget(header, ordered_bullets, files_bullet, max_summary_chars)
 
 
 class HistoryCompactor:
