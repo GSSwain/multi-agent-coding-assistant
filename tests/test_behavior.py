@@ -173,26 +173,27 @@ class BehaviorTests(unittest.TestCase):
 
         self.assertIn("output_claude.py", response)
 
-    def test_local_gemma_client_falls_back_to_cli(self):
+    def test_local_gemma_client_logs_error_and_does_not_fallback_to_cli(self):
         client = LocalGemmaClient()
         old_mock = config.MOCK_GEMMA_FALLBACK
         config.MOCK_GEMMA_FALLBACK = False
 
-        fake_http_error = RuntimeError("boom")
+        fake_http_error = OSError("Connection refused")
 
-        with (
-            mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
-            mock.patch("subprocess.run") as run_mock,
-        ):
-            run_mock.return_value.returncode = 0
-            run_mock.return_value.stdout = "CLI response"
+        try:
+            with (
+                mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
+                mock.patch("subprocess.run") as run_mock,
+                self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
+                self.assertRaises(RuntimeError) as ctx,
+            ):
+                client.generate("hello", "You are a coder")
+        finally:
+            config.MOCK_GEMMA_FALLBACK = old_mock
 
-            result = client.generate("hello", "You are a coder")
-
-        config.MOCK_GEMMA_FALLBACK = old_mock
-
-        self.assertEqual(result, "CLI response")
-        run_mock.assert_called_once()
+        run_mock.assert_not_called()
+        self.assertIn("Ollama is not running", str(ctx.exception))
+        self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
 
     def test_gemini_config_uses_maca_config(self):
         old_model = config.GEMINI_MODEL

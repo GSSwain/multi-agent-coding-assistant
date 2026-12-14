@@ -1,8 +1,7 @@
 import json
+import logging
 import os
 import re
-import shutil
-import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -15,10 +14,11 @@ from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
 from maca.schemas import to_ollama_format_schema
 from maca.thinking_policy import (
     ThinkingLevel,
-    format_cli_think_flag,
     parse_thinking_level,
     resolve_thinking_timeout,
 )
+
+logger = logging.getLogger(__name__)
 
 _CONTEXT_WINDOW_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
 _KNOWLEDGE_CUTOFF_CACHE: Dict[Tuple[str, str], Optional[str]] = {}
@@ -378,8 +378,9 @@ class LocalGemmaClient:
                     return _post_generate(payload, req_timeout=retry_timeout)
                 raise
         except Exception as e:
-            # If the live HTTP call itself timed out, Ollama is reachable — do not
-            # spawn a duplicate CLI call (which uses Ollama's smaller default context).
+            if config.MOCK_GEMMA_FALLBACK:
+                return self._generate_mock(prompt, system_instruction)
+
             is_timeout = (
                 isinstance(e, TimeoutError)
                 or (
@@ -389,57 +390,19 @@ class LocalGemmaClient:
                 or "timed out" in str(e).lower()
             )
             if is_timeout:
-                if config.MOCK_GEMMA_FALLBACK:
-                    return self._generate_mock(prompt, system_instruction)
-                raise RuntimeError(
+                timeout_msg = (
                     f"Ollama HTTP request timed out after {active_timeout:.0f}s "
                     f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={active_think}): {e}"
-                ) from e
-
-            # 2. Try Subprocess CLI
-            cli_err: Optional[str] = None
-            try:
-                # Run: ollama run [--think=<level>] model
-                # We pass prompt through stdin to avoid command line length limits
-                ollama_exe = shutil.which("ollama") or "ollama"
-                cmd = [ollama_exe, "run"]
-                if effective_think is not None:
-                    cmd.append(f"--think={format_cli_think_flag(effective_think)}")
-                cmd.append(self.model)
-                res = subprocess.run(
-                    cmd,
-                    input=full_prompt,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_seconds,
                 )
-                if res.returncode != 0 and effective_think is not None:
-                    # Retry without --think if an older ollama CLI rejects the flag/level
-                    res = subprocess.run(
-                        [ollama_exe, "run", self.model],
-                        input=full_prompt,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=timeout_seconds,
-                    )
-                if res.returncode == 0:
-                    return _strip_ollama_cli_thinking(res.stdout)
-                cli_err = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
-            except FileNotFoundError:
-                cli_err = "ollama CLI not found"
-            except Exception as exc:
-                cli_err = str(exc)
+                logger.error(timeout_msg)
+                raise RuntimeError(timeout_msg) from e
 
-            # 3. Try Mock Fallback
-            if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
-
-            detail = f"API error: {e}; CLI error: {cli_err}" if cli_err else str(e)
-            raise RuntimeError(f"Failed to connect to local Gemma via Ollama API and CLI: {detail}")
+            down_msg = (
+                f"Ollama is not running or unreachable at {self.url} (model={self.model}). "
+                f"Please start the Ollama server (`ollama serve`) and try again. Details: {e}"
+            )
+            logger.error(down_msg)
+            raise RuntimeError(down_msg) from e
 
     def _generate_mock(self, prompt, system_instruction=""):
         """Delegate test-only offline mock generation to ``_test_mocks``."""
