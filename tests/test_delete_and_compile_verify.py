@@ -493,6 +493,39 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
             )
             self.assertIn("NEVER claim a summarized file is empty or stubbed", sys_sent)
 
+    def test_qa_diagnoses_test_import_error_deterministically_with_exact_python_hints(self):
+        with tempfile.TemporaryDirectory(prefix="maca-qa-imp-") as tmpdir:
+            qa_client = mock.MagicMock()
+            qa = QAEngineerAgent(qa_client, repo_path=tmpdir)
+            fail_res = BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                exit_code=1,
+                tests_run=1,
+                errors=1,
+                stderr=(
+                    "ERROR: test_greet (unittest.loader._FailedTest.test_greet)\n"
+                    'File "tests/test_greet.py", line 2, in <module>\n'
+                    "  from src.greet import greet\n"
+                    "ModuleNotFoundError: No module named 'src'\n"
+                ),
+                summary="Tests failed (exit=1, run=1, failures=0, errors=1).",
+            )
+            diag = qa.diagnose_failure(
+                "Create greet.py",
+                "# Spec",
+                {
+                    "greet.py": "def greet(name): return f'Hello, {name}!'\n",
+                    "tests/test_greet.py": "from src.greet import greet\n",
+                },
+                fail_res,
+                attempt=1,
+            )
+            self.assertEqual(diag["target"], "QA")
+            self.assertIn("from greet import", diag["fix_instructions"])
+            qa_client.generate.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

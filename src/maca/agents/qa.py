@@ -17,6 +17,7 @@ Responsibilities:
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -340,6 +341,30 @@ class QAEngineerAgent(BaseAgent):
             code_revision = None
         return added_tests, code_revision, response
 
+    @staticmethod
+    def _format_python_import_hints(source_files: Dict[str, str]) -> str:
+        """Build exact import-path guidance for staged Python modules so tests never invent `src.`."""
+        hints: List[str] = []
+        for fp in sorted(source_files.keys()):
+            norm = fp.replace("\\", "/").lstrip("/")
+            if not norm.endswith(".py") or os.path.basename(norm) == "__init__.py":
+                continue
+            mod_path = norm[:-3]
+            if mod_path.startswith("src/"):
+                import_name = mod_path[4:].replace("/", ".")
+            else:
+                import_name = mod_path.replace("/", ".")
+            if import_name:
+                hints.append(
+                    f"- `{norm}` -> `from {import_name} import ...` (or `import {import_name}`)"
+                )
+        if not hints:
+            return ""
+        return (
+            "\n\n[Exact Python Import Paths — MUST match actual file locations; do NOT prefix "
+            "with `src.` unless the file is inside `src/`]:\n" + "\n".join(hints[:12])
+        )
+
     def generate_tests(
         self,
         task_description: str,
@@ -484,11 +509,13 @@ class QAEngineerAgent(BaseAgent):
             )
             compact_spec = self._extract_compact_spec(spec, max_chars=2000)
 
+        py_import_hints = self._format_python_import_hints(source_files)
         prompt = (
             f"User Task: {task_description}\n\n"
             f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
             f"Technical Specification & Test Plan:\n{compact_spec}"
             f"{research_block}"
+            f"{py_import_hints}"
             f"{source_block}"
             f"{existing_block}"
             f"{feedback_block}\n\n"
@@ -595,6 +622,31 @@ class QAEngineerAgent(BaseAgent):
                     "subclasses and `test_*` methods) matching the test runner command."
                 ),
             }
+
+        # Deterministic fast-path when a test file fails with a Python import-path error
+        # (e.g. `from src.greet import greet` -> `ModuleNotFoundError: No module named 'src'`
+        # when `greet.py` lives at the workspace root).
+        if (
+            "modulenotfounderror:" in combined_err.lower()
+            or "importerror: failed to import test module" in combined_err.lower()
+        ):
+            test_paths = [fp for fp in generated_files if is_test_file_path(fp)]
+            src_files_only = {
+                fp: c for fp, c in generated_files.items() if not is_test_file_path(fp)
+            }
+            mentions_test_file = any(
+                os.path.basename(fp) in combined_err or fp in combined_err for fp in test_paths
+            )
+            py_hints = self._format_python_import_hints(src_files_only)
+            if mentions_test_file and py_hints:
+                return {
+                    "target": "QA",
+                    "root_cause": "Test file failed to import a staged Python module using an invalid import path.",
+                    "fix_instructions": (
+                        "Update the import statement(s) in the failing test file to match the exact "
+                        f"staged module locations.{py_hints}\n\nError:\n{combined_err[-1200:]}"
+                    ),
+                }
 
         code_files = self._filter_code_files(generated_files)
         delta_files = build_delta_file_context({}, code_files, combined_err)

@@ -1064,8 +1064,27 @@ def qa_test_node(ctx: Context):
                     f"{regression_note}\n\n{prev_instr}" if prev_instr else regression_note
                 )
                 target = str(diagnosis.get("target") or "CODER").upper()
+                # Track consecutive CODER regressions: first regression retries CODER with
+                # REGRESSION WARNING; a second regression hands off to QA so buggy test
+                # assertions cannot trap CODER in an infinite revert loop.
+                if target == "CODER" and best_tuple[2] > 0:
+                    coder_regressions = int(ctx.state.get("qa_coder_regressions", 0)) + 1
+                    ctx.state["qa_coder_regressions"] = coder_regressions
+                    if coder_regressions >= 2:
+                        target = "QA"
+                        diagnosis["target"] = "QA"
+                        diagnosis["fix_instructions"] = (
+                            "REGRESSION HANDOFF: Repeated Coder changes broke working tests "
+                            f"(regressed from {best_tuple[2]} passing / {-best_tuple[3]} broken to "
+                            f"{cur_score[2]} passing / {-cur_score[3]} broken) and were REVERTED. "
+                            "Inspect the failing test assertion(s) and imports against the actual "
+                            "production source code and user task requirements; if the test "
+                            "expectation or import path is wrong, fix the test file in-place.\n\n"
+                            + prev_instr
+                        ).strip()
                 verdict = "fix_tests" if target == "QA" else "fix_code"
             else:
+                ctx.state["qa_coder_regressions"] = 0
                 ctx.state["qa_best_score"] = list(cur_score)
                 ctx.state["qa_best_files"] = dict(generated_files)
                 ctx.state["qa_best_diagnosis"] = dict(diagnosis or {})
