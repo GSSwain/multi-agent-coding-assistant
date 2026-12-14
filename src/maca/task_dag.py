@@ -218,6 +218,122 @@ def _parse_structured_subtasks(spec_text: str) -> List[SubTask]:
     return subtasks
 
 
+def _append_inline_file_paths(target_files: List[str], text: str) -> None:
+    for inline_fp in _FILE_PATH_RE.findall(text):
+        norm_fp = inline_fp.replace("\\", "/")
+        if norm_fp not in target_files:
+            target_files.append(norm_fp)
+
+
+def _apply_continuation_metadata(
+    current: Dict[str, Any], line: str, stripped: str, default_complexity: str
+) -> Tuple[bool, bool]:
+    """Consume continuation metadata lines for an open sub-task.
+
+    Returns ``(consumed, found_explicit_complexity)``.
+    """
+    cont_comp = _COMPLEXITY_TAG_RE.search(stripped)
+    cont_dep = _DEPENDS_TAG_RE.search(stripped)
+    cont_files = _FILES_TAG_RE.search(stripped)
+    if cont_comp or cont_dep or cont_files:
+        found_complexity = False
+        if cont_comp:
+            current["complexity"] = normalize_complexity(cont_comp.group(1), default_complexity)
+            found_complexity = True
+        if cont_dep:
+            current["depends_on"].extend(_parse_depends_tokens(cont_dep.group(1)))
+        if cont_files:
+            current["target_files"].extend(_parse_file_tokens(cont_files.group(1)))
+        remainder = _strip_tags(stripped)
+        if remainder:
+            current["detail_lines"].append(remainder)
+        return True, found_complexity
+
+    m_dep = _INLINE_DEPENDS_LINE_RE.match(line)
+    if m_dep:
+        current["depends_on"].extend(_parse_depends_tokens(m_dep.group(1)))
+        return True, False
+    m_files = _INLINE_FILES_LINE_RE.match(line)
+    if m_files:
+        current["target_files"].extend(_parse_file_tokens(m_files.group(1)))
+        return True, False
+    m_comp = _INLINE_COMPLEXITY_LINE_RE.match(line)
+    if m_comp:
+        current["complexity"] = normalize_complexity(m_comp.group(1), default_complexity)
+        return True, True
+    return False, False
+
+
+def _start_markdown_subtask(
+    line: str, next_index: int, default_complexity: str
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Parse a markdown sub-task opening line into a raw entry dict, if it matches."""
+    m_task = _SUBTASK_LINE_RE.match(line)
+    comp_match = _COMPLEXITY_TAG_RE.search(line)
+    has_task_id = bool(m_task and m_task.group(1))
+    m_untagged = (
+        _UNTAGGED_BULLET_WITH_COMPLEXITY_RE.match(line) if (not m_task and comp_match) else None
+    )
+    if not ((m_task and (comp_match or has_task_id)) or m_untagged):
+        return None, False
+
+    task_id = (m_task.group(1) if m_task and m_task.group(1) else f"T{next_index}").strip().upper()
+    body = (m_task.group(2) if m_task else (m_untagged.group(1) if m_untagged else "")) or ""
+    comp_val = normalize_complexity(comp_match.group(1), default_complexity) if comp_match else None
+    dep_match = _DEPENDS_TAG_RE.search(body)
+    file_match = _FILES_TAG_RE.search(body)
+    deps = list(_parse_depends_tokens(dep_match.group(1))) if dep_match else []
+    files = list(_parse_file_tokens(file_match.group(1))) if file_match else []
+    _append_inline_file_paths(files, body)
+    entry: Dict[str, Any] = {
+        "id": task_id,
+        "title": _strip_tags(body) or f"Sub-task {task_id}",
+        "complexity": comp_val,
+        "depends_on": deps,
+        "target_files": files,
+        "detail_lines": [],
+    }
+    return entry, bool(comp_match)
+
+
+def _build_subtasks_from_entries(
+    raw_entries: List[Dict[str, Any]], default_complexity: str
+) -> List[SubTask]:
+    """Filter non-task IDs, deduplicate IDs/deps/files, and materialize ``SubTask`` objects."""
+    # Drop accidental matches on non-task requirement/use-case IDs (e.g., R1, UC1, AC1)
+    # that lack both an explicit [COMPLEXITY: ...] tag and [DEPENDS: ...] metadata.
+    filtered_entries = [
+        entry
+        for entry in raw_entries
+        if entry["complexity"] is not None
+        or entry["depends_on"]
+        or _PRIMARY_TASK_ID_RE.match(str(entry["id"]))
+    ]
+    entries = filtered_entries or raw_entries
+
+    subtasks: List[SubTask] = []
+    seen_ids: Set[str] = set()
+    for idx, entry in enumerate(entries, start=1):
+        tid = entry["id"] if entry["id"] not in seen_ids else f"T{idx}"
+        seen_ids.add(tid)
+        details = "\n".join(entry["detail_lines"]).strip()
+        desc = f"{entry['title']}\n{details}".strip() if details else entry["title"]
+        comp = entry["complexity"] or normalize_complexity(default_complexity)
+        deps_unique = tuple(dict.fromkeys(d for d in entry["depends_on"] if d != tid))
+        files_unique = tuple(dict.fromkeys(entry["target_files"]))
+        subtasks.append(
+            SubTask(
+                id=tid,
+                title=entry["title"],
+                description=desc,
+                complexity=comp,
+                depends_on=deps_unique,
+                target_files=files_unique,
+            )
+        )
+    return subtasks
+
+
 def parse_spec_subtasks(
     spec_text: str,
     *,
@@ -237,7 +353,7 @@ def parse_spec_subtasks(
     structured = _parse_structured_subtasks(cleaned_spec)
     if structured:
         return structured
-    lines = cleaned_spec.splitlines()
+
     raw_entries: List[Dict[str, Any]] = []
     current: Optional[Dict[str, Any]] = None
     in_code_fence = False
@@ -249,7 +365,7 @@ def parse_spec_subtasks(
             raw_entries.append(current)
             current = None
 
-    for line in lines:
+    for line in cleaned_spec.splitlines():
         stripped = line.strip()
         if stripped.startswith("```"):
             in_code_fence = not in_code_fence
@@ -268,130 +384,32 @@ def parse_spec_subtasks(
                 _flush_current()
                 continue
 
-        # Check continuation metadata lines inside an open sub-task (including bracket tags on next line)
         if current is not None and not _SUBTASK_LINE_RE.match(line):
-            cont_comp = _COMPLEXITY_TAG_RE.search(stripped)
-            cont_dep = _DEPENDS_TAG_RE.search(stripped)
-            cont_files = _FILES_TAG_RE.search(stripped)
-            if cont_comp or cont_dep or cont_files:
-                if cont_comp:
-                    current["complexity"] = normalize_complexity(
-                        cont_comp.group(1), default_complexity
-                    )
-                    has_explicit_complexity = True
-                if cont_dep:
-                    current["depends_on"].extend(_parse_depends_tokens(cont_dep.group(1)))
-                if cont_files:
-                    current["target_files"].extend(_parse_file_tokens(cont_files.group(1)))
-                remainder = _strip_tags(stripped)
-                if remainder:
-                    current["detail_lines"].append(remainder)
-                continue
-            m_dep = _INLINE_DEPENDS_LINE_RE.match(line)
-            if m_dep:
-                current["depends_on"].extend(_parse_depends_tokens(m_dep.group(1)))
-                continue
-            m_files = _INLINE_FILES_LINE_RE.match(line)
-            if m_files:
-                current["target_files"].extend(_parse_file_tokens(m_files.group(1)))
-                continue
-            m_comp = _INLINE_COMPLEXITY_LINE_RE.match(line)
-            if m_comp:
-                current["complexity"] = normalize_complexity(m_comp.group(1), default_complexity)
-                has_explicit_complexity = True
+            consumed, found_comp = _apply_continuation_metadata(
+                current, line, stripped, default_complexity
+            )
+            has_explicit_complexity = has_explicit_complexity or found_comp
+            if consumed:
                 continue
 
-        m_task = _SUBTASK_LINE_RE.match(line)
-        comp_match = _COMPLEXITY_TAG_RE.search(line)
-        has_task_id = bool(m_task and m_task.group(1))
-        m_untagged = (
-            _UNTAGGED_BULLET_WITH_COMPLEXITY_RE.match(line) if (not m_task and comp_match) else None
+        new_entry, found_comp = _start_markdown_subtask(
+            line, len(raw_entries) + 1, default_complexity
         )
-
-        if (m_task and (comp_match or has_task_id)) or m_untagged:
+        if new_entry is not None:
             _flush_current()
-            task_id = (
-                (m_task.group(1) if m_task and m_task.group(1) else f"T{len(raw_entries) + 1}")
-                .strip()
-                .upper()
-            )
-            body = (
-                m_task.group(2) if m_task else (m_untagged.group(1) if m_untagged else "")
-            ) or ""
-            comp_val = (
-                normalize_complexity(comp_match.group(1), default_complexity)
-                if comp_match
-                else None
-            )
-            if comp_match:
-                has_explicit_complexity = True
-            dep_match = _DEPENDS_TAG_RE.search(body)
-            file_match = _FILES_TAG_RE.search(body)
-            deps = list(_parse_depends_tokens(dep_match.group(1))) if dep_match else []
-            files = list(_parse_file_tokens(file_match.group(1))) if file_match else []
-            for inline_fp in _FILE_PATH_RE.findall(body):
-                norm_fp = inline_fp.replace("\\", "/")
-                if norm_fp not in files:
-                    files.append(norm_fp)
-            title = _strip_tags(body) or f"Sub-task {task_id}"
-            current = {
-                "id": task_id,
-                "title": title,
-                "complexity": comp_val,
-                "depends_on": deps,
-                "target_files": files,
-                "detail_lines": [],
-            }
+            has_explicit_complexity = has_explicit_complexity or found_comp
+            current = new_entry
             continue
 
         if current is not None and stripped:
             current["detail_lines"].append(stripped)
-            for inline_fp in _FILE_PATH_RE.findall(stripped):
-                norm_fp = inline_fp.replace("\\", "/")
-                if norm_fp not in current["target_files"]:
-                    current["target_files"].append(norm_fp)
+            _append_inline_file_paths(current["target_files"], stripped)
 
     _flush_current()
 
     if not has_explicit_complexity or not raw_entries:
         return []
-
-    # Drop accidental matches on non-task requirement/use-case IDs (e.g., R1, UC1, AC1)
-    # that lack both an explicit [COMPLEXITY: ...] tag and [DEPENDS: ...] metadata.
-    filtered_entries = [
-        entry
-        for entry in raw_entries
-        if entry["complexity"] is not None
-        or entry["depends_on"]
-        or _PRIMARY_TASK_ID_RE.match(str(entry["id"]))
-    ]
-    if filtered_entries:
-        raw_entries = filtered_entries
-
-    subtasks: List[SubTask] = []
-    seen_ids: Set[str] = set()
-    for idx, entry in enumerate(raw_entries, start=1):
-        tid = entry["id"]
-        if tid in seen_ids:
-            tid = f"T{idx}"
-        seen_ids.add(tid)
-        details = "\n".join(entry["detail_lines"]).strip()
-        desc = f"{entry['title']}\n{details}".strip() if details else entry["title"]
-        comp = entry["complexity"] or normalize_complexity(default_complexity)
-        deps_unique = tuple(dict.fromkeys(d for d in entry["depends_on"] if d != tid))
-        files_unique = tuple(dict.fromkeys(entry["target_files"]))
-        subtasks.append(
-            SubTask(
-                id=tid,
-                title=entry["title"],
-                description=desc,
-                complexity=comp,
-                depends_on=deps_unique,
-                target_files=files_unique,
-            )
-        )
-
-    return subtasks
+    return _build_subtasks_from_entries(raw_entries, default_complexity)
 
 
 def build_execution_order(

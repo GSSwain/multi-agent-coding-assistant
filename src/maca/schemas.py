@@ -495,69 +495,82 @@ def parse_json_model(raw_text: str, model_cls: Type[TModel]) -> Optional[TModel]
     return None
 
 
+_JSON_LIST_KEYS = ("tasks", "items", "findings", "records")
+
+
+def _try_loads_relaxed(candidate: str) -> Any:
+    try:
+        return _loads_relaxed(candidate)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return None
+
+
+def _validate_model_items(items: List[Any], model_cls: Type[TModel]) -> List[TModel]:
+    validated_items: List[TModel] = []
+    for item in items:
+        validated = _try_validate_model(item, model_cls)
+        if validated is not None:
+            validated_items.append(validated)
+    return validated_items
+
+
+def _parse_whole_json_records(block: str, model_cls: Type[TModel]) -> List[TModel]:
+    """Parse a JSON array, container object (e.g. ``{"tasks": [...]}``), or single object."""
+    whole = _try_loads_relaxed(block)
+    if isinstance(whole, list):
+        return _validate_model_items(whole, model_cls)
+    if not isinstance(whole, dict):
+        return []
+
+    for list_key in _JSON_LIST_KEYS:
+        val = whole.get(list_key)
+        if isinstance(val, list):
+            parsed = _validate_model_items(val, model_cls)
+            if parsed:
+                return parsed
+
+    single = _try_validate_model(whole, model_cls)
+    return [single] if single is not None else []
+
+
+def _extract_json_object_line(line: str) -> Optional[str]:
+    stripped = line.strip().rstrip(",")
+    if not stripped:
+        return None
+    if stripped.startswith("{"):
+        return stripped
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start != -1 and end > start:
+        return stripped[start : end + 1]
+    return None
+
+
+def _parse_jsonl_lines(block: str, model_cls: Type[TModel]) -> List[TModel]:
+    """Recover valid JSON objects line-by-line, skipping prose, blanks, and malformed lines."""
+    results: List[TModel] = []
+    for line in block.splitlines():
+        candidate = _extract_json_object_line(line)
+        if candidate is None:
+            continue
+        validated = _try_validate_model(_try_loads_relaxed(candidate), model_cls)
+        if validated is not None:
+            results.append(validated)
+    return results
+
+
 def parse_jsonl_models(raw_text: str, model_cls: Type[TModel]) -> List[TModel]:
     """Parse newline-delimited JSON objects (JSONL) or JSON arrays with resilient line recovery."""
     if not raw_text or not str(raw_text).strip():
         return []
     text = str(raw_text).strip()
 
-    # Check fenced json/jsonl blocks first if present, falling back to full text
-    blocks: List[str] = [
-        m.group(1).strip() for m in _JSON_FENCE_RE.finditer(text) if m.group(1).strip()
-    ]
+    blocks = [m.group(1).strip() for m in _JSON_FENCE_RE.finditer(text) if m.group(1).strip()]
     if not blocks:
         blocks = [text]
 
-    results: List[TModel] = []
     for block in blocks:
-        # 1. Try whole-block JSON (either list[...] or {"tasks": [...]}/{"findings": [...]})
-        try:
-            whole = _loads_relaxed(block)
-        except (json.JSONDecodeError, ValueError, TypeError):
-            whole = None
-
-        if isinstance(whole, list):
-            for item in whole:
-                validated = _try_validate_model(item, model_cls)
-                if validated is not None:
-                    results.append(validated)
-            if results:
-                return results
-        elif isinstance(whole, dict):
-            # Single record or container list
-            for list_key in ("tasks", "items", "findings", "records"):
-                val = whole.get(list_key)
-                if isinstance(val, list):
-                    for item in val:
-                        validated = _try_validate_model(item, model_cls)
-                        if validated is not None:
-                            results.append(validated)
-                    if results:
-                        return results
-            single = _try_validate_model(whole, model_cls)
-            if single is not None:
-                return [single]
-
-        # 2. Line-by-line JSONL recovery (skips prose, blank lines, and malformed lines)
-        for line in block.splitlines():
-            stripped = line.strip().rstrip(",")
-            if not stripped:
-                continue
-            if not stripped.startswith("{"):
-                idx = stripped.find("{")
-                ridx = stripped.rfind("}")
-                if idx != -1 and ridx > idx:
-                    stripped = stripped[idx : ridx + 1]
-                else:
-                    continue
-            try:
-                obj = _loads_relaxed(stripped)
-            except (json.JSONDecodeError, ValueError, TypeError):
-                obj = None
-            validated = _try_validate_model(obj, model_cls)
-            if validated is not None:
-                results.append(validated)
-        if results:
-            return results
-
-    return results
+        parsed = _parse_whole_json_records(block, model_cls) or _parse_jsonl_lines(block, model_cls)
+        if parsed:
+            return parsed
+    return []

@@ -215,9 +215,7 @@ def run_adk_structured_agent(
         output_schema=output_schema,
     )
 
-    # Compact JSON message for ADK's input_schema validation boundary.
-    # For hybrid code-bearing calls, exclude empty/large dicts only if rendered_prompt already
-    # carries them? No — keep full validated input payload so ADK validates every field!
+    # Pass the full validated JSON payload so ADK enforces input_schema on every field.
     input_json = validated_in.model_dump_json()
 
     async def _execute() -> str:

@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -22,6 +22,7 @@ from maca.token_budget import TokenBudgetResult, enforce_token_budget
 logger = logging.getLogger(__name__)
 _TIn = TypeVar("_TIn", bound=BaseModel)
 _TOut = TypeVar("_TOut", bound=BaseModel)
+_TResult = TypeVar("_TResult")
 
 
 class BaseAgent(abc.ABC):
@@ -209,6 +210,112 @@ class BaseAgent(abc.ABC):
 
         return int(config.CONTEXT_TOKEN_BUDGET)
 
+    def _apply_token_budget(self, prompt: str, system_instruction: str) -> Tuple[str, str, int]:
+        """Enforce the resolved context window budget and store ``last_budget_result``."""
+        self.last_budget_result = None
+        max_context_tokens = self._resolve_context_budget()
+        if max_context_tokens <= 0:
+            return prompt, system_instruction, max_context_tokens
+
+        budget_result = enforce_token_budget(
+            prompt=prompt,
+            system_instruction=system_instruction,
+            max_context_tokens=max_context_tokens,
+            output_reserve_ratio=config.CONTEXT_OUTPUT_RESERVE_RATIO,
+        )
+        self.last_budget_result = budget_result
+        if budget_result.trimmed and budget_result.warning:
+            logger.warning("[%s] %s", self.name, budget_result.warning)
+        return budget_result.prompt, budget_result.system_instruction, max_context_tokens
+
+    def _record_model_call(
+        self,
+        *,
+        duration_seconds: float,
+        resolved_think: Optional[ThinkingLevel],
+        complexity: Optional[str],
+        phase: Optional[str],
+        max_context_tokens: int,
+        status: str,
+        error: str = "",
+    ) -> None:
+        """Record model-call telemetry on the active TaskContext when one is present."""
+        active_tc = get_active_task_context()
+        if active_tc is None:
+            return
+
+        client_model = str(
+            getattr(self.model_client, "model", None)
+            or getattr(self.model_client, "model_name", None)
+            or type(self.model_client).__name__
+        )
+        budget = self.last_budget_result
+        active_tc.record_model_call(
+            agent=self.name,
+            model=client_model,
+            provider=type(self.model_client).__name__,
+            duration_seconds=duration_seconds,
+            thinking_level=(
+                resolved_think if isinstance(self.model_client, LocalGemmaClient) else None
+            ),
+            complexity=complexity,
+            phase=phase,
+            input_tokens_est=budget.estimated_input_tokens if budget is not None else None,
+            context_budget_tokens=max_context_tokens or None,
+            trimmed=bool(budget.trimmed) if budget is not None else False,
+            status=status,
+            error=error,
+        )
+
+    def _run_generation_call(
+        self,
+        *,
+        prompt: str,
+        system_instruction: str,
+        think: Optional[ThinkingLevel],
+        complexity: Optional[str],
+        phase: Optional[str],
+        attempt: int,
+        invoke: Callable[[str, str, Optional[ThinkingLevel]], _TResult],
+    ) -> _TResult:
+        """Apply token budgeting, resolve thinking level, invoke ``invoke``, and record telemetry."""
+        final_prompt, final_system, max_context_tokens = self._apply_token_budget(
+            prompt, system_instruction
+        )
+        resolved_think = resolve_thinking_level(
+            self.name,
+            complexity=complexity,
+            phase=phase,
+            attempt=attempt,
+            explicit_override=think,
+            global_override=getattr(config, "OLLAMA_THINK", None),
+            adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
+        )
+        t0 = time.monotonic()
+        try:
+            result = invoke(final_prompt, final_system, resolved_think)
+        except Exception as e:
+            self._record_model_call(
+                duration_seconds=time.monotonic() - t0,
+                resolved_think=resolved_think,
+                complexity=complexity,
+                phase=phase,
+                max_context_tokens=max_context_tokens,
+                status="error",
+                error=str(e),
+            )
+            raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
+
+        self._record_model_call(
+            duration_seconds=time.monotonic() - t0,
+            resolved_think=resolved_think,
+            complexity=complexity,
+            phase=phase,
+            max_context_tokens=max_context_tokens,
+            status="ok",
+        )
+        return result
+
     def _generate(
         self,
         prompt: str,
@@ -220,103 +327,25 @@ class BaseAgent(abc.ABC):
         attempt: int = 1,
     ) -> str:
         """Apply pre-flight token budgeting and invoke the model client."""
-        final_prompt = prompt
-        final_system = system_instruction
-        self.last_budget_result = None
 
-        max_context_tokens = self._resolve_context_budget()
-        if max_context_tokens > 0:
-            budget_result = enforce_token_budget(
-                prompt=prompt,
-                system_instruction=system_instruction,
-                max_context_tokens=max_context_tokens,
-                output_reserve_ratio=config.CONTEXT_OUTPUT_RESERVE_RATIO,
-            )
-            self.last_budget_result = budget_result
-            final_prompt = budget_result.prompt
-            final_system = budget_result.system_instruction
-            if budget_result.trimmed and budget_result.warning:
-                logger.warning("[%s] %s", self.name, budget_result.warning)
+        def _invoke(
+            final_prompt: str, final_system: str, resolved_think: Optional[ThinkingLevel]
+        ) -> str:
+            if isinstance(self.model_client, LocalGemmaClient) and resolved_think is not None:
+                return str(
+                    self.model_client.generate(final_prompt, final_system, think=resolved_think)
+                )
+            return str(self.model_client.generate(final_prompt, final_system))
 
-        resolved_think = resolve_thinking_level(
-            self.name,
+        return self._run_generation_call(
+            prompt=prompt,
+            system_instruction=system_instruction,
+            think=think,
             complexity=complexity,
             phase=phase,
             attempt=attempt,
-            explicit_override=think,
-            global_override=getattr(config, "OLLAMA_THINK", None),
-            adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
+            invoke=_invoke,
         )
-
-        client_model = str(
-            getattr(self.model_client, "model", None)
-            or getattr(self.model_client, "model_name", None)
-            or type(self.model_client).__name__
-        )
-        client_provider = type(self.model_client).__name__
-        t0 = time.monotonic()
-        try:
-            if isinstance(self.model_client, LocalGemmaClient) and resolved_think is not None:
-                output = str(
-                    self.model_client.generate(final_prompt, final_system, think=resolved_think)
-                )
-            else:
-                output = str(self.model_client.generate(final_prompt, final_system))
-        except Exception as e:
-            active_tc = get_active_task_context()
-            if active_tc is not None:
-                active_tc.record_model_call(
-                    agent=self.name,
-                    model=client_model,
-                    provider=client_provider,
-                    duration_seconds=time.monotonic() - t0,
-                    thinking_level=resolved_think
-                    if isinstance(self.model_client, LocalGemmaClient)
-                    else None,
-                    complexity=complexity,
-                    phase=phase,
-                    input_tokens_est=(
-                        self.last_budget_result.estimated_input_tokens
-                        if self.last_budget_result is not None
-                        else None
-                    ),
-                    context_budget_tokens=max_context_tokens or None,
-                    trimmed=bool(
-                        self.last_budget_result.trimmed
-                        if self.last_budget_result is not None
-                        else False
-                    ),
-                    status="error",
-                    error=str(e),
-                )
-            raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
-
-        active_tc = get_active_task_context()
-        if active_tc is not None:
-            active_tc.record_model_call(
-                agent=self.name,
-                model=client_model,
-                provider=client_provider,
-                duration_seconds=time.monotonic() - t0,
-                thinking_level=resolved_think
-                if isinstance(self.model_client, LocalGemmaClient)
-                else None,
-                complexity=complexity,
-                phase=phase,
-                input_tokens_est=(
-                    self.last_budget_result.estimated_input_tokens
-                    if self.last_budget_result is not None
-                    else None
-                ),
-                context_budget_tokens=max_context_tokens or None,
-                trimmed=bool(
-                    self.last_budget_result.trimmed
-                    if self.last_budget_result is not None
-                    else False
-                ),
-                status="ok",
-            )
-        return output
 
     def _generate_structured(
         self,
@@ -340,42 +369,11 @@ class BaseAgent(abc.ABC):
         prompt_to_send = (
             rendered_prompt if rendered_prompt is not None else validated_in.model_dump_json()
         )
-        final_prompt = prompt_to_send
-        final_system = system_instruction
-        self.last_budget_result = None
 
-        max_context_tokens = self._resolve_context_budget()
-        if max_context_tokens > 0:
-            budget_result = enforce_token_budget(
-                prompt=prompt_to_send,
-                system_instruction=system_instruction,
-                max_context_tokens=max_context_tokens,
-                output_reserve_ratio=config.CONTEXT_OUTPUT_RESERVE_RATIO,
-            )
-            self.last_budget_result = budget_result
-            final_prompt = budget_result.prompt
-            final_system = budget_result.system_instruction
-            if budget_result.trimmed and budget_result.warning:
-                logger.warning("[%s] %s", self.name, budget_result.warning)
-
-        resolved_think = resolve_thinking_level(
-            self.name,
-            complexity=complexity,
-            phase=phase,
-            attempt=attempt,
-            explicit_override=think,
-            global_override=getattr(config, "OLLAMA_THINK", None),
-            adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
-        )
-        client_model = str(
-            getattr(self.model_client, "model", None)
-            or getattr(self.model_client, "model_name", None)
-            or type(self.model_client).__name__
-        )
-        client_provider = type(self.model_client).__name__
-        t0 = time.monotonic()
-        try:
-            parsed, raw_output = run_adk_structured_agent(
+        def _invoke(
+            final_prompt: str, final_system: str, resolved_think: Optional[ThinkingLevel]
+        ) -> Tuple[Optional[_TOut], str]:
+            return run_adk_structured_agent(
                 name=self.name,
                 client=self.model_client,
                 system_instruction=final_system,
@@ -385,61 +383,16 @@ class BaseAgent(abc.ABC):
                 rendered_prompt=final_prompt,
                 think=resolved_think,
             )
-        except Exception as e:
-            active_tc = get_active_task_context()
-            if active_tc is not None:
-                active_tc.record_model_call(
-                    agent=self.name,
-                    model=client_model,
-                    provider=client_provider,
-                    duration_seconds=time.monotonic() - t0,
-                    thinking_level=resolved_think
-                    if isinstance(self.model_client, LocalGemmaClient)
-                    else None,
-                    complexity=complexity,
-                    phase=phase,
-                    input_tokens_est=(
-                        self.last_budget_result.estimated_input_tokens
-                        if self.last_budget_result is not None
-                        else None
-                    ),
-                    context_budget_tokens=max_context_tokens or None,
-                    trimmed=bool(
-                        self.last_budget_result.trimmed
-                        if self.last_budget_result is not None
-                        else False
-                    ),
-                    status="error",
-                    error=str(e),
-                )
-            raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
 
-        active_tc = get_active_task_context()
-        if active_tc is not None:
-            active_tc.record_model_call(
-                agent=self.name,
-                model=client_model,
-                provider=client_provider,
-                duration_seconds=time.monotonic() - t0,
-                thinking_level=resolved_think
-                if isinstance(self.model_client, LocalGemmaClient)
-                else None,
-                complexity=complexity,
-                phase=phase,
-                input_tokens_est=(
-                    self.last_budget_result.estimated_input_tokens
-                    if self.last_budget_result is not None
-                    else None
-                ),
-                context_budget_tokens=max_context_tokens or None,
-                trimmed=bool(
-                    self.last_budget_result.trimmed
-                    if self.last_budget_result is not None
-                    else False
-                ),
-                status="ok",
-            )
-        return parsed, raw_output
+        return self._run_generation_call(
+            prompt=prompt_to_send,
+            system_instruction=system_instruction,
+            think=think,
+            complexity=complexity,
+            phase=phase,
+            attempt=attempt,
+            invoke=_invoke,
+        )
 
     def run(self, *args: Any, **kwargs: Any) -> str:
         """Consolidated run method implementing the template pattern.

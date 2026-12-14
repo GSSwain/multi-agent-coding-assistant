@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,6 +38,33 @@ _OLLAMA_THINKING_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+@dataclass
+class _GenerateRequestState:
+    think: Optional[ThinkingLevel]
+    timeout: float
+
+
+def _is_timeout_error(err: Exception, *, check_message: bool = False) -> bool:
+    """Return True when ``err`` represents a socket, urllib, or stream read timeout."""
+    if isinstance(err, TimeoutError):
+        return True
+    if isinstance(err, urllib.error.URLError) and isinstance(
+        getattr(err, "reason", None), TimeoutError
+    ):
+        return True
+    return check_message and "timed out" in str(err).lower()
+
+
+def _compute_no_think_retry_timeout(full_prompt: str, explicit_timeout: Optional[float]) -> float:
+    """Compute retry timeout when falling back to ``think=False``, scaling prefill headroom."""
+    base_retry_timeout = resolve_thinking_timeout(False, explicit_global_timeout=explicit_timeout)
+    # Large local prompts (>8K tokens) can require 250-350s just for prefill before token #1.
+    prefill_floor = (
+        min(600.0, (len(full_prompt) / 4000.0) * 45.0) if len(full_prompt) > 32_000 else 0.0
+    )
+    return max(base_retry_timeout, prefill_floor)
 
 
 def _is_loopback_url(url: str) -> bool:
@@ -256,6 +284,74 @@ class LocalGemmaClient:
             return env_num_ctx
         return int(config.CONTEXT_TOKEN_BUDGET)
 
+    def _build_generate_payload(
+        self,
+        full_prompt: str,
+        effective_think: Optional[ThinkingLevel],
+        response_schema: Optional[Any],
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "prompt": full_prompt,
+            "stream": True,
+        }
+        if effective_think is not None:
+            payload["think"] = effective_think
+        ollama_format = to_ollama_format_schema(response_schema)
+        if ollama_format is not None:
+            payload["format"] = ollama_format
+        if config.OLLAMA_NUM_CTX > 0:
+            payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
+        return payload
+
+    def _post_generate(self, body: Dict[str, Any], req_timeout: float) -> str:
+        deadline = time.monotonic() + req_timeout
+        request = urllib.request.Request(
+            f"{self.url}/api/generate",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with open_ollama_url(request, timeout=req_timeout) as response:
+            return _read_ollama_generate_response(response, deadline=deadline)
+
+    def _post_with_400_fallback(
+        self, payload: Dict[str, Any], req_timeout: float, state: _GenerateRequestState
+    ) -> str:
+        """POST ``payload`` and progressively relax ``think`` / ``format`` on HTTP 400."""
+        try:
+            return self._post_generate(payload, req_timeout)
+        except urllib.error.HTTPError as http_err:
+            if http_err.code != 400 or ("think" not in payload and "format" not in payload):
+                raise
+
+        # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
+        if isinstance(payload.get("think"), str):
+            payload["think"] = True
+            state.think = True
+            try:
+                return self._post_generate(payload, req_timeout)
+            except urllib.error.HTTPError as bool_err:
+                if bool_err.code != 400:
+                    raise
+
+        # Fallback 2: drop `think` if present (preserving `format` first)
+        if "think" in payload:
+            payload.pop("think", None)
+            state.think = None
+            try:
+                return self._post_generate(payload, req_timeout)
+            except urllib.error.HTTPError as no_think_err:
+                if no_think_err.code != 400 or "format" not in payload:
+                    raise
+
+        # Fallback 3: drop `format` for older Ollama servers / unsupported schemas
+        if "format" in payload:
+            payload.pop("format", None)
+            return self._post_generate(payload, req_timeout)
+
+        raise RuntimeError("Ollama returned HTTP 400 after exhausting compatibility fallbacks")
+
     def generate(
         self,
         prompt,
@@ -274,11 +370,7 @@ class LocalGemmaClient:
                 "Please use a machine with at least 8 GB RAM (or set OLLAMA_MODEL explicitly)."
             )
 
-        # Combine system instruction and prompt
-        full_prompt = prompt
-        if system_instruction:
-            full_prompt = f"{system_instruction}\n\nTask: {prompt}"
-
+        full_prompt = f"{system_instruction}\n\nTask: {prompt}" if system_instruction else prompt
         global_think = parse_thinking_level(getattr(config, "OLLAMA_THINK", None))
         effective_think: Optional[ThinkingLevel] = (
             global_think if global_think is not None else parse_thinking_level(think)
@@ -288,111 +380,37 @@ class LocalGemmaClient:
             effective_think,
             explicit_global_timeout=explicit_timeout,
         )
-        active_think: Optional[ThinkingLevel] = effective_think
-        active_timeout: float = timeout_seconds
+        state = _GenerateRequestState(think=effective_think, timeout=timeout_seconds)
+        schema_arg = response_schema if response_schema is not None else response_format
+        payload = self._build_generate_payload(full_prompt, effective_think, schema_arg)
 
-        # 1. Try HTTP API (streaming NDJSON so closing on timeout cancels Ollama immediately)
+        # Streaming NDJSON so closing on timeout cancels Ollama immediately
         try:
-            payload: Dict[str, Any] = {
-                "model": self.model,
-                "prompt": full_prompt,
-                "stream": True,
-            }
-            if effective_think is not None:
-                payload["think"] = effective_think
-            ollama_format = to_ollama_format_schema(
-                response_schema if response_schema is not None else response_format
-            )
-            if ollama_format is not None:
-                payload["format"] = ollama_format
-            if config.OLLAMA_NUM_CTX > 0:
-                payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
-
-            def _post_generate(body: Dict[str, Any], req_timeout: float = timeout_seconds) -> str:
-                deadline = time.monotonic() + req_timeout
-                request = urllib.request.Request(
-                    f"{self.url}/api/generate",
-                    data=json.dumps(body).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with open_ollama_url(request, timeout=req_timeout) as response:
-                    return _read_ollama_generate_response(response, deadline=deadline)
-
             try:
-                return _post_generate(payload)
-            except urllib.error.HTTPError as http_err:
-                if http_err.code == 400 and ("think" in payload or "format" in payload):
-                    # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
-                    if isinstance(payload.get("think"), str):
-                        payload["think"] = True
-                        active_think = True
-                        try:
-                            return _post_generate(payload)
-                        except urllib.error.HTTPError as bool_err:
-                            if bool_err.code != 400:
-                                raise
-                    # Fallback 2: drop `think` if present (preserving `format` first)
-                    if "think" in payload:
-                        payload.pop("think", None)
-                        active_think = None
-                        try:
-                            return _post_generate(payload)
-                        except urllib.error.HTTPError as no_think_err:
-                            if no_think_err.code != 400 or "format" not in payload:
-                                raise
-                    # Fallback 3: drop `format` for older Ollama servers / unsupported schemas
-                    if "format" in payload:
-                        payload.pop("format", None)
-                        return _post_generate(payload)
-                raise
+                return self._post_with_400_fallback(payload, timeout_seconds, state)
             except (TimeoutError, urllib.error.URLError) as err:
-                is_timeout_err = isinstance(err, TimeoutError) or (
-                    isinstance(err, urllib.error.URLError)
-                    and isinstance(getattr(err, "reason", None), TimeoutError)
-                )
-                # Runaway thinking-token guard: if a thinking-ON call times out on a local
-                # model (and user didn't force a global OLLAMA_THINK override), retry once
-                # with think=False instead of aborting the whole workflow. Because stream=True
-                # closed the HTTP socket on exit, Ollama cancels the timed-out generation first.
-                if (
-                    is_timeout_err
+                # Runaway thinking-token guard: if a thinking-ON call times out (and user didn't
+                # force a global OLLAMA_THINK override), retry once with think=False.
+                can_retry_no_think = (
+                    _is_timeout_error(err)
                     and global_think is None
                     and "think" in payload
                     and payload["think"] is not False
-                ):
-                    payload["think"] = False
-                    active_think = False
-                    base_retry_timeout = resolve_thinking_timeout(
-                        False, explicit_global_timeout=explicit_timeout
-                    )
-                    # Large local prompts (>8K tokens) can require 250-350s just for prefill
-                    # before emitting token #1; ensure retry headroom scales up cleanly.
-                    prefill_floor = (
-                        min(600.0, (len(full_prompt) / 4000.0) * 45.0)
-                        if len(full_prompt) > 32_000
-                        else 0.0
-                    )
-                    retry_timeout = max(base_retry_timeout, prefill_floor)
-                    active_timeout = retry_timeout
-                    return _post_generate(payload, req_timeout=retry_timeout)
-                raise
+                )
+                if not can_retry_no_think:
+                    raise
+                payload["think"] = False
+                state.think = False
+                state.timeout = _compute_no_think_retry_timeout(full_prompt, explicit_timeout)
+                return self._post_generate(payload, state.timeout)
         except Exception as e:
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
 
-            is_timeout = (
-                isinstance(e, TimeoutError)
-                or (
-                    isinstance(e, urllib.error.URLError)
-                    and isinstance(getattr(e, "reason", None), TimeoutError)
-                )
-                or "timed out" in str(e).lower()
-            )
-            if is_timeout:
+            if _is_timeout_error(e, check_message=True):
                 timeout_msg = (
-                    f"Ollama HTTP request timed out after {active_timeout:.0f}s "
-                    f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={active_think}): {e}"
+                    f"Ollama HTTP request timed out after {state.timeout:.0f}s "
+                    f"(model={self.model}, num_ctx={config.OLLAMA_NUM_CTX}, think={state.think}): {e}"
                 )
                 logger.error(timeout_msg)
                 raise RuntimeError(timeout_msg) from e
