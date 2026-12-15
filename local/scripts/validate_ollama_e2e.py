@@ -157,6 +157,11 @@ def pull_ollama_model(model: str, timeout: float = 600.0) -> None:
         )
 
 
+def _report_timing(phase: str, started_at: float) -> None:
+    """Print elapsed wall-clock time for a CI-visible E2E phase."""
+    print(f"[timing] {phase}: {time.monotonic() - started_at:.1f}s")
+
+
 def warmup_ollama_model(
     ollama_url: str,
     model: str,
@@ -278,34 +283,46 @@ def ensure_ollama_model_ready(
     num_ctx: int = 8192,
 ) -> str:
     """Execute both Ollama readiness gates and return the verified model name."""
-    installed = wait_for_ollama_ready(ollama_url, wait_timeout=wait_timeout)
-    target = resolve_target_model(installed, cli_model=cli_model)
-    if not target:
-        raise RuntimeError(
-            "Ollama is running, but no models are installed and no --model was specified. "
-            "Pull a model first (e.g. `ollama pull gemma4:e2b`) or pass `--model <name> --pull`."
-        )
+    phase_started = time.monotonic()
+    try:
+        installed = wait_for_ollama_ready(ollama_url, wait_timeout=wait_timeout)
+    finally:
+        _report_timing("Ollama server startup/readiness", phase_started)
 
-    matched = _model_is_installed(target, installed)
-    if not matched:
-        if not pull_if_missing:
+    phase_started = time.monotonic()
+    try:
+        target = resolve_target_model(installed, cli_model=cli_model)
+        if not target:
             raise RuntimeError(
-                f"Requested Ollama model '{target}' is not installed "
-                f"(installed: {', '.join(installed) or 'none'}). "
-                f"Pull it with `ollama pull {target}` or re-run with `--pull`."
+                "Ollama is running, but no models are installed and no --model was specified. "
+                "Pull a model first (e.g. `ollama pull gemma4:e2b`) or pass `--model <name> --pull`."
             )
-        print(f"[gate] Pulling Ollama model '{target}'...")
-        pull_ollama_model(target)
-        installed = fetch_ollama_models(ollama_url)
-        matched = _model_is_installed(target, installed) or target
+        matched = _model_is_installed(target, installed)
+        if not matched:
+            if not pull_if_missing:
+                raise RuntimeError(
+                    f"Requested Ollama model '{target}' is not installed "
+                    f"(installed: {', '.join(installed) or 'none'}). "
+                    f"Pull it with `ollama pull {target}` or re-run with `--pull`."
+                )
+            print(f"[gate] Pulling Ollama model '{target}'...")
+            pull_ollama_model(target)
+            installed = fetch_ollama_models(ollama_url)
+            matched = _model_is_installed(target, installed) or target
+    finally:
+        _report_timing("Ollama model check/pull", phase_started)
 
     print(f"[gate] Warming up Ollama model '{matched}' at {ollama_url}...")
-    reply = warmup_ollama_model(
-        ollama_url=ollama_url,
-        model=matched,
-        num_ctx=num_ctx,
-        timeout=warmup_timeout,
-    )
+    phase_started = time.monotonic()
+    try:
+        reply = warmup_ollama_model(
+            ollama_url=ollama_url,
+            model=matched,
+            num_ctx=num_ctx,
+            timeout=warmup_timeout,
+        )
+    finally:
+        _report_timing("Ollama model warmup ping", phase_started)
     print(f"[gate] Ollama model '{matched}' is ready (warmup reply: {reply[:40]!r}).")
     return matched
 
@@ -592,15 +609,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"[gate] PASS: Ollama is up and model '{model}' is ready.")
             return 0
 
-        run_maca_ollama_e2e(
-            repo_root=repo_root,
-            ollama_url=args.ollama_url,
-            model=model,
-            workspace=workspace,
-            num_ctx=args.num_ctx,
-            ollama_timeout=args.ollama_timeout,
-            e2e_timeout=args.e2e_timeout,
-        )
+        phase_started = time.monotonic()
+        try:
+            run_maca_ollama_e2e(
+                repo_root=repo_root,
+                ollama_url=args.ollama_url,
+                model=model,
+                workspace=workspace,
+                num_ctx=args.num_ctx,
+                ollama_timeout=args.ollama_timeout,
+                e2e_timeout=args.e2e_timeout,
+            )
+        finally:
+            _report_timing("MACA E2E run", phase_started)
         print("[e2e] PASS: Real Ollama E2E code generation validation succeeded.")
         return 0
     except Exception:
