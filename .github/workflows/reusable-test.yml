@@ -112,7 +112,15 @@ jobs:
           curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
           tar --zstd -xf "$archive" -C "$ollama_dir"
           rm -f "$archive"
-          echo "$ollama_dir" >> "$GITHUB_PATH"
+          if [ -x "$ollama_dir/bin/ollama" ]; then
+            echo "$ollama_dir/bin" >> "$GITHUB_PATH"
+          elif [ -x "$ollama_dir/ollama" ]; then
+            echo "$ollama_dir" >> "$GITHUB_PATH"
+          else
+            echo "::error::Ollama executable was not found after extracting the Linux release archive."
+            find "$ollama_dir" -maxdepth 3 -type f -print
+            exit 1
+          fi
           echo "cacheable=true" >> "$GITHUB_OUTPUT"
       - name: Install Ollama (macOS)
         id: install-ollama-macos
