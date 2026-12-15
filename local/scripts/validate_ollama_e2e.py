@@ -30,10 +30,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_TASK_PROMPT = (
-    "Create a simple Python function greet(name) in greet.py that returns exactly "
-    'f"Hello, {name}!" for every string input, preserving all input characters. '
-    'For example, greet("Xavier-123!?") must return "Hello, Xavier-123!?!"; '
-    "the greeting's final exclamation mark comes after the complete name. "
+    'Create a simple Python function greet(name) in greet.py that returns "Hello, " '
+    "followed by the name exactly as received. Do not add punctuation after the name "
+    'or alter any of its characters. For example, greet("Xavier-123!?") must return '
+    '"Hello, Xavier-123!?". '
     "Output only the file greet.py."
 )
 MOCK_MARKERS = (
@@ -409,7 +409,7 @@ def verify_generated_greet_module(
         "assert callable(fn), 'greet.py must define a callable greet(name)'\n"
         "result = fn('MACA')\n"
         "assert isinstance(result, str) and result.strip(), f'Expected non-empty string, got {result!r}'\n"
-        "assert 'maca' in result.lower(), f'Expected name MACA in greeting, got {result!r}'\n"
+        "assert result == 'Hello, MACA', f'Expected exact greeting \"Hello, MACA\", got {result!r}'\n"
         "print(result)\n"
     )
     proc = subprocess.run(

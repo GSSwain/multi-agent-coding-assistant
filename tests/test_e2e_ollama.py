@@ -17,12 +17,10 @@ _SPEC.loader.exec_module(e2e)
 
 
 class TestOllamaE2EValidator(unittest.TestCase):
-    def test_default_task_prompt_clarifies_punctuation_and_final_exclamation(self):
+    def test_default_task_prompt_clarifies_punctuation_without_suffix(self):
         self.assertIn('greet("Xavier-123!?")', e2e.DEFAULT_TASK_PROMPT)
-        self.assertIn('"Hello, Xavier-123!?!"', e2e.DEFAULT_TASK_PROMPT)
-        self.assertIn(
-            "final exclamation mark comes after the complete name", e2e.DEFAULT_TASK_PROMPT
-        )
+        self.assertIn('"Hello, Xavier-123!?"', e2e.DEFAULT_TASK_PROMPT)
+        self.assertIn("Do not add punctuation after the name", e2e.DEFAULT_TASK_PROMPT)
 
     def test_wait_for_ollama_ready_retries_until_healthy(self):
         attempts = {"count": 0}
@@ -160,7 +158,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
             (task_dir / "task.json").write_text("{}", encoding="utf-8")
             (task_dir / "coder.todo").write_text("- [x] Create greet.py", encoding="utf-8")
             (ws / "greet.py").write_text(
-                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                'def greet(name: str) -> str:\n    return f"Hello, {name}"\n',
                 encoding="utf-8",
             )
 
@@ -175,11 +173,22 @@ class TestOllamaE2EValidator(unittest.TestCase):
             nested = ws / "src" / "greet.py"
             nested.parent.mkdir(parents=True)
             nested.write_text(
-                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                'def greet(name: str) -> str:\n    return f"Hello, {name}"\n',
                 encoding="utf-8",
             )
             greet_path = e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
             self.assertEqual(greet_path, nested)
+
+    def test_verify_generated_greet_module_rejects_extra_punctuation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "greet.py").write_text(
+                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError) as ctx:
+                e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
+            self.assertIn('Expected exact greeting "Hello, MACA"', str(ctx.exception))
 
     def test_cross_os_local_build_scripts_exist(self):
         repo_root = Path(__file__).resolve().parents[1]
