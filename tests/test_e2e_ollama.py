@@ -17,6 +17,13 @@ _SPEC.loader.exec_module(e2e)
 
 
 class TestOllamaE2EValidator(unittest.TestCase):
+    def test_default_task_prompt_clarifies_punctuation_and_final_exclamation(self):
+        self.assertIn('greet("Xavier-123!?")', e2e.DEFAULT_TASK_PROMPT)
+        self.assertIn('"Hello, Xavier-123!?!"', e2e.DEFAULT_TASK_PROMPT)
+        self.assertIn(
+            "final exclamation mark comes after the complete name", e2e.DEFAULT_TASK_PROMPT
+        )
+
     def test_wait_for_ollama_ready_retries_until_healthy(self):
         attempts = {"count": 0}
 
