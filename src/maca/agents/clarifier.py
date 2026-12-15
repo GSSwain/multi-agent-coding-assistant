@@ -106,10 +106,6 @@ def classify_brownfield_prompt_intent(task_description: str) -> str:
     return "existing_project"
 
 
-def _is_explicit_new_project_scaffold(task_description: str) -> bool:
-    return classify_brownfield_prompt_intent(task_description) == "new_project"
-
-
 class ClarifierAgent(BaseAgent):
     """Architecture Clarifier Agent.
 

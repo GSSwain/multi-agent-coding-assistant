@@ -1,4 +1,3 @@
-import difflib
 from typing import Any, Dict, List, Optional
 
 from maca.agents.base import BaseAgent
@@ -205,65 +204,7 @@ class BaseCoderAgent(BaseAgent):
         self, files: Dict[str, str], repo_files_content: Optional[Dict[str, str]] = None
     ) -> Dict[str, List[Dict[str, Any]]]:
         """Compute the file and line blocks modified or added in each file."""
-        file_blocks: Dict[str, List[Dict[str, Any]]] = {}
-        normalized_repo_content: Dict[str, str] = {}
-        if repo_files_content:
-            for k, v in repo_files_content.items():
-                normalized_repo_content[k.strip().replace("\\", "/").lstrip("/")] = v
-
-        for rel_path, new_content in files.items():
-            clean_rel_path = rel_path.strip().replace("\\", "/").lstrip("/")
-            new_lines = new_content.splitlines(keepends=True)
-
-            old_content = ""
-            if normalized_repo_content and clean_rel_path in normalized_repo_content:
-                old_content = normalized_repo_content[clean_rel_path]
-            else:
-                existing = self.read_file(clean_rel_path)
-                if not existing.startswith("Error"):
-                    old_content = existing
-
-            if not old_content:
-                file_blocks[clean_rel_path] = [
-                    {
-                        "start_line": 1,
-                        "end_line": max(1, len(new_lines)),
-                        "tag": "created",
-                        "code": new_content,
-                    }
-                ]
-            else:
-                old_lines = old_content.splitlines(keepends=True)
-                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-                blocks: List[Dict[str, Any]] = []
-
-                for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-                    if tag != "equal":
-                        start_line = j1 + 1
-                        end_line = max(j1 + 1, j2)
-                        code_snippet = "".join(new_lines[j1:j2])
-                        blocks.append(
-                            {
-                                "start_line": start_line,
-                                "end_line": end_line,
-                                "tag": tag,
-                                "code": code_snippet,
-                            }
-                        )
-
-                if not blocks:
-                    blocks = [
-                        {
-                            "start_line": 1,
-                            "end_line": max(1, len(new_lines)),
-                            "tag": "full",
-                            "code": new_content,
-                        }
-                    ]
-
-                file_blocks[clean_rel_path] = blocks
-
-        return file_blocks
+        return self._workspace.compute_file_blocks(files, existing_contents=repo_files_content)
 
 
 class SimpleCoderAgent(BaseCoderAgent):

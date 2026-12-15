@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import importlib.util
+import itertools
 import os
 import re
 import shlex
@@ -22,7 +23,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 _SKIP_COPY_DIRS = frozenset(
     {
@@ -494,32 +495,59 @@ def _parse_xml_string_attrs(raw_attrs: str) -> Dict[str, str]:
     return parsed
 
 
-def _extract_junit_xml_failures(sandbox_dir: Path, max_failures: int = 12) -> str:
-    """Extract concise per-test failure/error assertion details from Surefire/Gradle XML reports.
+_JUNIT_SKIP_FRAME_PREFIXES = (
+    "at org.junit.",
+    "at app//org.junit.",
+    "at org.hamcrest.",
+    "at app//org.hamcrest.",
+    "at org.springframework.test.",
+    "at app//org.springframework.test.",
+    "at org.gradle.",
+    "at org.apache.maven.",
+    "at java.base/",
+    "at java.base@",
+    "at jdk.internal.",
+    "at sun.reflect.",
+)
 
-    Gradle's default console output omits expected-vs-actual assertion messages and prints verbose
-    Hibernate/Spring logs that truncate earlier failing suites; reading ``TEST-*.xml`` directly
-    recovers exact assertion messages and application stack frames for both Maven and Gradle.
-    """
+
+def _format_junit_failure_entry(short_class: str, tc_name: str, fail_match: re.Match[str]) -> str:
+    f_attrs = _parse_xml_string_attrs(fail_match.group(2))
+    f_body = html.unescape(fail_match.group(3) or "").strip()
+    f_type = f_attrs.get("type", "").strip()
+    f_msg = " ".join((f_attrs.get("message") or "").split())
+    if not f_msg and f_body:
+        f_msg = " ".join(f_body.splitlines()[:3])
+
+    detail_lines = [f"- {short_class} > {tc_name}:"]
+    if f_msg:
+        detail_lines.append(f"  {f_msg[:360]}")
+    elif f_type:
+        detail_lines.append(f"  {f_type}")
+
+    caused_by_seen = 0
+    app_frames_seen = 0
+    for raw_line in f_body.splitlines():
+        sline = raw_line.strip()
+        if not sline:
+            continue
+        low = sline.lower()
+        if low.startswith("caused by:") and caused_by_seen < 2:
+            if sline[:80] not in f_msg:
+                detail_lines.append(f"  {sline[:260]}")
+                caused_by_seen += 1
+        elif low.startswith("at ") and app_frames_seen < 3:
+            if not any(low.startswith(p) for p in _JUNIT_SKIP_FRAME_PREFIXES):
+                detail_lines.append(f"    {sline[:220]}")
+                app_frames_seen += 1
+    return "\n".join(detail_lines)
+
+
+def _iter_junit_xml_failures(sandbox_dir: Path) -> Iterator[str]:
     report_dirs = (
         sandbox_dir / "target" / "surefire-reports",
         sandbox_dir / "build" / "test-results" / "test",
     )
-    skip_frame_prefixes = (
-        "at org.junit.",
-        "at app//org.junit.",
-        "at org.hamcrest.",
-        "at app//org.hamcrest.",
-        "at org.springframework.test.",
-        "at app//org.springframework.test.",
-        "at org.gradle.",
-        "at org.apache.maven.",
-        "at java.base/",
-        "at java.base@",
-        "at jdk.internal.",
-        "at sun.reflect.",
-    )
-    entries: List[str] = []
     for rdir in report_dirs:
         if not rdir.is_dir():
             continue
@@ -530,47 +558,21 @@ def _extract_junit_xml_failures(sandbox_dir: Path, max_failures: int = 12) -> st
                 continue
             for tc_match in _JUNIT_TESTCASE_RE.finditer(content):
                 tc_attrs = _parse_xml_string_attrs(tc_match.group(1))
-                tc_body = tc_match.group(2)
                 classname = tc_attrs.get("classname", xml_file.stem.removeprefix("TEST-"))
                 short_class = classname.rsplit(".", 1)[-1] if classname else "Test"
                 tc_name = tc_attrs.get("name", "unknown")
-                for fail_match in _JUNIT_FAILURE_RE.finditer(tc_body):
-                    f_attrs = _parse_xml_string_attrs(fail_match.group(2))
-                    f_body = html.unescape(fail_match.group(3) or "").strip()
-                    f_type = f_attrs.get("type", "").strip()
-                    f_msg = " ".join((f_attrs.get("message") or "").split())
-                    if not f_msg and f_body:
-                        f_msg = " ".join(f_body.splitlines()[:3])
-                    header = f"- {short_class} > {tc_name}:"
-                    detail_lines = [header]
-                    if f_msg:
-                        detail_lines.append(f"  {f_msg[:360]}")
-                    elif f_type:
-                        detail_lines.append(f"  {f_type}")
-                    caused_by_seen = 0
-                    app_frames_seen = 0
-                    for raw_line in f_body.splitlines():
-                        sline = raw_line.strip()
-                        if not sline:
-                            continue
-                        low = sline.lower()
-                        if low.startswith("caused by:") and caused_by_seen < 2:
-                            if sline[:80] not in f_msg:
-                                detail_lines.append(f"  {sline[:260]}")
-                                caused_by_seen += 1
-                        elif low.startswith("at ") and app_frames_seen < 3:
-                            if not any(low.startswith(p) for p in skip_frame_prefixes):
-                                detail_lines.append(f"    {sline[:220]}")
-                                app_frames_seen += 1
-                    entries.append("\n".join(detail_lines))
-                    if len(entries) >= max_failures:
-                        break
-                if len(entries) >= max_failures:
-                    break
-            if len(entries) >= max_failures:
-                break
-        if len(entries) >= max_failures:
-            break
+                for fail_match in _JUNIT_FAILURE_RE.finditer(tc_match.group(2)):
+                    yield _format_junit_failure_entry(short_class, tc_name, fail_match)
+
+
+def _extract_junit_xml_failures(sandbox_dir: Path, max_failures: int = 12) -> str:
+    """Extract concise per-test failure/error assertion details from Surefire/Gradle XML reports.
+
+    Gradle's default console output omits expected-vs-actual assertion messages and prints verbose
+    Hibernate/Spring logs that truncate earlier failing suites; reading ``TEST-*.xml`` directly
+    recovers exact assertion messages and application stack frames for both Maven and Gradle.
+    """
+    entries = list(itertools.islice(_iter_junit_xml_failures(sandbox_dir), max_failures))
     if not entries:
         return ""
     return "\n".join([_JUNIT_XML_HEADER, *entries, _JUNIT_XML_FOOTER])
@@ -825,6 +827,351 @@ def resolve_test_command(
     return None
 
 
+@dataclass
+class _TestExecutionOutcome:
+    test_cmd_str: str
+    rc: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    tests_run: int
+    failures: int
+    errors: int
+    skipped: int
+
+
+def _run_python_compile_gate(
+    sandbox: Path, py_files: List[str], timeout_seconds: float, t0: float
+) -> Tuple[str, Optional[BuildTestResult]]:
+    """Run ``py_compile`` over all Python files in ``sandbox``."""
+    if not py_files:
+        return "", None
+
+    compile_cmd = [sys.executable, "-m", "py_compile", *py_files]
+    compile_cmd_str = " ".join(compile_cmd[:3]) + f" ({len(py_files)} files)"
+    c_rc, c_out, c_err, c_to = _run_isolated_command(
+        compile_cmd, cwd=sandbox, timeout_seconds=min(timeout_seconds, 30.0)
+    )
+    if c_rc == 0 and not c_to:
+        return compile_cmd_str, None
+
+    return compile_cmd_str, BuildTestResult(
+        compiled=False,
+        built=False,
+        tests_passed=False,
+        compile_command=compile_cmd_str,
+        exit_code=c_rc,
+        stdout=c_out,
+        stderr=c_err,
+        timed_out=c_to,
+        duration_seconds=time.monotonic() - t0,
+        summary=f"Compilation failed (exit {c_rc}): {(c_err or c_out).strip()[:300]}",
+    )
+
+
+def _run_language_build_gate(
+    sandbox: Path, compile_cmd_str: str, timeout_seconds: float, t0: float
+) -> Tuple[str, Optional[BuildTestResult]]:
+    """Run stack-specific compile/manifest checks (Go, Cargo, pyproject.toml)."""
+    for manifest, tool, cmd, label in (
+        ("go.mod", "go", ["go", "build", "./..."], "Go build"),
+        ("Cargo.toml", "cargo", ["cargo", "check"], "Cargo check"),
+    ):
+        if (sandbox / manifest).is_file() and shutil.which(tool):
+            build_cmd_str = " ".join(cmd)
+            b_rc, b_out, b_err, b_to = _run_isolated_command(
+                cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+            )
+            if b_rc == 0 and not b_to:
+                return build_cmd_str, None
+            return build_cmd_str, BuildTestResult(
+                compiled=False,
+                built=False,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command=build_cmd_str,
+                exit_code=b_rc,
+                stdout=b_out,
+                stderr=b_err,
+                timed_out=b_to,
+                duration_seconds=time.monotonic() - t0,
+                summary=f"{label} failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
+            )
+
+    if (sandbox / "pyproject.toml").is_file():
+        try:
+            import tomllib
+
+            tomllib.loads((sandbox / "pyproject.toml").read_text(encoding="utf-8"))
+            return "tomllib.loads(pyproject.toml)", None
+        except Exception as exc:
+            return "tomllib.loads(pyproject.toml)", BuildTestResult(
+                compiled=True,
+                built=False,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command="tomllib.loads(pyproject.toml)",
+                exit_code=1,
+                stderr=f"Invalid pyproject.toml: {exc}",
+                duration_seconds=time.monotonic() - t0,
+                summary=f"Invalid pyproject.toml: {exc}",
+            )
+
+    return "", None
+
+
+def _retry_zero_discovered_python_tests(
+    sandbox: Path,
+    py_files: List[str],
+    timeout_seconds: float,
+    outcome: _TestExecutionOutcome,
+) -> _TestExecutionOutcome:
+    """Retry directly against discovered Python test files when ``unittest discover`` finds 0."""
+    py_test_files = [
+        fp
+        for fp in py_files
+        if is_test_file_path(fp)
+        and os.path.basename(fp).lower() not in {"__init__.py", "conftest.py"}
+    ]
+    if not py_test_files:
+        return outcome
+
+    direct_cmd = [sys.executable, "-m", "unittest", "-v", *py_test_files]
+    d_rc, d_out, d_err, d_to = _run_isolated_command(
+        direct_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+    )
+    d_run, d_fail, d_errors, d_skip = _parse_test_counts(f"{d_out}\n{d_err}")
+    if d_run > 0 or d_rc != 0 or d_to:
+        return _TestExecutionOutcome(
+            test_cmd_str=" ".join(direct_cmd),
+            rc=d_rc,
+            stdout=d_out,
+            stderr=d_err,
+            timed_out=d_to,
+            tests_run=d_run,
+            failures=d_fail,
+            errors=d_errors,
+            skipped=d_skip,
+        )
+
+    if importlib.util.find_spec("pytest") is not None:
+        pytest_cmd = [sys.executable, "-m", "pytest", "-v", *py_test_files]
+        p_rc, p_out, p_err, p_to = _run_isolated_command(
+            pytest_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+        )
+        p_run, p_fail, p_errors, p_skip = _parse_test_counts(f"{p_out}\n{p_err}")
+        if p_run > 0 or p_rc not in (0, 5) or p_to:
+            return _TestExecutionOutcome(
+                test_cmd_str=" ".join(pytest_cmd),
+                rc=p_rc,
+                stdout=p_out,
+                stderr=p_err,
+                timed_out=p_to,
+                tests_run=p_run,
+                failures=p_fail,
+                errors=p_errors,
+                skipped=p_skip,
+            )
+
+    return outcome
+
+
+def _execute_test_command_with_retries(
+    sandbox: Path, test_cmd: List[str], py_files: List[str], timeout_seconds: float
+) -> Tuple[_TestExecutionOutcome, str]:
+    """Execute ``test_cmd`` with pytest CLI-flag fallback, JUnit XML count recovery, and direct retry."""
+    test_cmd_str = " ".join(test_cmd)
+    rc, out, err, timed_out = _run_isolated_command(
+        test_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+    )
+    # If a spec/config pytest command failed due to an uninstalled plugin CLI flag (exit 4),
+    # retry cleanly with plain `python -m pytest -v` (or `unittest` if pytest is absent).
+    if (
+        rc == 4
+        and not timed_out
+        and "pytest" in test_cmd_str
+        and "unrecognized arguments" in err.lower()
+    ):
+        fallback_cmd = (
+            [sys.executable, "-m", "pytest", "-v"]
+            if importlib.util.find_spec("pytest") is not None
+            else [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests" if (sandbox / "tests").is_dir() else ".",
+                "-v",
+            ]
+        )
+        test_cmd_str = " ".join(fallback_cmd)
+        rc, out, err, timed_out = _run_isolated_command(
+            fallback_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+        )
+
+    combined = f"{out}\n{err}"
+    tests_run, failures, errors, skipped = _parse_test_counts(combined)
+    if tests_run == 0 and not _is_jvm_compile_failure(combined):
+        xml_run, xml_fail, xml_err, xml_skip = _parse_junit_xml_reports(sandbox)
+        if xml_run > 0:
+            tests_run, failures, errors, skipped = xml_run, xml_fail, xml_err, xml_skip
+
+    outcome = _TestExecutionOutcome(
+        test_cmd_str=test_cmd_str,
+        rc=rc,
+        stdout=out,
+        stderr=err,
+        timed_out=timed_out,
+        tests_run=tests_run,
+        failures=failures,
+        errors=errors,
+        skipped=skipped,
+    )
+    if outcome.tests_run == 0 and not outcome.timed_out and py_files and outcome.rc in (0, 5):
+        outcome = _retry_zero_discovered_python_tests(sandbox, py_files, timeout_seconds, outcome)
+    return outcome, combined
+
+
+def _classify_test_outcome(
+    sandbox: Path,
+    outcome: _TestExecutionOutcome,
+    combined: str,
+    py_files: List[str],
+    compile_cmd_str: str,
+    build_cmd_str: str,
+    timeout_seconds: float,
+    require_tests_run: bool,
+    t0: float,
+) -> BuildTestResult:
+    """Translate a completed ``_TestExecutionOutcome`` into a ``BuildTestResult``."""
+    elapsed = time.monotonic() - t0
+    if outcome.timed_out:
+        return BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            compile_command=compile_cmd_str,
+            build_command=build_cmd_str,
+            test_command=outcome.test_cmd_str,
+            exit_code=outcome.rc,
+            tests_run=outcome.tests_run,
+            failures=outcome.failures,
+            errors=outcome.errors,
+            skipped=outcome.skipped,
+            stdout=outcome.stdout,
+            stderr=outcome.stderr,
+            timed_out=True,
+            duration_seconds=elapsed,
+            summary=f"Test execution timed out after {timeout_seconds:.0f}s.",
+        )
+
+    if outcome.rc != 0 and _is_jvm_compile_failure(combined):
+        return BuildTestResult(
+            compiled=False,
+            built=False,
+            tests_passed=False,
+            compile_command=outcome.test_cmd_str,
+            build_command=build_cmd_str,
+            test_command=outcome.test_cmd_str,
+            exit_code=outcome.rc,
+            tests_run=0,
+            failures=0,
+            errors=0,
+            skipped=0,
+            stdout=outcome.stdout,
+            stderr=outcome.stderr,
+            duration_seconds=elapsed,
+            summary=f"Compilation failed ({outcome.test_cmd_str}, exit={outcome.rc}).",
+        )
+
+    has_jvm_build = (
+        (sandbox / "pom.xml").is_file()
+        or (sandbox / "build.gradle").is_file()
+        or (sandbox / "build.gradle.kts").is_file()
+    )
+    if (
+        require_tests_run
+        and outcome.tests_run == 0
+        and (py_files or has_jvm_build)
+        and outcome.rc in (0, 5)
+    ):
+        return BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            compile_command=compile_cmd_str,
+            build_command=build_cmd_str,
+            test_command=outcome.test_cmd_str,
+            exit_code=outcome.rc or 1,
+            tests_run=0,
+            stdout=outcome.stdout,
+            stderr=outcome.stderr or "No tests were discovered or executed.",
+            duration_seconds=elapsed,
+            summary="0 tests discovered/executed; automated tests are mandatory.",
+        )
+
+    if not require_tests_run and outcome.tests_run == 0 and outcome.rc == 5:
+        return BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=True,
+            compile_command=compile_cmd_str,
+            build_command=build_cmd_str,
+            test_command=outcome.test_cmd_str,
+            exit_code=0,
+            tests_run=0,
+            stdout=outcome.stdout,
+            stderr=outcome.stderr,
+            duration_seconds=elapsed,
+            summary="Compile/build passed (0 tests collected; none required at this step).",
+        )
+
+    if outcome.rc != 0:
+        xml_failures = _extract_junit_xml_failures(sandbox)
+        enriched_err = (
+            f"{xml_failures}\n\n{outcome.stderr}".strip() if xml_failures else outcome.stderr
+        )
+        return BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            compile_command=compile_cmd_str,
+            build_command=build_cmd_str,
+            test_command=outcome.test_cmd_str,
+            exit_code=outcome.rc,
+            tests_run=outcome.tests_run,
+            failures=outcome.failures,
+            errors=outcome.errors,
+            skipped=outcome.skipped,
+            stdout=outcome.stdout,
+            stderr=enriched_err,
+            duration_seconds=elapsed,
+            summary=(
+                f"Tests failed (exit={outcome.rc}, run={outcome.tests_run}, "
+                f"failures={outcome.failures}, errors={outcome.errors})."
+            ),
+        )
+
+    return BuildTestResult(
+        compiled=True,
+        built=True,
+        tests_passed=True,
+        compile_command=compile_cmd_str,
+        build_command=build_cmd_str,
+        test_command=outcome.test_cmd_str,
+        exit_code=0,
+        tests_run=outcome.tests_run,
+        failures=outcome.failures,
+        errors=outcome.errors,
+        skipped=outcome.skipped,
+        stdout=outcome.stdout,
+        stderr=outcome.stderr,
+        duration_seconds=elapsed,
+        summary=f"All {outcome.tests_run} test(s) passed (skipped={outcome.skipped}).",
+    )
+
+
 def run_build_and_tests(
     repo_path: str,
     generated_files: Dict[str, str],
@@ -845,95 +1192,21 @@ def run_build_and_tests(
         )
 
         py_files = sorted(str(p.relative_to(sandbox)) for p in sandbox.rglob("*.py") if p.is_file())
-        compile_cmd_str = ""
-        build_cmd_str = ""
 
-        # Step A: Compile gate (Python syntax + bytecode compilation across all .py files)
-        if py_files:
-            compile_cmd = [sys.executable, "-m", "py_compile", *py_files]
-            compile_cmd_str = " ".join(compile_cmd[:3]) + f" ({len(py_files)} files)"
-            c_rc, c_out, c_err, c_to = _run_isolated_command(
-                compile_cmd, cwd=sandbox, timeout_seconds=min(timeout_seconds, 30.0)
-            )
-            if c_rc != 0 or c_to:
-                return BuildTestResult(
-                    compiled=False,
-                    built=False,
-                    tests_passed=False,
-                    compile_command=compile_cmd_str,
-                    exit_code=c_rc,
-                    stdout=c_out,
-                    stderr=c_err,
-                    timed_out=c_to,
-                    duration_seconds=time.monotonic() - t0,
-                    summary=f"Compilation failed (exit {c_rc}): {(c_err or c_out).strip()[:300]}",
-                )
+        compile_cmd_str, compile_failure = _run_python_compile_gate(
+            sandbox, py_files, timeout_seconds, t0
+        )
+        if compile_failure is not None:
+            return compile_failure
 
-        # Step B: Build gate (language-specific build check when applicable & tool available)
-        if (sandbox / "go.mod").is_file() and shutil.which("go"):
-            b_cmd = ["go", "build", "./..."]
-            build_cmd_str = " ".join(b_cmd)
-            b_rc, b_out, b_err, b_to = _run_isolated_command(
-                b_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
-            )
-            if b_rc != 0 or b_to:
-                return BuildTestResult(
-                    compiled=False,
-                    built=False,
-                    tests_passed=False,
-                    compile_command=compile_cmd_str,
-                    build_command=build_cmd_str,
-                    exit_code=b_rc,
-                    stdout=b_out,
-                    stderr=b_err,
-                    timed_out=b_to,
-                    duration_seconds=time.monotonic() - t0,
-                    summary=f"Go build failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
-                )
-        elif (sandbox / "Cargo.toml").is_file() and shutil.which("cargo"):
-            b_cmd = ["cargo", "check"]
-            build_cmd_str = " ".join(b_cmd)
-            b_rc, b_out, b_err, b_to = _run_isolated_command(
-                b_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
-            )
-            if b_rc != 0 or b_to:
-                return BuildTestResult(
-                    compiled=False,
-                    built=False,
-                    tests_passed=False,
-                    compile_command=compile_cmd_str,
-                    build_command=build_cmd_str,
-                    exit_code=b_rc,
-                    stdout=b_out,
-                    stderr=b_err,
-                    timed_out=b_to,
-                    duration_seconds=time.monotonic() - t0,
-                    summary=f"Cargo check failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
-                )
-        elif (sandbox / "pyproject.toml").is_file():
-            # Validate pyproject.toml syntax using Python's stdlib tomllib (3.11+)
-            try:
-                import tomllib
+        build_cmd_str, build_failure = _run_language_build_gate(
+            sandbox, compile_cmd_str, timeout_seconds, t0
+        )
+        if build_failure is not None:
+            return build_failure
 
-                tomllib.loads((sandbox / "pyproject.toml").read_text(encoding="utf-8"))
-                build_cmd_str = "tomllib.loads(pyproject.toml)"
-            except Exception as exc:
-                return BuildTestResult(
-                    compiled=True,
-                    built=False,
-                    tests_passed=False,
-                    compile_command=compile_cmd_str,
-                    build_command="tomllib.loads(pyproject.toml)",
-                    exit_code=1,
-                    stderr=f"Invalid pyproject.toml: {exc}",
-                    duration_seconds=time.monotonic() - t0,
-                    summary=f"Invalid pyproject.toml: {exc}",
-                )
-
-        # Step C: Test execution gate
         test_cmd = resolve_test_command(sandbox, spec_text=spec_text, tech_context=tech_context)
         if not test_cmd:
-            # No executable test runner installed for this stack (e.g. Java project on machine without Maven/JDK)
             return BuildTestResult(
                 compiled=True,
                 built=True,
@@ -950,188 +1223,17 @@ def run_build_and_tests(
                 ),
             )
 
-        test_cmd_str = " ".join(test_cmd)
-        rc, out, err, timed_out = _run_isolated_command(
-            test_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+        outcome, combined = _execute_test_command_with_retries(
+            sandbox, test_cmd, py_files, timeout_seconds
         )
-        # If a spec/config pytest command failed due to an uninstalled plugin CLI flag (exit 4),
-        # retry cleanly with plain `python -m pytest -v` (or `unittest` if pytest is absent).
-        if (
-            rc == 4
-            and not timed_out
-            and "pytest" in test_cmd_str
-            and "unrecognized arguments" in err.lower()
-        ):
-            fallback_cmd = (
-                [sys.executable, "-m", "pytest", "-v"]
-                if importlib.util.find_spec("pytest") is not None
-                else [
-                    sys.executable,
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "tests" if (sandbox / "tests").is_dir() else ".",
-                    "-v",
-                ]
-            )
-            test_cmd_str = " ".join(fallback_cmd)
-            rc, out, err, timed_out = _run_isolated_command(
-                fallback_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
-            )
-        combined = f"{out}\n{err}"
-        tests_run, failures, errors, skipped = _parse_test_counts(combined)
-        if tests_run == 0 and not _is_jvm_compile_failure(combined):
-            xml_run, xml_fail, xml_err, xml_skip = _parse_junit_xml_reports(sandbox)
-            if xml_run > 0:
-                tests_run, failures, errors, skipped = xml_run, xml_fail, xml_err, xml_skip
-
-        # If discovery found 0 tests (e.g. `*_test.py` naming or tests inside namespace
-        # subdirectories without `__init__.py`, which `unittest discover` skips by default),
-        # retry directly against discovered Python test files before failing on 0 tests.
-        if tests_run == 0 and not timed_out and py_files and rc in (0, 5):
-            py_test_files = [
-                fp
-                for fp in py_files
-                if is_test_file_path(fp)
-                and os.path.basename(fp).lower() not in {"__init__.py", "conftest.py"}
-            ]
-            if py_test_files:
-                direct_cmd = [sys.executable, "-m", "unittest", "-v", *py_test_files]
-                d_rc, d_out, d_err, d_to = _run_isolated_command(
-                    direct_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
-                )
-                d_combined = f"{d_out}\n{d_err}"
-                d_run, d_fail, d_errors, d_skip = _parse_test_counts(d_combined)
-                if d_run > 0 or d_rc != 0 or d_to:
-                    test_cmd_str = " ".join(direct_cmd)
-                    rc, out, err, timed_out = d_rc, d_out, d_err, d_to
-                    tests_run, failures, errors, skipped = d_run, d_fail, d_errors, d_skip
-                elif importlib.util.find_spec("pytest") is not None:
-                    pytest_cmd = [sys.executable, "-m", "pytest", "-v", *py_test_files]
-                    p_rc, p_out, p_err, p_to = _run_isolated_command(
-                        pytest_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
-                    )
-                    p_combined = f"{p_out}\n{p_err}"
-                    p_run, p_fail, p_errors, p_skip = _parse_test_counts(p_combined)
-                    if p_run > 0 or p_rc not in (0, 5) or p_to:
-                        test_cmd_str = " ".join(pytest_cmd)
-                        rc, out, err, timed_out = p_rc, p_out, p_err, p_to
-                        tests_run, failures, errors, skipped = p_run, p_fail, p_errors, p_skip
-
-        if timed_out:
-            return BuildTestResult(
-                compiled=True,
-                built=True,
-                tests_passed=False,
-                compile_command=compile_cmd_str,
-                build_command=build_cmd_str,
-                test_command=test_cmd_str,
-                exit_code=rc,
-                tests_run=tests_run,
-                failures=failures,
-                errors=errors,
-                skipped=skipped,
-                stdout=out,
-                stderr=err,
-                timed_out=True,
-                duration_seconds=time.monotonic() - t0,
-                summary=f"Test execution timed out after {timeout_seconds:.0f}s.",
-            )
-
-        if rc != 0 and _is_jvm_compile_failure(combined):
-            return BuildTestResult(
-                compiled=False,
-                built=False,
-                tests_passed=False,
-                compile_command=test_cmd_str,
-                build_command=build_cmd_str,
-                test_command=test_cmd_str,
-                exit_code=rc,
-                tests_run=0,
-                failures=0,
-                errors=0,
-                skipped=0,
-                stdout=out,
-                stderr=err,
-                duration_seconds=time.monotonic() - t0,
-                summary=f"Compilation failed ({test_cmd_str}, exit={rc}).",
-            )
-
-        has_jvm_build = (
-            (sandbox / "pom.xml").is_file()
-            or (sandbox / "build.gradle").is_file()
-            or (sandbox / "build.gradle.kts").is_file()
-        )
-        if require_tests_run and tests_run == 0 and (py_files or has_jvm_build) and rc in (0, 5):
-            return BuildTestResult(
-                compiled=True,
-                built=True,
-                tests_passed=False,
-                compile_command=compile_cmd_str,
-                build_command=build_cmd_str,
-                test_command=test_cmd_str,
-                exit_code=rc or 1,
-                tests_run=0,
-                stdout=out,
-                stderr=err or "No tests were discovered or executed.",
-                duration_seconds=time.monotonic() - t0,
-                summary="0 tests discovered/executed; automated tests are mandatory.",
-            )
-
-        if not require_tests_run and tests_run == 0 and rc == 5:
-            return BuildTestResult(
-                compiled=True,
-                built=True,
-                tests_passed=True,
-                compile_command=compile_cmd_str,
-                build_command=build_cmd_str,
-                test_command=test_cmd_str,
-                exit_code=0,
-                tests_run=0,
-                stdout=out,
-                stderr=err,
-                duration_seconds=time.monotonic() - t0,
-                summary="Compile/build passed (0 tests collected; none required at this step).",
-            )
-
-        if rc != 0:
-            xml_failures = _extract_junit_xml_failures(sandbox)
-            enriched_err = f"{xml_failures}\n\n{err}".strip() if xml_failures else err
-            return BuildTestResult(
-                compiled=True,
-                built=True,
-                tests_passed=False,
-                compile_command=compile_cmd_str,
-                build_command=build_cmd_str,
-                test_command=test_cmd_str,
-                exit_code=rc,
-                tests_run=tests_run,
-                failures=failures,
-                errors=errors,
-                skipped=skipped,
-                stdout=out,
-                stderr=enriched_err,
-                duration_seconds=time.monotonic() - t0,
-                summary=(
-                    f"Tests failed (exit={rc}, run={tests_run}, failures={failures}, errors={errors})."
-                ),
-            )
-
-        return BuildTestResult(
-            compiled=True,
-            built=True,
-            tests_passed=True,
-            compile_command=compile_cmd_str,
-            build_command=build_cmd_str,
-            test_command=test_cmd_str,
-            exit_code=0,
-            tests_run=tests_run,
-            failures=failures,
-            errors=errors,
-            skipped=skipped,
-            stdout=out,
-            stderr=err,
-            duration_seconds=time.monotonic() - t0,
-            summary=f"All {tests_run} test(s) passed (skipped={skipped}).",
+        return _classify_test_outcome(
+            sandbox,
+            outcome,
+            combined,
+            py_files,
+            compile_cmd_str,
+            build_cmd_str,
+            timeout_seconds,
+            require_tests_run,
+            t0,
         )

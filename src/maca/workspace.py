@@ -80,6 +80,14 @@ class WorkspaceManager:
         except Exception:
             return False
 
+    def is_path_in_workspace(self, rel_path: str) -> bool:
+        """Validates that a resolved path resides strictly inside the workspace repository root."""
+        prepared = self._prepare_workspace_path(rel_path)
+        if prepared is None:
+            return False
+        abs_path = os.path.abspath(os.path.join(self.repo_path, prepared))
+        return self.is_path_safe(abs_path)
+
     def is_path_under_allowed_directory(self, rel_path: str) -> bool:
         """Validates that a path resides strictly inside the allowed directory."""
         prepared = self._prepare_workspace_path(rel_path)
