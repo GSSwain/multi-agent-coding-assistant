@@ -36,21 +36,25 @@ class CodeCompletionVerifierAgent(BaseAgent):
         )
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        base = (
             "You are a Code Completion Verifier Agent. Compare the technical specification "
             "and any [Technology & Build Context] with the generated files to see if all planned tasks/steps are fully completed. "
             "Verify that all required files in the requested programming language, framework, and build system "
-            "(including wrapper scripts such as `gradlew`/`gradlew.bat`/`gradle-wrapper.properties` for Gradle, "
-            "`mvnw`/`mvnw.cmd`/`.mvn/wrapper/maven-wrapper.properties` for Maven, `package.json` for Node, `pyproject.toml` for Python, "
-            "a `@SpringBootApplication` main class for Spring Boot, and planned unit test files) "
+            "(including build config, entrypoints, and planned unit test files) "
             "are present and properly implemented, adhering to any [Version-Specific Reference Examples]. "
             "Always consult the Generated Files Manifest first — NEVER claim a file listed in the manifest is missing. "
             "When files are shown as Structural Summaries, method bodies, annotations, and record fields are intentionally omitted for compactness — NEVER claim a summarized file is empty or stubbed (check its line count in the manifest and the automated build/test status instead). "
-            "Binary wrapper jars (`gradle-wrapper.jar`, `maven-wrapper.jar`) are never generated as text; do NOT flag their absence. "
-            "For Java projects, verify that every `public` top-level class/interface/enum/record is in a `.java` file matching its exact type name. "
             'Return ONLY valid JSON matching {"done": true|false, "missing": ["..."]}. '
             'Use `"done": true` and `"missing": []` if everything is completely implemented; '
             'otherwise use `"done": false` and list only what is actually missing.'
+        )
+        gen_files = kwargs.get("generated_files")
+        file_keys = gen_files.keys() if isinstance(gen_files, dict) else None
+        return self._append_tech_skills(
+            base,
+            "verifier",
+            task_description=str(kwargs.get("task_description") or ""),
+            files=file_keys,
         )
 
     @staticmethod
@@ -206,7 +210,10 @@ class CodeCompletionVerifierAgent(BaseAgent):
                         input_schema=VerificationInput,
                         output_schema=VerificationOutput,
                         input_data=ver_in,
-                        system_instruction=self._build_system_instruction(),
+                        system_instruction=self._build_system_instruction(
+                            task_description=task_description,
+                            generated_files=generated_files,
+                        ),
                         rendered_prompt=rendered_prompt,
                         phase="verify",
                     )

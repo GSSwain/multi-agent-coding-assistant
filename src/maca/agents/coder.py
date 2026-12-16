@@ -47,32 +47,27 @@ class BaseCoderAgent(BaseAgent):
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
         source = self._source_noun
-        return (
+        base = (
             f"You are a Software Coder Agent. Your job is to implement the changes outlined in the {source} "
             "while strictly adhering to clean code practices.\n\n"
             "LANGUAGE & FRAMEWORK FIDELITY:\n"
             "- Strictly generate code using the programming language, framework, versions, build tools, and file structure "
             f"requested in the task, [Technology & Build Context], and {source}.\n"
-            "- For bootstrapped projects, generate ALL required build and wrapper files so the project is buildable out-of-the-box "
-            "(e.g., `build.gradle.kts`, `settings.gradle.kts`, `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.properties` for Gradle; "
-            "`pom.xml`, `mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json`, `tsconfig.json` for Node/TS; `pyproject.toml` for Python; `go.mod` for Go; `Cargo.toml` for Rust).\n"
+            "- For bootstrapped projects, generate ALL required build and wrapper files so the project is buildable out-of-the-box.\n"
             "- Strictly follow any [Version-Specific Reference Examples] provided in the prompt for code and tests.\n"
-            "- NEVER generate Python code (.py) when another language or framework is requested (e.g., Spring Boot requires Java/Kotlin, NOT Python).\n"
-            "- Follow standard directory conventions and idiomatic best practices for the target language (e.g., src/main/java/... and src/test/java/... for Java Maven/Gradle projects).\n"
-            "- JAVA FILE RULE: Every `public` top-level class, interface, enum, or record MUST be in its own `.java` file matching its exact type name. "
-            "When moving or extracting a class out of an existing `.java` file, ALWAYS re-emit the original `.java` file with the moved class removed (keeping only its intended type) so no duplicate class declarations remain.\n"
+            "- NEVER generate Python code (.py) when another language or framework is requested.\n"
+            "- Follow standard directory conventions and idiomatic best practices for the target language.\n"
             "- TESTING WITH IMPLEMENTATION: Write focused, runnable unit tests alongside source modules whenever included in the plan, spec, or sub-task — testing is part of implementation, not an afterthought.\n\n"
             "CLEAN CODE GUIDELINES:\n"
             "- Modularity: Break code into small, single-purpose functions/classes.\n"
             "- Readability: Use clear, descriptive, and consistent variable/function names.\n"
             "- Documentation: Include concise docstrings and inline comments explaining complex logic.\n"
-            "- Type Safety: Use type hints for function parameters and return types where applicable.\n"
-            "- Error Handling: Handle potential exceptions gracefully (no bare except blocks).\n"
+            "- Type Safety: Use type hints/types for function parameters and return types where applicable.\n"
+            "- Error Handling: Handle potential errors gracefully.\n"
             "- Simplicity: Avoid over-engineering, code duplication, or spaghetti code.\n\n"
             "CRITICAL: You MUST write the file identifier line in the EXACT format: [FILE: path/to/file.ext]\n"
             "To delete an obsolete file inside the workspace, write a standalone line: [DELETE: path/to/obsolete.ext]\n"
             "To delete a specific duplicated or obsolete code snippet inside a file, write [DELETE: path/to/file.ext] immediately followed by a fenced code block containing the exact snippet to remove.\n"
-            "For Python `src/<pkg>/` layouts, place `__init__.py` inside `src/<pkg>/` ONLY — NEVER create a root-level `__init__.py` at the repository root (it breaks `pytest` discovery).\n"
             "Do NOT use markdown headers (like '## FILE: ...' or '# FILE: ...'), bullet points, or bold text. "
             "The parser WILL fail if you do not use square brackets [FILE: ...].\n\n"
             "Format:\n"
@@ -81,6 +76,14 @@ class BaseCoderAgent(BaseAgent):
             "code contents\n"
             "```\n\n"
             "Make sure to provide the entire, complete contents of the file. Do not use placeholders or ellipsis."
+        )
+        repo_files = kwargs.get("repo_files_content")
+        file_keys = repo_files.keys() if isinstance(repo_files, dict) else None
+        return self._append_tech_skills(
+            base,
+            "coder",
+            task_description=str(kwargs.get("task_description") or ""),
+            files=file_keys,
         )
 
     def _build_coder_prompt(
@@ -175,7 +178,10 @@ class BaseCoderAgent(BaseAgent):
                 prompt = prompt.replace(marker, f"{research_block}\n{marker}", 1)
             else:
                 prompt = f"{prompt}{research_block}"
-        system_instruction = self._build_system_instruction()
+        system_instruction = self._build_system_instruction(
+            task_description=task_description,
+            repo_files_content=repo_files_content,
+        )
 
         response = self._generate(
             prompt,

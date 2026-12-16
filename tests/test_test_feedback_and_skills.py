@@ -1,0 +1,349 @@
+"""Unit tests for improved test failure feedback (Go parsing, same-package delta context,
+prior QA attempt history, stagnation handoff) and modular dynamic tech_skills loading.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from maca.agents.coder import SpecCoderAgent
+from maca.agents.planner import PlannerAgent
+from maca.agents.qa import QAEngineerAgent
+from maca.agents.reviewer import ReviewerAgent
+from maca.agents.spec import SpecAgent
+from maca.context import TaskContext, bind_task_context
+from maca.delta_context import build_delta_file_context
+from maca.test_runner import (
+    BuildTestResult,
+    _parse_test_counts,
+    extract_concise_failure_output,
+    find_unannotated_test_files,
+    resolve_test_command,
+)
+
+
+class TestGoTestRunnerAndFeedback(unittest.TestCase):
+    def test_resolve_test_command_adds_verbose_flag_for_go_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "go.mod").write_text("module example.com/tasks\n\ngo 1.27\n", encoding="utf-8")
+            with mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/go/bin/go"):
+                cmd_auto = resolve_test_command(root)
+                cmd_spec = resolve_test_command(root, spec_text="Test command: `go test ./...`")
+                cmd_already_v = resolve_test_command(
+                    root, spec_text="Test command: `go test -v -race ./...`"
+                )
+
+        self.assertEqual(cmd_auto, ["go", "test", "-v", "./..."])
+        self.assertEqual(cmd_spec, ["go", "test", "-v", "./..."])
+        self.assertEqual(cmd_already_v, ["go", "test", "-v", "-race", "./..."])
+
+    def test_parse_test_counts_parses_go_verbose_leaf_tests_without_double_counting(self):
+        go_output = """=== RUN   TestValidateTask
+--- PASS: TestValidateTask (0.00s)
+=== RUN   TestHandlers
+=== RUN   TestHandlers/HandleHealth
+=== RUN   TestHandlers/HandleGetTask_NotFound
+    main_test.go:166: Expected 404, got 400
+=== RUN   TestHandlers/HandleGetTask_Success
+    main_test.go:180: Expected 200, got 400
+=== RUN   TestHandlers/HandleSkipped
+--- PASS: TestHandlers/HandleHealth (0.00s)
+--- FAIL: TestHandlers/HandleGetTask_NotFound (0.00s)
+--- FAIL: TestHandlers/HandleGetTask_Success (0.00s)
+--- SKIP: TestHandlers/HandleSkipped (0.00s)
+--- FAIL: TestHandlers (0.00s)
+FAIL
+FAIL\tgithub.com/example/task-manager\t0.456s
+"""
+        ran, failures, errors, skipped = _parse_test_counts(go_output)
+        # Leaf tests: TestValidateTask (PASS), HandleHealth (PASS),
+        # HandleGetTask_NotFound (FAIL), HandleGetTask_Success (FAIL), HandleSkipped (SKIP)
+        self.assertEqual(ran, 5)
+        self.assertEqual(failures, 2)
+        self.assertEqual(errors, 0)
+        self.assertEqual(skipped, 1)
+
+    def test_parse_test_counts_handles_non_verbose_go_package_summary(self):
+        ok_out = "ok  \tgithub.com/example/task-manager\t0.589s\n"
+        ran, failures, errors, skipped = _parse_test_counts(ok_out)
+        self.assertGreaterEqual(ran, 1)
+        self.assertEqual(failures, 0)
+        self.assertEqual(errors, 0)
+        self.assertEqual(skipped, 0)
+
+    def test_extract_concise_failure_output_preserves_go_failures_from_verbose_logs(self):
+        filler = "\n".join(
+            f"=== RUN   TestPass{i}\n--- PASS: TestPass{i} (0.00s)" for i in range(80)
+        )
+        fail_block = (
+            "--- FAIL: TestHandlers/HandleGetTask_NotFound (0.00s)\n"
+            "    main_test.go:166: Expected 404, got 400\n"
+        )
+        concise = extract_concise_failure_output(fail_block + "\n" + filler, "", max_chars=800)
+        self.assertIn("HandleGetTask_NotFound", concise)
+        self.assertIn("main_test.go:166: Expected 404, got 400", concise)
+
+    def test_find_unannotated_test_files_detects_empty_go_test_file(self):
+        flagged = find_unannotated_test_files(
+            {
+                "main_test.go": "package main\n\nfunc helper() {}\n",
+                "good_test.go": 'package main\n\nimport "testing"\n\nfunc TestOk(t *testing.T) {}\n',
+            }
+        )
+        self.assertEqual(flagged, ["main_test.go"])
+
+
+class TestSamePackageDeltaContext(unittest.TestCase):
+    def test_go_failing_test_pulls_in_same_package_sibling_source_files(self):
+        generated = {
+            "handlers.go": 'package main\n\nfunc HandleGetTask() { id := r.PathValue("id") }\n',
+            "store.go": "package main\n\ntype TaskStore struct{}\n",
+            "main.go": "package main\n\nfunc main() {}\n",
+            "main_test.go": "package main\n\nfunc TestHandlers() { h.HandleGetTask(rr, req) }\n",
+            "otherpkg/helper.go": "package otherpkg\n\nfunc Helper() {}\n",
+        }
+        feedback = (
+            "--- FAIL: TestHandlers/HandleGetTask_NotFound (0.00s)\n"
+            "    main_test.go:166: Expected 404, got 400\n"
+        )
+        delta = build_delta_file_context({}, generated, feedback)
+        self.assertEqual(delta["main_test.go"], generated["main_test.go"])
+        self.assertEqual(delta["handlers.go"], generated["handlers.go"])
+        self.assertEqual(delta["store.go"], generated["store.go"])
+        self.assertEqual(delta["main.go"], generated["main.go"])
+        # Unrelated other package stays summarized
+        self.assertIn("UNCHANGED SUMMARY", delta["otherpkg/helper.go"])
+
+    def test_java_failing_test_pulls_in_same_package_source_class(self):
+        generated = {
+            "src/main/java/com/example/TaskController.java": "package com.example;\npublic class TaskController {}\n",
+            "src/test/java/com/example/TaskControllerTest.java": "package com.example;\npublic class TaskControllerTest {}\n",
+            "src/main/java/com/other/Unrelated.java": "package com.other;\npublic class Unrelated {}\n",
+        }
+        feedback = "TaskControllerTest.java:42: expected 200 but was 400"
+        delta = build_delta_file_context({}, generated, feedback)
+        self.assertEqual(
+            delta["src/main/java/com/example/TaskController.java"],
+            generated["src/main/java/com/example/TaskController.java"],
+        )
+        self.assertIn("UNCHANGED SUMMARY", delta["src/main/java/com/other/Unrelated.java"])
+
+
+class TestQADiagnosisHistoryAndStagnationGuard(unittest.TestCase):
+    def test_diagnose_failure_includes_prior_attempts_and_sibling_source_files(self):
+        captured_prompts: list[str] = []
+
+        class CapturingClient:
+            model = "fake-gemma"
+
+            def generate(self, prompt: str, system_instruction: str = "", **kwargs: Any) -> str:
+                captured_prompts.append(prompt)
+                return (
+                    '{"target": "QA", "root_cause": "main_test.go calls handler without SetPathValue", '
+                    '"fix_instructions": "Use req.SetPathValue in main_test.go"}'
+                )
+
+        qa = QAEngineerAgent(CapturingClient())
+        generated = {
+            "handlers.go": 'package main\nfunc HandleGetTask() { id := r.PathValue("id") }\n',
+            "main_test.go": "package main\nfunc TestHandlers() { h.HandleGetTask(rr, req) }\n",
+        }
+        result = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            test_command="go test -v ./...",
+            exit_code=1,
+            tests_run=4,
+            failures=4,
+            stdout="--- FAIL: TestHandlers/HandleGetTask_NotFound\n    main_test.go:166: Expected 404, got 400\n",
+            summary="Tests failed (exit=1, run=4, failures=4, errors=0).",
+        )
+        prior = [
+            {
+                "attempt": 1,
+                "target": "CODER",
+                "root_cause": "Handlers missing PathValue",
+                "summary": "Tests failed (exit=1, run=4, failures=4, errors=0).",
+                "failure_excerpt": "main_test.go:166: Expected 404, got 400",
+            }
+        ]
+        tc = TaskContext(
+            task="Create a Go REST API",
+            task_name="go-api",
+            repo_path=".",
+            tech_context={"language": "Go", "framework": "net/http", "build_tool": "go"},
+        )
+        with bind_task_context(tc):
+            diag = qa.diagnose_failure(
+                "Create a Go REST API",
+                "spec",
+                generated,
+                result,
+                attempt=2,
+                prior_attempts=prior,
+            )
+
+        self.assertEqual(diag["target"], "QA")
+        self.assertEqual(len(captured_prompts), 1)
+        prompt = captured_prompts[0]
+        self.assertIn("Previous QA Attempts", prompt)
+        self.assertIn("Handlers missing PathValue", prompt)
+        # Sibling Go handler MUST be visible in full so QA doesn't guess blindly
+        self.assertIn('r.PathValue("id")', prompt)
+
+    def test_stagnant_repeated_coder_failures_auto_handoff_to_qa(self):
+        from maca.adk_workflow import _apply_qa_regression_guard
+
+        class FakeCtx:
+            def __init__(self) -> None:
+                self.state: dict[str, Any] = {}
+
+        ctx = FakeCtx()
+        rt = mock.MagicMock()
+        tc = TaskContext(task="Go API", task_name="go-api", repo_path=".")
+        gen_files = {"handlers.go": "package main\n", "main_test.go": "package main\n"}
+        res = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            exit_code=1,
+            tests_run=4,
+            failures=4,
+            stdout="--- FAIL: TestHandlers/HandleGetTask_NotFound\n    main_test.go:166: Expected 404, got 400\n",
+            summary="Tests failed (exit=1, run=4, failures=4, errors=0).",
+        )
+        diag = {
+            "target": "CODER",
+            "root_cause": "Handlers missing PathValue",
+            "fix_instructions": "Update handlers.go",
+        }
+        out = res.stdout
+
+        # Attempt 1: stays fix_code
+        d1, _, v1 = _apply_qa_regression_guard(
+            ctx,
+            rt,
+            tc,
+            test_result=res,
+            generated_files=dict(gen_files),
+            repo_files_content={},
+            diagnosis=dict(diag),
+            current_output=out,
+            verdict="fix_code",
+        )
+        self.assertEqual(v1, "fix_code")
+        assert d1 is not None
+        self.assertEqual(d1["target"], "CODER")
+
+        # Attempt 2: identical failure repeats with zero progress -> hands off to QA
+        d2, _, v2 = _apply_qa_regression_guard(
+            ctx,
+            rt,
+            tc,
+            test_result=res,
+            generated_files=dict(gen_files),
+            repo_files_content={},
+            diagnosis=dict(diag),
+            current_output=out,
+            verdict="fix_code",
+        )
+        self.assertEqual(v2, "fix_tests")
+        assert d2 is not None
+        self.assertEqual(d2["target"], "QA")
+        self.assertIn("STAGNATION HANDOFF", d2["fix_instructions"])
+
+
+class TestModularTechSkills(unittest.TestCase):
+    def test_detect_and_render_skills_loads_only_matching_stack(self):
+        from maca.tech_skills import detect_tech_skills, render_skill_instructions
+
+        go_skills = detect_tech_skills(
+            tech_context={"language": "Go", "framework": "net/http", "build_tool": "go"}
+        )
+        self.assertEqual([s.skill_id for s in go_skills], ["go"])
+        go_qa_inst = render_skill_instructions(
+            "qa_diagnose",
+            tech_context={"language": "Go", "framework": "net/http", "build_tool": "go"},
+        )
+        self.assertIn("PathValue", go_qa_inst)
+        self.assertIn("SetPathValue", go_qa_inst)
+        self.assertNotIn("gradlew", go_qa_inst)
+        self.assertNotIn("pytest", go_qa_inst)
+
+        spring_skills = detect_tech_skills(
+            tech_context={"language": "Java", "framework": "Spring Boot", "build_tool": "Gradle"}
+        )
+        self.assertIn("jvm", [s.skill_id for s in spring_skills])
+        self.assertIn("spring_boot", [s.skill_id for s in spring_skills])
+        spring_coder_inst = render_skill_instructions(
+            "coder",
+            tech_context={"language": "Java", "framework": "Spring Boot", "build_tool": "Gradle"},
+        )
+        self.assertIn("gradlew", spring_coder_inst)
+        self.assertIn("@SpringBootApplication", spring_coder_inst)
+        self.assertNotIn("SetPathValue", spring_coder_inst)
+        self.assertNotIn("pyproject.toml", spring_coder_inst)
+
+        py_skills = detect_tech_skills(files=["pyproject.toml", "src/app/main.py"])
+        self.assertEqual([s.skill_id for s in py_skills], ["python"])
+        py_coder_inst = render_skill_instructions(
+            "coder", files=["pyproject.toml", "src/app/main.py"]
+        )
+        self.assertIn("__init__.py", py_coder_inst)
+        self.assertNotIn("gradlew", py_coder_inst)
+
+    def test_agents_dynamically_inject_detected_stack_guidance_into_system_instructions(self):
+        mock_client = mock.MagicMock()
+        planner = PlannerAgent(mock_client)
+        spec_agent = SpecAgent(mock_client)
+        coder = SpecCoderAgent("SpecCoder", mock_client)
+        verifier = CodeCompletionVerifierAgent(mock_client)
+        qa = QAEngineerAgent(mock_client)
+        reviewer = ReviewerAgent(mock_client)
+
+        # Without a bound tech context, base prompts stay language-agnostic (no Gradle/Go clutter)
+        base_coder = coder._build_system_instruction()
+        self.assertNotIn("gradlew", base_coder)
+        self.assertNotIn("SetPathValue", base_coder)
+
+        # With Go bound, agents receive Go guidance and NOT Java/Gradle guidance
+        go_tc = TaskContext(
+            task="Create a Go REST API",
+            task_name="go-api",
+            repo_path=".",
+            tech_context={"language": "Go", "framework": "net/http", "build_tool": "go"},
+        )
+        with bind_task_context(go_tc):
+            self.assertIn("go.mod", planner._build_system_instruction())
+            self.assertNotIn("gradlew", planner._build_system_instruction())
+            self.assertIn("PathValue", coder._build_system_instruction())
+            self.assertNotIn("JAVA FILE RULE", coder._build_system_instruction())
+            self.assertIn("SetPathValue", qa._build_test_gen_system_instruction())
+            self.assertIn("SetPathValue", qa._build_diagnosis_system_instruction())
+            self.assertIn("go.mod", verifier._build_system_instruction())
+            self.assertIn("go.mod", reviewer._build_system_instruction())
+
+        # With Java + Spring Boot bound, agents receive JVM/Spring Boot guidance
+        java_tc = TaskContext(
+            task="Create a Spring Boot API",
+            task_name="spring-api",
+            repo_path=".",
+            tech_context={"language": "Java", "framework": "Spring Boot", "build_tool": "Gradle"},
+        )
+        with bind_task_context(java_tc):
+            self.assertIn("gradlew", planner._build_system_instruction())
+            self.assertIn("@SpringBootApplication", spec_agent._build_system_instruction())
+            self.assertIn(".java", coder._build_system_instruction())
+            self.assertNotIn("SetPathValue", coder._build_system_instruction())
+            self.assertIn("junit-platform-launcher", qa._build_test_gen_system_instruction())
+
+
+if __name__ == "__main__":
+    unittest.main()

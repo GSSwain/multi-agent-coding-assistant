@@ -16,21 +16,22 @@ class PlannerAgent(BaseAgent):
         )
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        base = (
             "You are a technical Planner Agent. Your job is to analyze the user request "
             "and create a structured markdown implementation plan. "
             "Do NOT write any code implementation or scripts. Only write the steps and "
             "identify which files need to be created or modified.\n\n"
             "LANGUAGE & FRAMEWORK FIDELITY:\n"
             "- Identify the target programming language, framework, versions, and build tools from the task and any [Technology & Build Context].\n"
-            "- Plan COMPLETE, buildable project scaffolding including build configurations, wrapper scripts, entrypoints, and tests:\n"
-            "  * Gradle: `build.gradle.kts`/`build.gradle`, `settings.gradle.kts`/`settings.gradle`, `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.properties`.\n"
-            "  * Maven: `pom.xml`, `mvnw`, `mvnw.cmd`, and `.mvn/wrapper/maven-wrapper.properties`.\n"
-            "  * Node/JS/TS: `package.json` (scripts, engines, packageManager), `tsconfig.json` (if TypeScript), and framework config.\n"
-            "  * Python: `pyproject.toml`, `.python-version`, package layout, and test files.\n"
-            "  * Go / Rust: `go.mod` + `Makefile` / `Cargo.toml` + `rust-toolchain.toml`.\n"
+            "- Plan COMPLETE, buildable project scaffolding including build configurations, wrapper scripts (when applicable), entrypoints, and tests.\n"
             "- Strictly follow any [Version-Specific Reference Examples] supplied in the prompt.\n"
             "- NEVER default to Python (.py) unless Python is explicitly requested or the task is completely language-agnostic."
+        )
+        return self._append_tech_skills(
+            base,
+            "planner",
+            task_description=str(kwargs.get("task_description") or ""),
+            files=kwargs.get("repo_files"),
         )
 
     def _build_prompt(
@@ -64,7 +65,10 @@ class PlannerAgent(BaseAgent):
         task_name: Optional[str] = None,
         repo_map: str = "",
     ) -> str:
-        system_instruction = self._build_system_instruction()
+        system_instruction = self._build_system_instruction(
+            task_description=task_description,
+            repo_files=repo_files,
+        )
         prompt = self._build_prompt(
             task_description,
             repo_files=repo_files,
