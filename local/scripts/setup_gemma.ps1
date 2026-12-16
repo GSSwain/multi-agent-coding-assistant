@@ -7,8 +7,18 @@ $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $SelectorScript = Join-Path $RootDir "src\maca\local_model_selector.py"
+$OllamaVersion = if ($env:OLLAMA_VERSION) {
+    $env:OLLAMA_VERSION
+} else {
+    (Get-Content (Join-Path $RootDir ".github\ollama-version") -Raw).Trim()
+}
 $OllamaUrl = "http://127.0.0.1:11434/api/tags"
 $InvariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
+
+if ($OllamaVersion -notmatch '^\d+\.\d+\.\d+$') {
+    [Console]::Error.WriteLine("Error: OLLAMA_VERSION must be a semantic version (got: $OllamaVersion).")
+    exit 1
+}
 
 if (-not $PSBoundParameters.ContainsKey("Model") -and $env:OLLAMA_MODEL) {
     $Model = $env:OLLAMA_MODEL
@@ -241,29 +251,29 @@ Write-Host "Ollama tuning          : KV_CACHE_TYPE=$SelectedKvCacheType, FLASH_A
 
 $OllamaExe = Resolve-OllamaCommand
 if (-not $OllamaExe) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "Ollama is not installed. Installing Ollama via winget..."
-        & winget install --id Ollama.Ollama --exact --accept-package-agreements --accept-source-agreements
-        if ($LASTEXITCODE -ne 0) {
-            [Console]::Error.WriteLine("Failed to install Ollama via winget (exit code $LASTEXITCODE).")
-            [Console]::Error.WriteLine("Please install Ollama manually from https://ollama.com/download")
-            exit $LASTEXITCODE
-        }
-
-        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-        $pathParts = @($env:PATH, $machinePath, $userPath) | Where-Object { $_ } | ForEach-Object { $_ -split ';' } | Where-Object { $_ } | Select-Object -Unique
-        $env:PATH = ($pathParts -join ';')
-
-        $OllamaExe = Resolve-OllamaCommand
-        if (-not $OllamaExe) {
-            [Console]::Error.WriteLine("Ollama was installed, but 'ollama' was not found in PATH.")
-            [Console]::Error.WriteLine("Open a new terminal or add Ollama to PATH, then re-run this script.")
-            exit 1
-        }
-    } else {
-        [Console]::Error.WriteLine("Error: Ollama is not installed and winget is not available.")
-        [Console]::Error.WriteLine("Please install Ollama from https://ollama.com/download and re-run this script.")
+    $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    $asset = if ($architecture -eq "Arm64") { "ollama-windows-arm64.zip" } else { "ollama-windows-amd64.zip" }
+    $installDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
+    $archive = Join-Path $env:TEMP $asset
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    $downloadUrl = "https://github.com/ollama/ollama/releases/download/v$OllamaVersion/$asset"
+    Write-Host "Ollama is not installed. Installing pinned Ollama $OllamaVersion..."
+    & curl.exe -fsSL -L -o $archive $downloadUrl
+    if ($LASTEXITCODE -ne 0) {
+        [Console]::Error.WriteLine("Failed to download Ollama $OllamaVersion (exit code $LASTEXITCODE).")
+        exit $LASTEXITCODE
+    }
+    Expand-Archive -Path $archive -DestinationPath $installDir -Force
+    Remove-Item $archive -Force
+    $env:PATH = "$installDir;$env:PATH"
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not (($userPath -split ';') -contains $installDir)) {
+        $newUserPath = if ($userPath) { "$userPath;$installDir" } else { $installDir }
+        [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+    }
+    $OllamaExe = Resolve-OllamaCommand
+    if (-not $OllamaExe) {
+        [Console]::Error.WriteLine("Ollama $OllamaVersion was extracted, but ollama.exe was not found under $installDir.")
         exit 1
     }
 } else {

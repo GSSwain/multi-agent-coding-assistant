@@ -49,12 +49,20 @@ jobs:
     timeout-minutes: 35
     env:
       MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
-      MACA_CI_OLLAMA_VERSION: ${{ vars.MACA_CI_OLLAMA_VERSION || '0.40.22' }}
       OLLAMA_API_URL: http://127.0.0.1:11434
       OLLAMA_NUM_CTX: "4096"
       OLLAMA_TIMEOUT_SECONDS: "300"
     steps:
       - uses: actions/checkout@v7
+      - name: Set pinned Ollama version
+        shell: pwsh
+        run: |
+          $version = (Get-Content .github/ollama-version -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "Invalid Ollama version in .github/ollama-version: $version"
+            exit 1
+          }
+          "MACA_CI_OLLAMA_VERSION=$version" | Add-Content -Path $env:GITHUB_ENV
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:

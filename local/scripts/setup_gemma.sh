@@ -2,9 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OLLAMA_VERSION="${OLLAMA_VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/.github/ollama-version")}"
 
 CLI_MODEL="${OLLAMA_MODEL:-}"
 HEADROOM_GB="${MACA_OS_HEADROOM_GB:-10}"
+
+if ! [[ "$OLLAMA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Error: OLLAMA_VERSION must be a semantic version (got: $OLLAMA_VERSION)." >&2
+  exit 1
+fi
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -239,11 +245,9 @@ echo "Ollama tuning          : KV_CACHE_TYPE=$OLLAMA_KV_CACHE_TYPE, FLASH_ATTENT
 
 # Check if ollama is installed
 if ! command -v ollama >/dev/null 2>&1; then
-  if command -v brew >/dev/null 2>&1; then
-    echo "Ollama is not installed. Installing Ollama via Homebrew..."
-    brew install ollama
-  elif [ "$(uname -s)" = "Linux" ] && command -v curl >/dev/null 2>&1; then
-    echo "Ollama is not installed. Installing Ollama via official Linux install script..."
+  if { [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; } && command -v curl >/dev/null 2>&1; then
+    echo "Ollama is not installed. Installing pinned Ollama $OLLAMA_VERSION..."
+    export OLLAMA_VERSION
     curl -fsSL https://ollama.com/install.sh | sh
   else
     echo "Error: Ollama is not installed and could not be installed automatically." >&2

@@ -1,0 +1,142 @@
+name: Update Ollama version
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+  contents: write
+  pull-requests: write
+
+jobs:
+  check_release:
+    runs-on: ubuntu-latest
+    outputs:
+      should_update: ${{ steps.release.outputs.should_update }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check for a newer Ollama release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          current="$(tr -d '[:space:]' < .github/ollama-version)"
+          tag="$(gh release view --repo ollama/ollama --json tagName --jq .tagName)"
+          latest="${tag#v}"
+          if [[ ! "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected semantic versions; found current='$current', latest='$latest'."
+            exit 1
+          fi
+          if [ "$current" = "$latest" ] || [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)" != "$latest" ]; then
+            echo "Ollama $current is current (latest release: $latest)."
+            echo "should_update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Ollama update available: $current -> $latest"
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "should_update=true" >> "$GITHUB_OUTPUT"
+
+  create_version_pr:
+    needs: check_release
+    if: needs.check_release.outputs.should_update == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      pull_request_number: ${{ steps.cpr.outputs.pull-request-number }}
+      pull_request_branch: ${{ steps.cpr.outputs.pull-request-branch }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Update pinned Ollama version
+        env:
+          OLLAMA_VERSION: ${{ needs.check_release.outputs.version }}
+        run: printf '%s\n' "$OLLAMA_VERSION" > .github/ollama-version
+      - name: Create or update version bump PR
+        id: cpr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/ollama-version-${{ needs.check_release.outputs.version }}
+          delete-branch: true
+          title: "Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}"
+          commit-message: "Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}"
+          body: |
+            Updates the shared Ollama version pin used by CI and local setup scripts.
+
+            The updater dispatches the Linux, macOS, and Windows CI workflows against this branch. It will squash-merge this PR only after all three workflows pass.
+
+            Release: https://github.com/ollama/ollama/releases/tag/v${{ needs.check_release.outputs.version }}
+
+  validate_and_merge:
+    needs: [check_release, create_version_pr]
+    if: needs.check_release.outputs.should_update == 'true' && needs.create_version_pr.outputs.pull_request_number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ needs.create_version_pr.outputs.pull_request_number }}
+      PR_BRANCH: ${{ needs.create_version_pr.outputs.pull_request_branch }}
+    steps:
+      - name: Dispatch all three CI workflows and wait for success
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflows=(ci-linux.yml ci-macos.yml ci-windows.yml)
+          started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$PR_BRANCH" =~ ^automation/ollama-version-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Refusing to validate or merge an unexpected PR or branch."
+            exit 1
+          fi
+          head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
+
+          for workflow in "${workflows[@]}"; do
+            gh workflow run "$workflow" --ref "$PR_BRANCH"
+          done
+
+          for attempt in $(seq 1 200); do
+            all_passed=true
+            for workflow in "${workflows[@]}"; do
+              run="$(gh run list \
+                --workflow "$workflow" \
+                --branch "$PR_BRANCH" \
+                --event workflow_dispatch \
+                --limit 10 \
+                --json databaseId,headSha,status,conclusion,createdAt \
+                | jq --arg sha "$head_sha" --arg started "$started_at" \
+                  '[.[] | select(.headSha == $sha and .createdAt >= $started)] | first // empty')"
+              if [ -z "$run" ]; then
+                all_passed=false
+                continue
+              fi
+              status="$(jq -r '.status' <<< "$run")"
+              conclusion="$(jq -r '.conclusion // empty' <<< "$run")"
+              run_id="$(jq -r '.databaseId' <<< "$run")"
+              if [ "$status" = "completed" ] && [ "$conclusion" != "success" ]; then
+                gh run view "$run_id" --log-failed || true
+                echo "::error::$workflow failed; leaving PR #$PR_NUMBER unmerged."
+                exit 1
+              fi
+              if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
+                all_passed=false
+              fi
+            done
+
+            if [ "$all_passed" = true ]; then
+              gh pr view "$PR_NUMBER" --json state,headRefName,headRefOid \
+                --jq '"PR state: \(.state), branch: \(.headRefName), SHA: \(.headRefOid)"'
+              current_branch="$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName)"
+              current_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
+              if [ "$current_branch" != "$PR_BRANCH" ] || [ "$current_sha" != "$head_sha" ]; then
+                echo "::error::Version bump PR changed while validation was running."
+                exit 1
+              fi
+              gh pr merge "$PR_NUMBER" --squash --delete-branch
+              exit 0
+            fi
+            sleep 30
+          done
+
+          echo "::error::Timed out waiting for Linux, macOS, and Windows CI workflows."
+          exit 1
