@@ -127,6 +127,7 @@ class QAStage:
         force_generate_tests: bool = False,
         allow_code_revision_before_run: bool = True,
         deleted_files: Optional[List[str]] = None,
+        prior_attempts: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, Optional[BuildTestResult], Optional[Dict[str, str]], Dict[str, str]]:
         """Generate/update tests if needed, run isolated compile/build/tests, and diagnose failures.
 
@@ -300,6 +301,7 @@ class QAStage:
                 test_result=result,
                 task_name=task_context.task_name,
                 attempt=attempt,
+                prior_attempts=prior_attempts,
             )
 
         record_step_progress(
