@@ -26,7 +26,14 @@ class ClaudeClient:
             env_override=getattr(config, "MODEL_KNOWLEDGE_CUTOFF", "") or None,
         )
 
-    def generate(self, prompt, system_instruction="", *, response_schema: Optional[Any] = None):
+    def generate(
+        self,
+        prompt,
+        system_instruction="",
+        *,
+        response_schema: Optional[Any] = None,
+        temperature: Optional[float] = None,
+    ):
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
@@ -37,6 +44,7 @@ class ClaudeClient:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 4096,
+            "temperature": config.resolve_llm_temperature(temperature, max_value=1.0),
             "messages": [{"role": "user", "content": prompt}],
         }
 
@@ -92,8 +100,17 @@ class ClaudeClient:
             try:
                 return _post_claude(payload)
             except urllib.error.HTTPError as e:
-                if e.code == 400 and "output_config" in payload:
+                if e.code != 400:
+                    raise
+                if "output_config" in payload:
                     payload.pop("output_config", None)
+                    try:
+                        return _post_claude(payload)
+                    except urllib.error.HTTPError as retry_err:
+                        if retry_err.code != 400 or "temperature" not in payload:
+                            raise
+                if "temperature" in payload:
+                    payload.pop("temperature", None)
                     return _post_claude(payload)
                 raise
         except urllib.error.HTTPError as e:

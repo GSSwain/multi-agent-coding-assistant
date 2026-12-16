@@ -344,12 +344,18 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
                 res = client.generate("hello")
             self.assertEqual(res, "ok")
-            self.assertEqual(captured_payloads[-1]["options"], {"num_ctx": 32768})
+            self.assertEqual(
+                captured_payloads[-1]["options"],
+                {"num_ctx": 32768, "temperature": config.LLM_TEMPERATURE},
+            )
 
             config.OLLAMA_NUM_CTX = 0
             with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
                 client.generate("hello again")
-            self.assertNotIn("options", captured_payloads[-1])
+            self.assertNotIn("num_ctx", captured_payloads[-1]["options"])
+            self.assertEqual(
+                captured_payloads[-1]["options"]["temperature"], config.LLM_TEMPERATURE
+            )
         finally:
             config.MOCK_GEMMA_FALLBACK = old_mock
             config.OLLAMA_NUM_CTX = old_ctx

@@ -66,22 +66,29 @@ def invoke_client_generate(
     *,
     think: Optional[ThinkingLevel] = None,
     response_schema: Optional[Any] = None,
+    temperature: Optional[float] = None,
 ) -> str:
-    """Invoke a MACA model client, forwarding ``think`` and ``response_schema`` when supported."""
+    """Invoke a MACA model client, forwarding ``think``, ``response_schema``, and ``temperature`` when supported."""
     kwargs: dict[str, Any] = {}
     if isinstance(client, LocalGemmaClient):
         if think is not None:
             kwargs["think"] = think
         if response_schema is not None:
             kwargs["response_schema"] = response_schema
+        if temperature is not None:
+            kwargs["temperature"] = temperature
     elif isinstance(client, (GeminiClient, ClaudeClient)):
         if response_schema is not None:
             kwargs["response_schema"] = response_schema
+        if temperature is not None:
+            kwargs["temperature"] = temperature
     else:
         if think is not None and _client_accepts_kwarg(client, "think"):
             kwargs["think"] = think
         if response_schema is not None and _client_accepts_kwarg(client, "response_schema"):
             kwargs["response_schema"] = response_schema
+        if temperature is not None and _client_accepts_kwarg(client, "temperature"):
+            kwargs["temperature"] = temperature
 
     if kwargs:
         return str(client.generate(prompt, system_instruction, **kwargs))
@@ -125,6 +132,7 @@ class MacaAdkLlm(BaseLlm):
 
     client: Any
     think: Optional[ThinkingLevel] = None
+    temperature: Optional[float] = None
     rendered_prompt: Optional[str] = None
     system_override: Optional[str] = None
     last_response_schema: Optional[Any] = None
@@ -139,6 +147,12 @@ class MacaAdkLlm(BaseLlm):
         response_schema = (
             llm_request.config.response_schema if llm_request.config is not None else None
         )
+        req_temp = (
+            getattr(llm_request.config, "temperature", None)
+            if llm_request.config is not None
+            else None
+        )
+        effective_temp = self.temperature if self.temperature is not None else req_temp
         self.last_response_schema = response_schema
 
         raw_text = invoke_client_generate(
@@ -147,6 +161,7 @@ class MacaAdkLlm(BaseLlm):
             effective_system,
             think=self.think,
             response_schema=response_schema,
+            temperature=effective_temp,
         )
         self.last_raw_response = raw_text
         yield LlmResponse(
@@ -177,6 +192,7 @@ def run_adk_structured_agent(
     input_data: TIn | dict[str, Any],
     rendered_prompt: Optional[str] = None,
     think: Optional[ThinkingLevel] = None,
+    temperature: Optional[float] = None,
 ) -> Tuple[Optional[TOut], str]:
     """Execute a single structured turn via ADK ``Agent(input_schema=..., output_schema=...)``.
 
@@ -204,6 +220,7 @@ def run_adk_structured_agent(
         model=model_label,
         client=client,
         think=think,
+        temperature=temperature,
         rendered_prompt=rendered_prompt,
         system_override=system_instruction,
     )

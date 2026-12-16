@@ -178,7 +178,8 @@ class TestProviderNativeSchemaForwarding(unittest.TestCase):
         self.assertIn('"approved": true', out)
         self.assertEqual(sent_bodies[0]["generationConfig"]["responseMimeType"], "application/json")
         self.assertIn("responseSchema", sent_bodies[0]["generationConfig"])
-        self.assertNotIn("generationConfig", sent_bodies[1])
+        self.assertEqual(sent_bodies[1]["generationConfig"], {"temperature": 0.1})
+        self.assertNotIn("responseSchema", sent_bodies[1]["generationConfig"])
 
     def test_claude_client_forwards_output_config_and_falls_back_on_http_400(self):
         sent_bodies: list[dict[str, Any]] = []
