@@ -26,7 +26,14 @@ class GeminiClient:
             env_override=getattr(config, "MODEL_KNOWLEDGE_CUTOFF", "") or None,
         )
 
-    def generate(self, prompt, system_instruction="", *, response_schema: Optional[Any] = None):
+    def generate(
+        self,
+        prompt,
+        system_instruction="",
+        *,
+        response_schema: Optional[Any] = None,
+        temperature: Optional[float] = None,
+    ):
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
                 return self._generate_mock(prompt, system_instruction)
@@ -39,12 +46,14 @@ class GeminiClient:
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
+        generation_config: dict[str, Any] = {
+            "temperature": config.resolve_llm_temperature(temperature, max_value=2.0),
+        }
         gemini_schema = to_gemini_response_schema(response_schema)
         if gemini_schema is not None:
-            payload["generationConfig"] = {
-                "responseMimeType": "application/json",
-                "responseSchema": gemini_schema,
-            }
+            generation_config["responseMimeType"] = "application/json"
+            generation_config["responseSchema"] = gemini_schema
+        payload["generationConfig"] = generation_config
 
         # Setup secure SSL context using certifi if available
         import ssl
@@ -76,10 +85,19 @@ class GeminiClient:
             try:
                 return _post_gemini(payload)
             except urllib.error.HTTPError as e:
-                if e.code == 400 and "generationConfig" in payload:
-                    payload.pop("generationConfig", None)
-                    return _post_gemini(payload)
-                raise
+                if e.code != 400 or "generationConfig" not in payload:
+                    raise
+                gen_cfg = payload["generationConfig"]
+                if "responseSchema" in gen_cfg or "responseMimeType" in gen_cfg:
+                    gen_cfg.pop("responseMimeType", None)
+                    gen_cfg.pop("responseSchema", None)
+                    try:
+                        return _post_gemini(payload)
+                    except urllib.error.HTTPError as retry_err:
+                        if retry_err.code != 400:
+                            raise
+                payload.pop("generationConfig", None)
+                return _post_gemini(payload)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")
             if config.MOCK_GEMMA_FALLBACK:

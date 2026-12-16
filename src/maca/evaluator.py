@@ -99,6 +99,7 @@ class ComplexityEvaluator:
                     thinking_level=think_level
                     if isinstance(self.gemma_client, LocalGemmaClient)
                     else None,
+                    temperature=config.resolve_llm_temperature(),
                     phase="classify",
                     status="ok",
                 )

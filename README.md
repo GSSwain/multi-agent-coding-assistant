@@ -144,6 +144,7 @@ export MACA_CONTEXT_OUTPUT_RESERVE_RATIO="0.30"     # Clamped 0.05..0.80
 export MACA_CONTEXT_BUDGET_ENABLED="true"
 export MACA_ADAPTIVE_THINKING="true"                # Per-call Ollama thinking (false/low/medium/high)
 export OLLAMA_THINK=""                              # Optional global override (false|true|low|medium|high)
+export MACA_LLM_TEMPERATURE="0.1"                   # Default sampling temperature across Ollama, Gemini, Claude
 export MACA_KNOWLEDGE_DIR="$HOME/.maca/knowledge"
 export MACA_KNOWLEDGE_TTL_HOURS="24"
 export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override

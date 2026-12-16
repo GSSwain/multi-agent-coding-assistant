@@ -9,7 +9,9 @@ from pydantic import BaseModel
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
-from maca.models.adk_bridge import run_adk_structured_agent
+from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
+from maca.models.claude import ClaudeClient
+from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
 from maca.research_trace import (
     A2AResearchTrace,
@@ -207,11 +209,20 @@ class BaseAgent(abc.ABC):
             logger.warning("[%s] %s", self.name, budget_result.warning)
         return budget_result.prompt, budget_result.system_instruction, max_context_tokens
 
+    def _resolve_effective_temperature(self, temperature: Optional[float] = None) -> float:
+        """Resolve the effective LLM temperature for the active model client."""
+        if isinstance(self.model_client, ClaudeClient):
+            return config.resolve_llm_temperature(temperature, max_value=1.0)
+        if isinstance(self.model_client, GeminiClient):
+            return config.resolve_llm_temperature(temperature, max_value=2.0)
+        return config.resolve_llm_temperature(temperature)
+
     def _record_model_call(
         self,
         *,
         duration_seconds: float,
         resolved_think: Optional[ThinkingLevel],
+        temperature: Optional[float],
         complexity: Optional[str],
         phase: Optional[str],
         max_context_tokens: int,
@@ -237,6 +248,7 @@ class BaseAgent(abc.ABC):
             thinking_level=(
                 resolved_think if isinstance(self.model_client, LocalGemmaClient) else None
             ),
+            temperature=temperature,
             complexity=complexity,
             phase=phase,
             input_tokens_est=budget.estimated_input_tokens if budget is not None else None,
@@ -252,6 +264,7 @@ class BaseAgent(abc.ABC):
         prompt: str,
         system_instruction: str,
         think: Optional[ThinkingLevel],
+        temperature: Optional[float],
         complexity: Optional[str],
         phase: Optional[str],
         attempt: int,
@@ -270,6 +283,7 @@ class BaseAgent(abc.ABC):
             global_override=getattr(config, "OLLAMA_THINK", None),
             adaptive_enabled=bool(getattr(config, "OLLAMA_ADAPTIVE_THINKING", True)),
         )
+        effective_temp = self._resolve_effective_temperature(temperature)
         t0 = time.monotonic()
         try:
             result = invoke(final_prompt, final_system, resolved_think)
@@ -277,6 +291,7 @@ class BaseAgent(abc.ABC):
             self._record_model_call(
                 duration_seconds=time.monotonic() - t0,
                 resolved_think=resolved_think,
+                temperature=effective_temp,
                 complexity=complexity,
                 phase=phase,
                 max_context_tokens=max_context_tokens,
@@ -288,6 +303,7 @@ class BaseAgent(abc.ABC):
         self._record_model_call(
             duration_seconds=time.monotonic() - t0,
             resolved_think=resolved_think,
+            temperature=effective_temp,
             complexity=complexity,
             phase=phase,
             max_context_tokens=max_context_tokens,
@@ -301,6 +317,7 @@ class BaseAgent(abc.ABC):
         system_instruction: str = "",
         *,
         think: Optional[ThinkingLevel] = None,
+        temperature: Optional[float] = None,
         complexity: Optional[str] = None,
         phase: Optional[str] = None,
         attempt: int = 1,
@@ -310,16 +327,19 @@ class BaseAgent(abc.ABC):
         def _invoke(
             final_prompt: str, final_system: str, resolved_think: Optional[ThinkingLevel]
         ) -> str:
-            if isinstance(self.model_client, LocalGemmaClient) and resolved_think is not None:
-                return str(
-                    self.model_client.generate(final_prompt, final_system, think=resolved_think)
-                )
-            return str(self.model_client.generate(final_prompt, final_system))
+            return invoke_client_generate(
+                self.model_client,
+                final_prompt,
+                final_system,
+                think=resolved_think if isinstance(self.model_client, LocalGemmaClient) else None,
+                temperature=temperature,
+            )
 
         return self._run_generation_call(
             prompt=prompt,
             system_instruction=system_instruction,
             think=think,
+            temperature=temperature,
             complexity=complexity,
             phase=phase,
             attempt=attempt,
@@ -335,6 +355,7 @@ class BaseAgent(abc.ABC):
         system_instruction: str = "",
         rendered_prompt: Optional[str] = None,
         think: Optional[ThinkingLevel] = None,
+        temperature: Optional[float] = None,
         complexity: Optional[str] = None,
         phase: Optional[str] = None,
         attempt: int = 1,
@@ -361,12 +382,14 @@ class BaseAgent(abc.ABC):
                 input_data=validated_in,
                 rendered_prompt=final_prompt,
                 think=resolved_think,
+                temperature=temperature,
             )
 
         return self._run_generation_call(
             prompt=prompt_to_send,
             system_instruction=system_instruction,
             think=think,
+            temperature=temperature,
             complexity=complexity,
             phase=phase,
             attempt=attempt,

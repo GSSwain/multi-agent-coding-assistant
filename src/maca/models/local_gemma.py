@@ -289,6 +289,7 @@ class LocalGemmaClient:
         full_prompt: str,
         effective_think: Optional[ThinkingLevel],
         response_schema: Optional[Any],
+        temperature: Optional[float] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "model": self.model,
@@ -300,8 +301,10 @@ class LocalGemmaClient:
         ollama_format = to_ollama_format_schema(response_schema)
         if ollama_format is not None:
             payload["format"] = ollama_format
+        options: Dict[str, Any] = {"temperature": config.resolve_llm_temperature(temperature)}
         if config.OLLAMA_NUM_CTX > 0:
-            payload["options"] = {"num_ctx": config.OLLAMA_NUM_CTX}
+            options["num_ctx"] = config.OLLAMA_NUM_CTX
+        payload["options"] = options
         return payload
 
     def _post_generate(self, body: Dict[str, Any], req_timeout: float) -> str:
@@ -360,6 +363,7 @@ class LocalGemmaClient:
         think: Optional[ThinkingLevel] = None,
         response_schema: Optional[Any] = None,
         response_format: Optional[Any] = None,
+        temperature: Optional[float] = None,
     ):
         if config.MOCK_GEMMA_FALLBACK:
             return self._generate_mock(prompt, system_instruction)
@@ -382,7 +386,9 @@ class LocalGemmaClient:
         )
         state = _GenerateRequestState(think=effective_think, timeout=timeout_seconds)
         schema_arg = response_schema if response_schema is not None else response_format
-        payload = self._build_generate_payload(full_prompt, effective_think, schema_arg)
+        payload = self._build_generate_payload(
+            full_prompt, effective_think, schema_arg, temperature=temperature
+        )
 
         # Streaming NDJSON so closing on timeout cancels Ollama immediately
         try:

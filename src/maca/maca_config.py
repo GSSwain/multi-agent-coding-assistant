@@ -1,6 +1,6 @@
 import math
 import os
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from maca.local_model_selector import (
     OS_HEADROOM_GB,
@@ -189,6 +189,47 @@ def _parse_optional_nonneg_int_env(value: Optional[str]) -> Optional[int]:
     except ValueError:
         return None
     return parsed if parsed >= 0 else None
+
+
+DEFAULT_LLM_TEMPERATURE: float = 0.1
+
+
+def parse_llm_temperature(value: Optional[Any], default: float = DEFAULT_LLM_TEMPERATURE) -> float:
+    """Parse a non-negative LLM sampling temperature, falling back to ``default`` on invalid values."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return default
+        raw: Any = stripped
+    else:
+        raw = value
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(parsed) or math.isinf(parsed) or parsed < 0.0:
+        return default
+    return parsed
+
+
+LLM_TEMPERATURE: float = parse_llm_temperature(
+    os.environ.get("MACA_LLM_TEMPERATURE"), DEFAULT_LLM_TEMPERATURE
+)
+
+
+def resolve_llm_temperature(
+    override: Optional[Any] = None,
+    *,
+    max_value: Optional[float] = None,
+) -> float:
+    """Resolve the effective LLM temperature with optional per-call override and provider ceiling."""
+    base_temp = parse_llm_temperature(LLM_TEMPERATURE, DEFAULT_LLM_TEMPERATURE)
+    effective = parse_llm_temperature(override, base_temp) if override is not None else base_temp
+    if max_value is not None:
+        effective = min(effective, float(max_value))
+    return effective
 
 
 # Pre-flight context token budget settings to prevent silent local truncation
