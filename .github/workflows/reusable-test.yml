@@ -24,6 +24,25 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Validate Gemma setup script syntax (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash -n local/scripts/setup_gemma.sh
+      - name: Validate Gemma setup script syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $env:GITHUB_WORKSPACE "local/scripts/setup_gemma.ps1"),
+            [ref]$tokens,
+            [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Host $_.ToString() }
+            exit 1
+          }
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:

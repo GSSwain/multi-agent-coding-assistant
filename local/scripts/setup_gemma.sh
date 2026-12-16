@@ -66,6 +66,7 @@ fi
 echo "=== Local Gemma Setup Script ==="
 
 OLLAMA_TAGS_URL="http://127.0.0.1:11434/api/tags"
+OLLAMA_VERSION_URL="http://127.0.0.1:11434/api/version"
 SELECTOR_SCRIPT="$ROOT_DIR/src/maca/local_model_selector.py"
 
 is_ollama_ready() {
@@ -78,6 +79,47 @@ is_ollama_ready() {
   else
     return 1
   fi
+}
+
+get_running_ollama_version() {
+  local response
+  if command -v curl >/dev/null 2>&1; then
+    response="$(curl -sf "$OLLAMA_VERSION_URL" 2>/dev/null)" || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    response="$(wget -qO- "$OLLAMA_VERSION_URL" 2>/dev/null)" || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    response="$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode())' "$OLLAMA_VERSION_URL" 2>/dev/null)" || return 1
+  else
+    return 1
+  fi
+  printf '%s\n' "$response" | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1
+}
+
+get_ollama_cli_version() {
+  local output
+  output="$(ollama --version 2>&1)" || return 1
+  printf '%s\n' "$output" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+resolve_ollama_command() {
+  local command_path
+  command_path="$(command -v ollama || true)"
+  if [ -n "$command_path" ]; then
+    printf '%s\n' "$command_path"
+    return 0
+  fi
+  for command_path in \
+    /Applications/Ollama.app/Contents/Resources/ollama \
+    /usr/local/bin/ollama \
+    /usr/bin/ollama \
+    /bin/ollama \
+    /usr/local/ollama/ollama; do
+    if [ -x "$command_path" ]; then
+      printf '%s\n' "$command_path"
+      return 0
+    fi
+  done
+  return 1
 }
 
 detect_total_mem_gb_shell() {
@@ -243,10 +285,37 @@ echo "Available model budget : $(format_gb_display "$SELECTED_MODEL_BUDGET_GB")"
 echo "Selected Gemma model   : $SELECTED_OLLAMA_MODEL"
 echo "Ollama tuning          : KV_CACHE_TYPE=$OLLAMA_KV_CACHE_TYPE, FLASH_ATTENTION=$OLLAMA_FLASH_ATTENTION, CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH"
 
-# Check if ollama is installed
-if ! command -v ollama >/dev/null 2>&1; then
+# Reuse a working local installation instead of replacing it with the CI pin.
+echo "MACA CI Ollama version : $OLLAMA_VERSION"
+OLLAMA_EXE="$(resolve_ollama_command || true)"
+if [ -n "$OLLAMA_EXE" ]; then
+  OLLAMA_DIR="$(dirname "$OLLAMA_EXE")"
+  case ":$PATH:" in
+    *":$OLLAMA_DIR:"*) ;;
+    *) export PATH="$OLLAMA_DIR:$PATH" ;;
+  esac
+  if LOCAL_OLLAMA_VERSION="$(get_ollama_cli_version)"; then
+    if [ -z "$LOCAL_OLLAMA_VERSION" ]; then
+      LOCAL_OLLAMA_VERSION="$(ollama --version 2>&1)"
+    fi
+    echo "Local Ollama version  : $LOCAL_OLLAMA_VERSION"
+    echo "Keeping the existing local Ollama installation; setup does not update Ollama."
+  else
+    echo "Error: An Ollama executable was found but could not run 'ollama --version'." >&2
+    echo "No replacement was installed. Update or repair Ollama manually from https://ollama.com/download." >&2
+    exit 1
+  fi
+else
+  RUNNING_OLLAMA_VERSION="$(get_running_ollama_version || true)"
+  if [ -n "$RUNNING_OLLAMA_VERSION" ]; then
+    echo "Local Ollama version  : $RUNNING_OLLAMA_VERSION (running service)"
+    echo "A running Ollama service was found, but its CLI is not in PATH; no installation was attempted." >&2
+    echo "Add the existing Ollama CLI to PATH, then rerun this script." >&2
+    exit 1
+  fi
+
   if { [ "$(uname -s)" = "Linux" ] || [ "$(uname -s)" = "Darwin" ]; } && command -v curl >/dev/null 2>&1; then
-    echo "Ollama is not installed. Installing pinned Ollama $OLLAMA_VERSION..."
+    echo "No usable local Ollama was found. Installing the CI-pinned Ollama $OLLAMA_VERSION..."
     export OLLAMA_VERSION
     curl -fsSL https://ollama.com/install.sh | sh
   else
@@ -254,14 +323,29 @@ if ! command -v ollama >/dev/null 2>&1; then
     echo "Please install Ollama from https://ollama.com/download and re-run this script." >&2
     exit 1
   fi
-else
-  echo "Ollama is already installed at: $(command -v ollama)"
 fi
 
-if ! command -v ollama >/dev/null 2>&1; then
+OLLAMA_EXE="$(resolve_ollama_command || true)"
+if [ -z "$OLLAMA_EXE" ]; then
   echo "Error: Ollama installation finished, but 'ollama' is not in PATH." >&2
   echo "Add Ollama to your PATH or install from https://ollama.com/download and re-run." >&2
   exit 1
+fi
+OLLAMA_DIR="$(dirname "$OLLAMA_EXE")"
+case ":$PATH:" in
+  *":$OLLAMA_DIR:"*) ;;
+  *) export PATH="$OLLAMA_DIR:$PATH" ;;
+esac
+
+if [ -z "${LOCAL_OLLAMA_VERSION:-}" ]; then
+  if ! LOCAL_OLLAMA_VERSION="$(get_ollama_cli_version)"; then
+    echo "Error: Installed Ollama could not run 'ollama --version'." >&2
+    exit 1
+  fi
+  if [ -z "$LOCAL_OLLAMA_VERSION" ]; then
+    LOCAL_OLLAMA_VERSION="$(ollama --version 2>&1)"
+  fi
+  echo "Local Ollama version  : $LOCAL_OLLAMA_VERSION"
 fi
 
 # Check if Ollama service is already reachable on the default API port.
