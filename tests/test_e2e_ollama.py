@@ -1,9 +1,12 @@
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "local" / "scripts" / "validate_ollama_e2e.py"
@@ -14,6 +17,11 @@ _SPEC.loader.exec_module(e2e)
 
 
 class TestOllamaE2EValidator(unittest.TestCase):
+    def test_default_task_prompt_clarifies_punctuation_without_suffix(self):
+        self.assertIn('greet("Xavier-123!?")', e2e.DEFAULT_TASK_PROMPT)
+        self.assertIn('"Hello, Xavier-123!?"', e2e.DEFAULT_TASK_PROMPT)
+        self.assertIn("Do not add punctuation after the name", e2e.DEFAULT_TASK_PROMPT)
+
     def test_wait_for_ollama_ready_retries_until_healthy(self):
         attempts = {"count": 0}
 
@@ -74,7 +82,9 @@ class TestOllamaE2EValidator(unittest.TestCase):
         )
 
     def test_ensure_ollama_model_ready_gates_on_daemon_and_warmup(self):
+        output = io.StringIO()
         with (
+            redirect_stdout(output),
             mock.patch.object(e2e, "wait_for_ollama_ready", return_value=["gemma4:e2b"]) as wait_m,
             mock.patch.object(e2e, "warmup_ollama_model", return_value="OK") as warmup_m,
         ):
@@ -86,6 +96,36 @@ class TestOllamaE2EValidator(unittest.TestCase):
         self.assertEqual(chosen, "gemma4:e2b")
         wait_m.assert_called_once()
         warmup_m.assert_called_once()
+        self.assertIn("[timing] Ollama server startup/readiness:", output.getvalue())
+        self.assertIn("[timing] Ollama model check/pull:", output.getvalue())
+        self.assertIn("[timing] Ollama model warmup ping:", output.getvalue())
+
+    def test_main_reports_maca_e2e_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                workspace=tmp,
+                start_server=False,
+                server_log=None,
+                ollama_url="http://localhost:11434",
+                model="gemma4:e2b",
+                pull=False,
+                wait_timeout=60,
+                ollama_timeout=30,
+                num_ctx=1024,
+                gate_only=False,
+                e2e_timeout=60,
+                keep_workspace=True,
+            )
+            output = io.StringIO()
+            with (
+                redirect_stdout(output),
+                mock.patch.object(e2e, "parse_args", return_value=args),
+                mock.patch.object(e2e, "ensure_ollama_model_ready", return_value="gemma4:e2b"),
+                mock.patch.object(e2e, "run_maca_ollama_e2e"),
+            ):
+                self.assertEqual(e2e.main([]), 0)
+
+        self.assertIn("[timing] MACA E2E run:", output.getvalue())
 
     def test_ensure_ollama_model_ready_fails_when_missing_without_pull(self):
         with mock.patch.object(e2e, "wait_for_ollama_ready", return_value=["gemma4:e2b"]):
@@ -118,7 +158,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
             (task_dir / "task.json").write_text("{}", encoding="utf-8")
             (task_dir / "coder.todo").write_text("- [x] Create greet.py", encoding="utf-8")
             (ws / "greet.py").write_text(
-                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                'def greet(name: str) -> str:\n    return f"Hello, {name}"\n',
                 encoding="utf-8",
             )
 
@@ -133,11 +173,22 @@ class TestOllamaE2EValidator(unittest.TestCase):
             nested = ws / "src" / "greet.py"
             nested.parent.mkdir(parents=True)
             nested.write_text(
-                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                'def greet(name: str) -> str:\n    return f"Hello, {name}"\n',
                 encoding="utf-8",
             )
             greet_path = e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
             self.assertEqual(greet_path, nested)
+
+    def test_verify_generated_greet_module_rejects_extra_punctuation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "greet.py").write_text(
+                'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError) as ctx:
+                e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
+            self.assertIn('Expected exact greeting "Hello, MACA"', str(ctx.exception))
 
     def test_cross_os_local_build_scripts_exist(self):
         repo_root = Path(__file__).resolve().parents[1]

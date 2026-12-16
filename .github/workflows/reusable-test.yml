@@ -24,6 +24,25 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Validate Gemma setup script syntax (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash -n local/scripts/setup_gemma.sh
+      - name: Validate Gemma setup script syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $env:GITHUB_WORKSPACE "local/scripts/setup_gemma.ps1"),
+            [ref]$tokens,
+            [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Host $_.ToString() }
+            exit 1
+          }
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -54,6 +73,15 @@ jobs:
       OLLAMA_TIMEOUT_SECONDS: "300"
     steps:
       - uses: actions/checkout@v7
+      - name: Set pinned Ollama version
+        shell: pwsh
+        run: |
+          $version = (Get-Content .github/ollama-version -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "Invalid Ollama version in .github/ollama-version: $version"
+            exit 1
+          }
+          "MACA_CI_OLLAMA_VERSION=$version" | Add-Content -Path $env:GITHUB_ENV
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -61,22 +89,78 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: uv sync --locked --no-dev
-      - name: Cache Ollama models
-        uses: actions/cache@v6
+      - name: Restore Ollama model cache
+        id: ollama-model-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.ollama/models
-          key: ollama-models-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_MODEL }}
-      - name: Install Ollama (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: curl -fsSL https://ollama.com/install.sh | sh
-      - name: Install Ollama (macOS)
-        if: runner.os == 'macOS'
+          key: ollama-models-${{ env.MACA_CI_OLLAMA_MODEL }}
+          enableCrossOsArchive: true
+      - name: Restore Ollama binary cache
+        id: ollama-binary-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ollama
+          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+      - name: Add cached Ollama to PATH (Linux/macOS)
+        if: runner.os != 'Windows' && steps.ollama-binary-cache.outputs.cache-hit == 'true'
         shell: bash
         run: |
+          if [ -x "$RUNNER_TEMP/ollama/bin/ollama" ]; then
+            echo "$RUNNER_TEMP/ollama/bin" >> "$GITHUB_PATH"
+          elif [ -x "$RUNNER_TEMP/ollama/ollama" ]; then
+            echo "$RUNNER_TEMP/ollama" >> "$GITHUB_PATH"
+          else
+            echo "::error::Cached Ollama binary was not found."
+            exit 1
+          fi
+      - name: Add cached Ollama to PATH (Windows)
+        if: runner.os == 'Windows' && steps.ollama-binary-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $ollamaExe = Join-Path $env:RUNNER_TEMP "ollama\ollama.exe"
+          if (-not (Test-Path $ollamaExe)) {
+            Write-Error "Cached Ollama binary was not found at $ollamaExe"
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $ollamaExe)
+      - name: Install Ollama (Linux)
+        id: install-ollama-linux
+        if: runner.os == 'Linux' && steps.ollama-binary-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if command -v ollama >/dev/null 2>&1 && ollama --version 2>&1 | grep -Fq "$MACA_CI_OLLAMA_VERSION"; then
+            echo "Using preinstalled Ollama $MACA_CI_OLLAMA_VERSION."
+            exit 0
+          fi
+          ollama_dir="$RUNNER_TEMP/ollama"
+          archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
+          mkdir -p "$ollama_dir"
+          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          tar --zstd -xf "$archive" -C "$ollama_dir"
+          rm -f "$archive"
+          if [ -x "$ollama_dir/bin/ollama" ]; then
+            echo "$ollama_dir/bin" >> "$GITHUB_PATH"
+          elif [ -x "$ollama_dir/ollama" ]; then
+            echo "$ollama_dir" >> "$GITHUB_PATH"
+          else
+            echo "::error::Ollama executable was not found after extracting the Linux release archive."
+            find "$ollama_dir" -maxdepth 3 -type f -print
+            exit 1
+          fi
+          echo "cacheable=true" >> "$GITHUB_OUTPUT"
+      - name: Install Ollama (macOS)
+        id: install-ollama-macos
+        if: runner.os == 'macOS' && steps.ollama-binary-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if command -v ollama >/dev/null 2>&1 && ollama --version 2>&1 | grep -Fq "$MACA_CI_OLLAMA_VERSION"; then
+            echo "Using preinstalled Ollama $MACA_CI_OLLAMA_VERSION."
+            exit 0
+          fi
           ollama_dir="${{ runner.temp }}/ollama"
           mkdir -p "$ollama_dir"
-          curl -fsSL -L -o "$ollama_dir/ollama-darwin.tgz" "https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz"
+          curl -fsSL -L -o "$ollama_dir/ollama-darwin.tgz" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-darwin.tgz"
           tar -xzf "$ollama_dir/ollama-darwin.tgz" -C "$ollama_dir"
           rm -f "$ollama_dir/ollama-darwin.tgz"
           if [ -x "$ollama_dir/bin/ollama" ]; then
@@ -84,18 +168,49 @@ jobs:
           else
             echo "$ollama_dir" >> "$GITHUB_PATH"
           fi
-          ls -la "$ollama_dir"
+          echo "cacheable=true" >> "$GITHUB_OUTPUT"
       - name: Install Ollama (Windows)
-        if: runner.os == 'Windows'
+        id: install-ollama-windows
+        if: runner.os == 'Windows' && steps.ollama-binary-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $ollamaCommand = Get-Command ollama -ErrorAction SilentlyContinue
+          if ($ollamaCommand) {
+            $installedVersion = (& $ollamaCommand.Source --version 2>&1 | Out-String)
+            if ($LASTEXITCODE -eq 0 -and $installedVersion.Contains($env:MACA_CI_OLLAMA_VERSION)) {
+              Write-Host "Using preinstalled Ollama $env:MACA_CI_OLLAMA_VERSION."
+              exit 0
+            }
+          }
           $ollamaDir = Join-Path $env:RUNNER_TEMP "ollama"
           $zipPath = Join-Path $env:RUNNER_TEMP "ollama-windows-amd64.zip"
           New-Item -ItemType Directory -Force -Path $ollamaDir | Out-Null
-          curl.exe -fsSL -L -o $zipPath "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
+          curl.exe -fsSL -L -o $zipPath "https://github.com/ollama/ollama/releases/download/v$env:MACA_CI_OLLAMA_VERSION/ollama-windows-amd64.zip"
           Expand-Archive -Path $zipPath -DestinationPath $ollamaDir -Force
           Add-Content -Path $env:GITHUB_PATH -Value $ollamaDir
-          Get-ChildItem $ollamaDir
+          "cacheable=true" | Add-Content -Path $env:GITHUB_OUTPUT
+      - name: Verify pinned Ollama version (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          ollama --version
+          ollama --version 2>&1 | grep -F "$MACA_CI_OLLAMA_VERSION"
+      - name: Verify pinned Ollama version (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (& ollama --version 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or -not $version.Contains($env:MACA_CI_OLLAMA_VERSION)) {
+            Write-Error "Expected Ollama $env:MACA_CI_OLLAMA_VERSION, got: $version"
+            exit 1
+          }
+          Write-Host $version.Trim()
+      - name: Save Ollama binary cache
+        if: success() && steps.ollama-binary-cache.outputs.cache-hit != 'true' && (steps.install-ollama-linux.outputs.cacheable == 'true' || steps.install-ollama-macos.outputs.cacheable == 'true' || steps.install-ollama-windows.outputs.cacheable == 'true')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ollama
+          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
       - name: Gate on Ollama readiness & run E2E tests
         env:
           PYTHONPATH: src
@@ -107,6 +222,13 @@ jobs:
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
           MACA_RESEARCHER_MODE: "off"
         run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1500 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+      - name: Save Ollama model cache
+        if: success() && steps.ollama-model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-${{ env.MACA_CI_OLLAMA_MODEL }}
+          enableCrossOsArchive: true
       - name: Upload E2E diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7

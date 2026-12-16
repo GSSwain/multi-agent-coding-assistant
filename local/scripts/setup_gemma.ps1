@@ -7,8 +7,19 @@ $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $SelectorScript = Join-Path $RootDir "src\maca\local_model_selector.py"
+$OllamaVersion = if ($env:OLLAMA_VERSION) {
+    $env:OLLAMA_VERSION
+} else {
+    (Get-Content (Join-Path $RootDir ".github\ollama-version") -Raw).Trim()
+}
 $OllamaUrl = "http://127.0.0.1:11434/api/tags"
+$OllamaVersionUrl = "http://127.0.0.1:11434/api/version"
 $InvariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
+
+if ($OllamaVersion -notmatch '^\d+\.\d+\.\d+$') {
+    [Console]::Error.WriteLine("Error: OLLAMA_VERSION must be a semantic version (got: $OllamaVersion).")
+    exit 1
+}
 
 if (-not $PSBoundParameters.ContainsKey("Model") -and $env:OLLAMA_MODEL) {
     $Model = $env:OLLAMA_MODEL
@@ -52,6 +63,32 @@ function Resolve-OllamaCommand {
         }
     }
     return $null
+}
+
+function Get-OllamaCliVersion {
+    param([string]$Executable)
+    try {
+        $output = (& $Executable --version 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) {
+            return $null
+        }
+        $match = [regex]::Match($output, '\d+\.\d+\.\d+')
+        if ($match.Success) {
+            return $match.Value
+        }
+        return $output
+    } catch {
+        return $null
+    }
+}
+
+function Get-RunningOllamaVersion {
+    try {
+        $response = Invoke-RestMethod -Uri $OllamaVersionUrl -Method Get -TimeoutSec 2 -ErrorAction Stop
+        return $response.version
+    } catch {
+        return $null
+    }
 }
 
 function Find-Python3 {
@@ -238,36 +275,58 @@ Write-Host "Reserved OS headroom   : $(Format-GbDisplay $EffectiveHeadroomGb)"
 Write-Host "Available model budget : $(Format-GbDisplay $ModelBudgetGb)"
 Write-Host "Selected Gemma model   : $SelectedModel"
 Write-Host "Ollama tuning          : KV_CACHE_TYPE=$SelectedKvCacheType, FLASH_ATTENTION=$SelectedFlashAttention, CONTEXT_LENGTH=$SelectedNumCtx"
+Write-Host "MACA CI Ollama version : $OllamaVersion"
 
 $OllamaExe = Resolve-OllamaCommand
-if (-not $OllamaExe) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "Ollama is not installed. Installing Ollama via winget..."
-        & winget install --id Ollama.Ollama --exact --accept-package-agreements --accept-source-agreements
-        if ($LASTEXITCODE -ne 0) {
-            [Console]::Error.WriteLine("Failed to install Ollama via winget (exit code $LASTEXITCODE).")
-            [Console]::Error.WriteLine("Please install Ollama manually from https://ollama.com/download")
-            exit $LASTEXITCODE
-        }
-
-        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-        $pathParts = @($env:PATH, $machinePath, $userPath) | Where-Object { $_ } | ForEach-Object { $_ -split ';' } | Where-Object { $_ } | Select-Object -Unique
-        $env:PATH = ($pathParts -join ';')
-
-        $OllamaExe = Resolve-OllamaCommand
-        if (-not $OllamaExe) {
-            [Console]::Error.WriteLine("Ollama was installed, but 'ollama' was not found in PATH.")
-            [Console]::Error.WriteLine("Open a new terminal or add Ollama to PATH, then re-run this script.")
-            exit 1
-        }
-    } else {
-        [Console]::Error.WriteLine("Error: Ollama is not installed and winget is not available.")
-        [Console]::Error.WriteLine("Please install Ollama from https://ollama.com/download and re-run this script.")
+if ($OllamaExe) {
+    $LocalOllamaVersion = Get-OllamaCliVersion -Executable $OllamaExe
+    if (-not $LocalOllamaVersion) {
+        [Console]::Error.WriteLine("Error: An Ollama executable was found but could not run '--version'.")
+        [Console]::Error.WriteLine("No replacement was installed. Update or repair Ollama manually from https://ollama.com/download.")
         exit 1
     }
+    Write-Host "Local Ollama version  : $LocalOllamaVersion"
+    Write-Host "Keeping the existing local Ollama installation; setup does not update Ollama."
 } else {
-    Write-Host "Ollama is already installed at: $OllamaExe"
+    $RunningOllamaVersion = Get-RunningOllamaVersion
+    if ($RunningOllamaVersion) {
+        Write-Host "Local Ollama version  : $RunningOllamaVersion (running service)"
+        [Console]::Error.WriteLine("A running Ollama service was found, but its CLI was not found; no installation was attempted.")
+        [Console]::Error.WriteLine("Add the existing Ollama CLI to PATH, then rerun this script.")
+        exit 1
+    }
+
+    $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    $asset = if ($architecture -eq "Arm64") { "ollama-windows-arm64.zip" } else { "ollama-windows-amd64.zip" }
+    $installDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
+    $archive = Join-Path $env:TEMP $asset
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    $downloadUrl = "https://github.com/ollama/ollama/releases/download/v$OllamaVersion/$asset"
+    Write-Host "No usable local Ollama was found. Installing the CI-pinned Ollama $OllamaVersion..."
+    & curl.exe -fsSL -L -o $archive $downloadUrl
+    if ($LASTEXITCODE -ne 0) {
+        [Console]::Error.WriteLine("Failed to download Ollama $OllamaVersion (exit code $LASTEXITCODE).")
+        exit $LASTEXITCODE
+    }
+    Expand-Archive -Path $archive -DestinationPath $installDir -Force
+    Remove-Item $archive -Force
+    $env:PATH = "$installDir;$env:PATH"
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not (($userPath -split ';') -contains $installDir)) {
+        $newUserPath = if ($userPath) { "$userPath;$installDir" } else { $installDir }
+        [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+    }
+    $OllamaExe = Resolve-OllamaCommand
+    if (-not $OllamaExe) {
+        [Console]::Error.WriteLine("Ollama $OllamaVersion was extracted, but ollama.exe was not found under $installDir.")
+        exit 1
+    }
+    $LocalOllamaVersion = Get-OllamaCliVersion -Executable $OllamaExe
+    if (-not $LocalOllamaVersion) {
+        [Console]::Error.WriteLine("Installed Ollama could not run '--version'.")
+        exit 1
+    }
+    Write-Host "Local Ollama version  : $LocalOllamaVersion"
 }
 
 if (Test-OllamaReady) {
