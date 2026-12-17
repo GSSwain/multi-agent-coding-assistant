@@ -10,6 +10,7 @@ returns structured pass/fail diagnostics.
 from __future__ import annotations
 
 import html
+import importlib.metadata
 import importlib.util
 import itertools
 import os
@@ -24,6 +25,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from maca import maca_config as config
 
 _SKIP_COPY_DIRS = frozenset(
     {
@@ -292,6 +295,8 @@ def _run_isolated_command(
     env["CI"] = "true"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if cmd and os.path.basename(str(cmd[0])).lower() in ("uv", "uv.exe"):
+        env.pop("VIRTUAL_ENV", None)
 
     extra_paths = [str(cwd)]
     src_dir = cwd / "src"
@@ -784,8 +789,143 @@ def _ensure_go_verbose_test(cmd: List[str]) -> List[str]:
     return [cmd[0], cmd[1], "-v", *cmd[2:]]
 
 
+_DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def _parse_dep_package_name(spec: str) -> str:
+    m = _DEP_NAME_RE.match(spec or "")
+    return m.group(1) if m else ""
+
+
+def _extract_pyproject_dependencies(sandbox_dir: Path) -> List[str]:
+    """Extract declared Python dependency specifiers from ``pyproject.toml``."""
+    pyproject = sandbox_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    try:
+        import tomllib
+
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return []
+
+    raw_specs: List[str] = []
+    project = data.get("project")
+    if isinstance(project, dict):
+        deps = project.get("dependencies")
+        if isinstance(deps, list):
+            raw_specs.extend(str(item).strip() for item in deps if isinstance(item, str))
+        opt = project.get("optional-dependencies")
+        if isinstance(opt, dict):
+            for key in ("dev", "test", "tests", "testing"):
+                group = opt.get(key)
+                if isinstance(group, list):
+                    raw_specs.extend(str(item).strip() for item in group if isinstance(item, str))
+
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for key in ("dev", "test", "tests", "testing"):
+            group = dep_groups.get(key)
+            if isinstance(group, list):
+                raw_specs.extend(str(item).strip() for item in group if isinstance(item, str))
+
+    tool_uv = (data.get("tool") or {}).get("uv") if isinstance(data.get("tool"), dict) else None
+    if isinstance(tool_uv, dict):
+        uv_dev = tool_uv.get("dev-dependencies")
+        if isinstance(uv_dev, list):
+            raw_specs.extend(str(item).strip() for item in uv_dev if isinstance(item, str))
+
+    deduped: List[str] = []
+    seen_names: set[str] = set()
+    for spec in raw_specs:
+        if not spec:
+            continue
+        pkg = _parse_dep_package_name(spec).lower().replace("_", "-")
+        if not pkg or pkg in seen_names:
+            continue
+        seen_names.add(pkg)
+        deduped.append(spec)
+    return deduped
+
+
+def _find_stdlib_deps_in_pyproject(deps: Sequence[str]) -> List[str]:
+    """Return any Python standard-library module names mistakenly listed in ``pyproject.toml``."""
+    stdlib: frozenset[str] = getattr(sys, "stdlib_module_names", frozenset())
+    found: List[str] = []
+    for spec in deps:
+        pkg = _parse_dep_package_name(spec)
+        if not pkg:
+            continue
+        norm = pkg.lower().replace("-", "_")
+        if norm in stdlib:
+            found.append(pkg)
+    return found
+
+
+def _missing_python_distributions(deps: Sequence[str]) -> List[str]:
+    """Return dependency specifiers whose PyPI distribution is not installed in ``sys.executable``."""
+    missing: List[str] = []
+    for spec in deps:
+        pkg = _parse_dep_package_name(spec)
+        if not pkg:
+            continue
+        installed = False
+        for candidate in (pkg, pkg.replace("_", "-"), pkg.replace("-", "_")):
+            try:
+                importlib.metadata.distribution(candidate)
+                installed = True
+                break
+            except importlib.metadata.PackageNotFoundError:
+                continue
+        if not installed:
+            missing.append(spec)
+    return missing
+
+
+def _maybe_wrap_python_with_uv(cmd: List[str], sandbox_dir: Path) -> List[str]:
+    """Run Python tests via isolated ``uv run --no-project --with ...`` when third-party deps are missing."""
+    if not cmd or config.MOCK_GEMMA_FALLBACK:
+        return cmd
+    head_base = os.path.basename(cmd[0]).lower()
+    is_python_cmd = cmd[0] == sys.executable or head_base in (
+        "python",
+        "python3",
+        "python.exe",
+        "python3.exe",
+    )
+    if not is_python_cmd:
+        return cmd
+    if not shutil.which("uv"):
+        return cmd
+
+    deps = _extract_pyproject_dependencies(sandbox_dir)
+    if not deps:
+        return cmd
+    stdlib_set = {name.lower().replace("-", "_") for name in _find_stdlib_deps_in_pyproject(deps)}
+    third_party = [
+        spec
+        for spec in deps
+        if _parse_dep_package_name(spec).lower().replace("-", "_") not in stdlib_set
+    ]
+    if not third_party or not _missing_python_distributions(third_party):
+        return cmd
+
+    with_args: List[str] = []
+    seen_pkgs: set[str] = set()
+    for spec in third_party:
+        pkg = _parse_dep_package_name(spec).lower().replace("_", "-")
+        if pkg not in seen_pkgs:
+            seen_pkgs.add(pkg)
+            with_args.extend(["--with", spec])
+    if "pytest" in cmd and "pytest" not in seen_pkgs:
+        with_args.extend(["--with", "pytest"])
+
+    return ["uv", "run", "--no-project", *with_args, "python", *cmd[1:]]
+
+
 def _normalize_test_command(cmd: List[str], sandbox_dir: Path) -> List[str]:
-    return _ensure_go_verbose_test(_include_maven_integration_tests(cmd, sandbox_dir))
+    normalized = _ensure_go_verbose_test(_include_maven_integration_tests(cmd, sandbox_dir))
+    return _maybe_wrap_python_with_uv(normalized, sandbox_dir)
 
 
 def resolve_test_command(
@@ -840,8 +980,10 @@ def resolve_test_command(
             except OSError:
                 pass
         if uses_pytest and shutil.which("pytest"):
-            return [sys.executable, "-m", "pytest", "-q"]
-        return [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"]
+            return _maybe_wrap_python_with_uv([sys.executable, "-m", "pytest", "-q"], sandbox_dir)
+        return _maybe_wrap_python_with_uv(
+            [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"], sandbox_dir
+        )
 
     if (sandbox_dir / "go.mod").is_file() and shutil.which("go"):
         return ["go", "test", "-v", "./..."]
@@ -942,7 +1084,6 @@ def _run_language_build_gate(
             import tomllib
 
             tomllib.loads((sandbox / "pyproject.toml").read_text(encoding="utf-8"))
-            return "tomllib.loads(pyproject.toml)", None
         except Exception as exc:
             return "tomllib.loads(pyproject.toml)", BuildTestResult(
                 compiled=True,
@@ -955,6 +1096,25 @@ def _run_language_build_gate(
                 duration_seconds=time.monotonic() - t0,
                 summary=f"Invalid pyproject.toml: {exc}",
             )
+        stdlib_deps = _find_stdlib_deps_in_pyproject(_extract_pyproject_dependencies(sandbox))
+        if stdlib_deps:
+            bad = ", ".join(stdlib_deps)
+            msg = (
+                f"Invalid pyproject.toml: Python standard library module(s) must not be listed "
+                f"in dependencies ({bad}). Remove them from pyproject.toml."
+            )
+            return "tomllib.loads(pyproject.toml)", BuildTestResult(
+                compiled=True,
+                built=False,
+                tests_passed=False,
+                compile_command=compile_cmd_str,
+                build_command="tomllib.loads(pyproject.toml)",
+                exit_code=1,
+                stderr=msg,
+                duration_seconds=time.monotonic() - t0,
+                summary=msg,
+            )
+        return "tomllib.loads(pyproject.toml)", None
 
     return "", None
 

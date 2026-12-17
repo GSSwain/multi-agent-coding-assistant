@@ -24,6 +24,9 @@ PYTHON_SKILL = TechSkill(
         "coder": (
             "- For `src/<pkg>/` layouts, place `__init__.py` inside `src/<pkg>/` ONLY — NEVER create "
             "a root-level `__init__.py` at the repository root (it breaks `pytest` discovery).\n"
+            "- NEVER list Python standard library modules (e.g., `sqlite3`, `unittest`, `asyncio`, "
+            "`json`, `pathlib`, `dataclasses`, `typing`) inside `pyproject.toml` `dependencies` — only "
+            "third-party PyPI packages belong there.\n"
             "- Keep `:memory:` SQLite connections persistent across calls on the same manager instance, "
             "and avoid bare `except:` blocks."
         ),
@@ -45,7 +48,8 @@ PYTHON_SKILL = TechSkill(
             "- Use `tempfile.TemporaryDirectory()` and close SQLite connections cleanly so tests stay isolated."
         ),
         "qa_diagnose": (
-            "- Distinguish source bugs (`:memory:` SQLite dropping tables between calls, stale pre-UPDATE return values) "
+            "- Distinguish source bugs (`:memory:` SQLite dropping tables between calls, stale pre-UPDATE return values, "
+            "stdlib modules like `sqlite3` mistakenly listed in `pyproject.toml` `dependencies`) "
             "from test bugs (`from src.<pkg>` import errors, overly tight float tolerances on wall-clock refill, "
             "or un-installed pytest plugins)."
         ),
