@@ -692,7 +692,9 @@ def _parse_safe_command(raw_cmd: str) -> Optional[List[str]]:
     if head in ("python", "python3"):
         parts[0] = sys.executable
         return parts
-    if head == "pytest" and importlib.util.find_spec("pytest") is not None:
+    if head == "pytest" and (
+        importlib.util.find_spec("pytest") is not None or _find_uv_executable() is not None
+    ):
         return [sys.executable, "-m", "pytest", *parts[1:]]
     if head in _SAFE_TEST_BINARIES:
         return parts
@@ -882,6 +884,35 @@ def _missing_python_distributions(deps: Sequence[str]) -> List[str]:
     return missing
 
 
+def _find_uv_executable() -> Optional[str]:
+    """Locate ``uv`` on ``PATH`` or standard user install directories."""
+    if shutil.which("uv"):
+        return "uv"
+    uv_name = "uv.exe" if os.name == "nt" else "uv"
+    home = Path.home()
+    for candidate in (home / ".local" / "bin" / uv_name, home / ".cargo" / "bin" / uv_name):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _uses_pytest_project(sandbox_dir: Path) -> bool:
+    """Return True if ``sandbox_dir`` indicates a pytest-based Python test suite."""
+    if (
+        (sandbox_dir / "pytest.ini").is_file()
+        or (sandbox_dir / "conftest.py").is_file()
+        or (sandbox_dir / "tests" / "conftest.py").is_file()
+    ):
+        return True
+    pyproject = sandbox_dir / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            return "pytest" in pyproject.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            return False
+    return False
+
+
 def _maybe_wrap_python_with_uv(cmd: List[str], sandbox_dir: Path) -> List[str]:
     """Run Python tests via isolated ``uv run --no-project --with ...`` when third-party deps are missing."""
     if not cmd or config.MOCK_GEMMA_FALLBACK:
@@ -895,19 +926,19 @@ def _maybe_wrap_python_with_uv(cmd: List[str], sandbox_dir: Path) -> List[str]:
     )
     if not is_python_cmd:
         return cmd
-    if not shutil.which("uv"):
+    uv_exe = _find_uv_executable()
+    if not uv_exe:
         return cmd
 
     deps = _extract_pyproject_dependencies(sandbox_dir)
-    if not deps:
-        return cmd
     stdlib_set = {name.lower().replace("-", "_") for name in _find_stdlib_deps_in_pyproject(deps)}
     third_party = [
         spec
         for spec in deps
         if _parse_dep_package_name(spec).lower().replace("-", "_") not in stdlib_set
     ]
-    if not third_party or not _missing_python_distributions(third_party):
+    needs_pytest = "pytest" in cmd and importlib.util.find_spec("pytest") is None
+    if not needs_pytest and (not third_party or not _missing_python_distributions(third_party)):
         return cmd
 
     with_args: List[str] = []
@@ -920,7 +951,7 @@ def _maybe_wrap_python_with_uv(cmd: List[str], sandbox_dir: Path) -> List[str]:
     if "pytest" in cmd and "pytest" not in seen_pkgs:
         with_args.extend(["--with", "pytest"])
 
-    return ["uv", "run", "--no-project", *with_args, "python", *cmd[1:]]
+    return [uv_exe, "run", "--no-project", *with_args, "python", *cmd[1:]]
 
 
 def _normalize_test_command(cmd: List[str], sandbox_dir: Path) -> List[str]:
@@ -968,19 +999,15 @@ def resolve_test_command(
     # 3. Auto-detect by files in sandbox
     py_files = list(sandbox_dir.rglob("*.py"))
     if py_files:
-        # Prefer unittest discover when unittest files exist (zero external dependencies)
+        # Prefer pytest when configured/present; otherwise unittest discover (zero external deps)
         test_dir = "tests" if (sandbox_dir / "tests").is_dir() else "."
-        pyproject = sandbox_dir / "pyproject.toml"
-        uses_pytest = False
-        if pyproject.is_file():
-            try:
-                uses_pytest = (
-                    "pytest" in pyproject.read_text(encoding="utf-8", errors="replace").lower()
-                )
-            except OSError:
-                pass
-        if uses_pytest and shutil.which("pytest"):
-            return _maybe_wrap_python_with_uv([sys.executable, "-m", "pytest", "-q"], sandbox_dir)
+        can_run_pytest = (
+            importlib.util.find_spec("pytest") is not None
+            or shutil.which("pytest") is not None
+            or _find_uv_executable() is not None
+        )
+        if _uses_pytest_project(sandbox_dir) and can_run_pytest:
+            return _maybe_wrap_python_with_uv([sys.executable, "-m", "pytest", "-v"], sandbox_dir)
         return _maybe_wrap_python_with_uv(
             [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"], sandbox_dir
         )
@@ -1135,41 +1162,44 @@ def _retry_zero_discovered_python_tests(
     if not py_test_files:
         return outcome
 
-    direct_cmd = [sys.executable, "-m", "unittest", "-v", *py_test_files]
-    d_rc, d_out, d_err, d_to = _run_isolated_command(
-        direct_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+    can_run_pytest = (
+        importlib.util.find_spec("pytest") is not None or _find_uv_executable() is not None
     )
-    d_run, d_fail, d_errors, d_skip = _parse_test_counts(f"{d_out}\n{d_err}")
-    if d_run > 0 or d_rc != 0 or d_to:
-        return _TestExecutionOutcome(
-            test_cmd_str=" ".join(direct_cmd),
-            rc=d_rc,
-            stdout=d_out,
-            stderr=d_err,
-            timed_out=d_to,
-            tests_run=d_run,
-            failures=d_fail,
-            errors=d_errors,
-            skipped=d_skip,
-        )
+    direct_cmd = _maybe_wrap_python_with_uv(
+        [sys.executable, "-m", "unittest", "-v", *py_test_files], sandbox
+    )
+    pytest_cmd = (
+        _maybe_wrap_python_with_uv([sys.executable, "-m", "pytest", "-v", *py_test_files], sandbox)
+        if can_run_pytest
+        else None
+    )
 
-    if importlib.util.find_spec("pytest") is not None:
-        pytest_cmd = [sys.executable, "-m", "pytest", "-v", *py_test_files]
-        p_rc, p_out, p_err, p_to = _run_isolated_command(
-            pytest_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
+    attempts: List[Tuple[str, List[str]]] = []
+    if _uses_pytest_project(sandbox) and pytest_cmd is not None:
+        attempts.append(("pytest", pytest_cmd))
+        attempts.append(("unittest", direct_cmd))
+    else:
+        attempts.append(("unittest", direct_cmd))
+        if pytest_cmd is not None:
+            attempts.append(("pytest", pytest_cmd))
+
+    for kind, cmd in attempts:
+        r_rc, r_out, r_err, r_to = _run_isolated_command(
+            cmd, cwd=sandbox, timeout_seconds=timeout_seconds
         )
-        p_run, p_fail, p_errors, p_skip = _parse_test_counts(f"{p_out}\n{p_err}")
-        if p_run > 0 or p_rc not in (0, 5) or p_to:
+        r_run, r_fail, r_errors, r_skip = _parse_test_counts(f"{r_out}\n{r_err}")
+        meaningful_rc = r_rc not in (0, 5) if kind == "pytest" else r_rc != 0
+        if r_run > 0 or meaningful_rc or r_to:
             return _TestExecutionOutcome(
-                test_cmd_str=" ".join(pytest_cmd),
-                rc=p_rc,
-                stdout=p_out,
-                stderr=p_err,
-                timed_out=p_to,
-                tests_run=p_run,
-                failures=p_fail,
-                errors=p_errors,
-                skipped=p_skip,
+                test_cmd_str=" ".join(cmd),
+                rc=r_rc,
+                stdout=r_out,
+                stderr=r_err,
+                timed_out=r_to,
+                tests_run=r_run,
+                failures=r_fail,
+                errors=r_errors,
+                skipped=r_skip,
             )
 
     return outcome
@@ -1191,9 +1221,9 @@ def _execute_test_command_with_retries(
         and "pytest" in test_cmd_str
         and "unrecognized arguments" in err.lower()
     ):
-        fallback_cmd = (
+        fallback_base = (
             [sys.executable, "-m", "pytest", "-v"]
-            if importlib.util.find_spec("pytest") is not None
+            if (importlib.util.find_spec("pytest") is not None or _find_uv_executable() is not None)
             else [
                 sys.executable,
                 "-m",
@@ -1204,6 +1234,7 @@ def _execute_test_command_with_retries(
                 "-v",
             ]
         )
+        fallback_cmd = _maybe_wrap_python_with_uv(fallback_base, sandbox)
         test_cmd_str = " ".join(fallback_cmd)
         rc, out, err, timed_out = _run_isolated_command(
             fallback_cmd, cwd=sandbox, timeout_seconds=timeout_seconds
