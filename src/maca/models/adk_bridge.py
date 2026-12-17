@@ -227,7 +227,7 @@ def run_adk_structured_agent(
     adk_agent = Agent(
         name=_safe_adk_agent_name(name),
         model=adk_llm,
-        instruction=system_instruction,
+        static_instruction=system_instruction,
         input_schema=input_schema,
         output_schema=output_schema,
     )

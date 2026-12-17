@@ -277,6 +277,42 @@ class TestAdkBridgeAndMigratedAgents(unittest.TestCase):
                 input_data={},
             )
 
+    def test_adk_bridge_preserves_literal_braces_in_system_instruction(self):
+        class EchoClient:
+            model = "fake-gemma"
+
+            def __init__(self) -> None:
+                self.seen_system = ""
+
+            def generate(
+                self,
+                prompt: str,
+                system_instruction: str = "",
+                *,
+                response_schema: Any = None,
+            ) -> str:
+                self.seen_system = system_instruction
+                return '{"done": true, "missing": []}'
+
+        client = EchoClient()
+        sys_inst = "Verify Go `GET /tasks/{id}` routes and `{id}` path params without ADK template KeyError."
+        parsed, _ = run_adk_structured_agent(
+            name="Reviewer",
+            client=client,
+            system_instruction=sys_inst,
+            input_schema=VerificationInput,
+            output_schema=VerificationOutput,
+            input_data={
+                "task_description": "Create Go API",
+                "spec": "1. handlers.go",
+                "generated_files": {"handlers.go": "package main\n"},
+            },
+        )
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertTrue(parsed.done)
+        self.assertEqual(client.seen_system, sys_inst)
+
     def test_migrated_control_and_triage_agents_use_structured_schemas(self):
         # 1. IntentClassifier structured I/O
         intent_clf = IntentClassifier()
