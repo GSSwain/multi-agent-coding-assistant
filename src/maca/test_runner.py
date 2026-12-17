@@ -84,6 +84,11 @@ _GRADLE_SUMMARY_RE = re.compile(
     r"(\d+)\s+tests?\s+completed(?:,\s*(\d+)\s+failed)?(?:,\s*(\d+)\s+skipped)?",
     re.IGNORECASE,
 )
+_GO_TEST_RESULT_RE = re.compile(r"^\s*---\s+(PASS|FAIL|SKIP):\s+(\S+)\s+\(", re.MULTILINE)
+_GO_PKG_OK_RE = re.compile(r"^ok\s+\S+\s+", re.MULTILINE)
+_GO_PKG_FAIL_RE = re.compile(r"^FAIL\s+\S+\s+", re.MULTILINE)
+_GO_FAIL_LINE_RE = re.compile(r"^\s*\S+_test\.go:\d+:")
+_GO_TEST_FUNC_RE = re.compile(r"^\s*func\s+(?:Test|Benchmark|Example|Fuzz)\w*\s*\(", re.MULTILINE)
 _JUNIT_TESTSUITE_RE = re.compile(r"<testsuite\b([^>]+)>", re.IGNORECASE)
 _XML_ATTR_RE = re.compile(r"\b(tests|failures|errors|skipped)\s*=\s*['\"](\d+)['\"]", re.IGNORECASE)
 _JUNIT_TESTCASE_RE = re.compile(
@@ -399,17 +404,18 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "syntax error in sql",
         "org.springframework.dao.",
         "assertionerror:",
+        "--- fail:",
     )
     excerpts: List[str] = []
     seen_excerpts: set[str] = set()
     for line in head.splitlines():
         low = line.strip().lower()
-        if any(marker in low for marker in root_cause_markers):
+        if any(marker in low for marker in root_cause_markers) or _GO_FAIL_LINE_RE.search(line):
             compact_line = line.strip()[:300]
             if compact_line not in seen_excerpts:
                 seen_excerpts.add(compact_line)
                 excerpts.append(compact_line)
-                if len(excerpts) >= 6:
+                if len(excerpts) >= 12:
                     break
     if excerpts:
         prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
@@ -446,6 +452,9 @@ def find_unannotated_test_files(generated_files: Dict[str, str]) -> List[str]:
                 flagged.append(rel_path)
         elif lower.endswith(".py"):
             if _PY_TEST_CLASS_RE.search(content) and not _PY_TEST_DEF_RE.search(content):
+                flagged.append(rel_path)
+        elif lower.endswith("_test.go"):
+            if not _GO_TEST_FUNC_RE.search(content):
                 flagged.append(rel_path)
     return flagged
 
@@ -622,6 +631,23 @@ def _parse_test_counts(output: str) -> Tuple[int, int, int, int]:
         skipped = int(m_s.group(1)) if m_s else 0
         return passed + failed + errors + skipped, failed, errors, skipped
 
+    go_entries = _GO_TEST_RESULT_RE.findall(output)
+    if go_entries:
+        all_names = [name for _, name in go_entries]
+        parent_names = {
+            name for name in all_names if any(other.startswith(f"{name}/") for other in all_names)
+        }
+        leaf_entries = [(st, name) for st, name in go_entries if name not in parent_names]
+        passed = sum(1 for st, _ in leaf_entries if st == "PASS")
+        failed = sum(1 for st, _ in leaf_entries if st == "FAIL")
+        skipped = sum(1 for st, _ in leaf_entries if st == "SKIP")
+        return passed + failed + skipped, failed, 0, skipped
+
+    go_ok_pkgs = len(_GO_PKG_OK_RE.findall(output))
+    go_fail_pkgs = len(_GO_PKG_FAIL_RE.findall(output))
+    if go_ok_pkgs or go_fail_pkgs:
+        return go_ok_pkgs + go_fail_pkgs, go_fail_pkgs, 0, 0
+
     return 0, 0, 0, 0
 
 
@@ -749,6 +775,19 @@ def _include_maven_integration_tests(cmd: List[str], sandbox_dir: Path) -> List[
     return [*cmd, "-Dtest=*Test,*Tests,*IT,*ITCase", "-DfailIfNoTests=false"]
 
 
+def _ensure_go_verbose_test(cmd: List[str]) -> List[str]:
+    """Ensure ``go test`` runs with ``-v`` so individual test pass/fail counts are reported."""
+    if len(cmd) < 2 or cmd[0] != "go" or cmd[1] != "test":
+        return cmd
+    if any(arg in ("-v", "-json") or arg.startswith("-v=") for arg in cmd[2:]):
+        return cmd
+    return [cmd[0], cmd[1], "-v", *cmd[2:]]
+
+
+def _normalize_test_command(cmd: List[str], sandbox_dir: Path) -> List[str]:
+    return _ensure_go_verbose_test(_include_maven_integration_tests(cmd, sandbox_dir))
+
+
 def resolve_test_command(
     sandbox_dir: Path,
     *,
@@ -766,7 +805,7 @@ def resolve_test_command(
                 or shutil.which(parsed[0])
                 or (sandbox_dir / parsed[0]).exists()
             ):
-                return _include_maven_integration_tests(parsed, sandbox_dir)
+                return _normalize_test_command(parsed, sandbox_dir)
 
     # 2. Spec-provided test command
     spec_cmd = _extract_test_command_from_spec(spec_text)
@@ -774,7 +813,7 @@ def resolve_test_command(
         if spec_cmd[0] in ("./mvnw", "mvnw") and shutil.which("mvn"):
             wrapper_path = sandbox_dir / "mvnw"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
-                return _include_maven_integration_tests(["mvn", *spec_cmd[1:]], sandbox_dir)
+                return _normalize_test_command(["mvn", *spec_cmd[1:]], sandbox_dir)
         if spec_cmd[0] in ("./gradlew", "gradlew") and shutil.which("gradle"):
             wrapper_path = sandbox_dir / "gradlew"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
@@ -784,7 +823,7 @@ def resolve_test_command(
             or shutil.which(spec_cmd[0])
             or (sandbox_dir / spec_cmd[0]).exists()
         ):
-            return _include_maven_integration_tests(spec_cmd, sandbox_dir)
+            return _normalize_test_command(spec_cmd, sandbox_dir)
 
     # 3. Auto-detect by files in sandbox
     py_files = list(sandbox_dir.rglob("*.py"))
@@ -805,7 +844,7 @@ def resolve_test_command(
         return [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"]
 
     if (sandbox_dir / "go.mod").is_file() and shutil.which("go"):
-        return ["go", "test", "./..."]
+        return ["go", "test", "-v", "./..."]
 
     if (sandbox_dir / "Cargo.toml").is_file() and shutil.which("cargo"):
         return ["cargo", "test"]

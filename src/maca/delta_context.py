@@ -29,6 +29,8 @@ _JS_IMPORT_RE = re.compile(
 _QUALIFIED_JVM_TYPE_RE = re.compile(
     r"\b([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\.[A-Z][A-Za-z0-9_]*)\b"
 )
+_JAVA_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;?", flags=re.MULTILINE)
+_GO_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", flags=re.MULTILINE)
 _MAX_SUMMARY_SYMBOLS = 20
 _MAX_IMPORTED_DEPENDENCY_FILES = 12
 
@@ -100,6 +102,7 @@ def _extract_imported_dependencies(
     jvm_pkg_prefixes: Set[str] = set()
     py_module_suffixes: Set[str] = set()
     js_rel_targets: Set[str] = set()
+    go_sibling_dirs: Set[Tuple[str, str]] = set()
 
     for fqn in _QUALIFIED_JVM_TYPE_RE.findall(feedback or ""):
         rel = fqn.replace(".", "/")
@@ -112,6 +115,32 @@ def _extract_imported_dependencies(
             continue
         norm_src = _normalize_path(src_path)
         src_dir = os.path.dirname(norm_src)
+        src_base = os.path.basename(norm_src)
+
+        if norm_src.endswith(".go"):
+            pkg_match = _GO_PACKAGE_RE.search(content)
+            pkg_name = pkg_match.group(1) if pkg_match else ""
+            if pkg_name.endswith("_test"):
+                pkg_name = pkg_name[:-5]
+            go_sibling_dirs.add((src_dir, pkg_name))
+
+        if norm_src.endswith((".java", ".kt")):
+            # Test files in the same Java/Kotlin package do not need explicit import statements
+            # to reference production classes in that package (e.g., TaskControllerTest -> TaskController).
+            pkg_match = _JAVA_PACKAGE_RE.search(content)
+            if pkg_match and any(
+                seg in norm_src.lower()
+                for seg in ("src/test/", "test.java", "tests.java", "it.java")
+            ):
+                pkg_rel = pkg_match.group(1).replace(".", "/") + "/"
+                jvm_pkg_prefixes.add(pkg_rel)
+                stem = os.path.splitext(src_base)[0]
+                for suffix in ("IntegrationTest", "Tests", "Test", "ITCase", "IT"):
+                    if stem.endswith(suffix) and len(stem) > len(suffix):
+                        prod_stem = stem[: -len(suffix)]
+                        jvm_suffixes.add(f"{pkg_rel}{prod_stem}.java")
+                        jvm_suffixes.add(f"{pkg_rel}{prod_stem}.kt")
+                        break
 
         for imp in _JAVA_IMPORT_RE.findall(content):
             if imp.endswith(".*"):
@@ -127,6 +156,10 @@ def _extract_imported_dependencies(
                         jvm_suffixes.add(f"{rel}.kt")
 
         if norm_src.endswith(".py"):
+            if src_base.startswith("test_") and len(src_base) > len("test_.py"):
+                py_module_suffixes.add(src_base[len("test_") :])
+            elif src_base.endswith("_test.py") and len(src_base) > len("_test.py"):
+                py_module_suffixes.add(f"{src_base[: -len('_test.py')]}.py")
             for from_mod, _names, raw_imports in _PY_IMPORT_RE.findall(content):
                 mods: List[str] = []
                 if from_mod:
@@ -161,10 +194,21 @@ def _extract_imported_dependencies(
         if orig_fp in mentioned_files:
             continue
         matched = False
-        for suffix in jvm_suffixes:
-            if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
-                matched = True
-                break
+        if go_sibling_dirs and norm_fp.endswith(".go"):
+            cand_dir = os.path.dirname(norm_fp)
+            cand_pkg_m = _GO_PACKAGE_RE.search(merged.get(orig_fp, ""))
+            cand_pkg = cand_pkg_m.group(1) if cand_pkg_m else ""
+            for target_dir, target_pkg in go_sibling_dirs:
+                if cand_dir == target_dir and (
+                    not target_pkg or not cand_pkg or cand_pkg == target_pkg
+                ):
+                    matched = True
+                    break
+        if not matched:
+            for suffix in jvm_suffixes:
+                if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
+                    matched = True
+                    break
         if not matched and jvm_pkg_prefixes:
             for pkg_prefix in jvm_pkg_prefixes:
                 if (

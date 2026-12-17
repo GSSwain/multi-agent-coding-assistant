@@ -161,6 +161,7 @@ class QADiagnosisInput(BaseModel):
     failure_output: str = ""
     relevant_files: Dict[str, str] = Field(default_factory=dict)
     research_context: str = ""
+    prior_attempts: str = ""
 
 
 class QADiagnosisOutput(BaseModel):

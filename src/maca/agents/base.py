@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -18,6 +18,7 @@ from maca.research_trace import (
     evaluate_research_fruitfulness,
     update_research_trace_outcome,
 )
+from maca.tech_skills import has_detected_skill, render_skill_instructions
 from maca.thinking_policy import ThinkingLevel, resolve_thinking_level
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 from maca.workspace import WorkspaceManager
@@ -171,6 +172,64 @@ class BaseAgent(abc.ABC):
     def _build_prompt(self, *args: Any, **kwargs: Any) -> str:
         """Subclasses must implement this to return the user prompt."""
         pass
+
+    def _render_tech_skills(
+        self,
+        role: str,
+        *,
+        task_description: str = "",
+        files: Optional[Iterable[str]] = None,
+    ) -> str:
+        """Render stack-specific guidance for ``role`` from the active TaskContext and inputs."""
+        active_tc = get_active_task_context()
+        tech_context = active_tc.tech_context if active_tc is not None else None
+        bootstrap_config = active_tc.bootstrap_config if active_tc is not None else None
+        effective_task = task_description or (active_tc.task if active_tc is not None else "")
+        return render_skill_instructions(
+            role,
+            tech_context=tech_context,
+            bootstrap_config=bootstrap_config,
+            task_description=effective_task,
+            files=files,
+        )
+
+    def _append_tech_skills(
+        self,
+        base_instruction: str,
+        role: str,
+        *,
+        task_description: str = "",
+        files: Optional[Iterable[str]] = None,
+    ) -> str:
+        """Append dynamically detected stack guidance to ``base_instruction`` when available."""
+        skill_block = self._render_tech_skills(
+            role,
+            task_description=task_description,
+            files=files,
+        )
+        if not skill_block:
+            return base_instruction
+        return f"{base_instruction.rstrip()}\n\n{skill_block}"
+
+    def _is_detected_skill(
+        self,
+        skill_id: str,
+        *,
+        task_description: str = "",
+        files: Optional[Iterable[str]] = None,
+    ) -> bool:
+        """Return True when ``skill_id`` matches the active TaskContext or inputs."""
+        active_tc = get_active_task_context()
+        tech_context = active_tc.tech_context if active_tc is not None else None
+        bootstrap_config = active_tc.bootstrap_config if active_tc is not None else None
+        effective_task = task_description or (active_tc.task if active_tc is not None else "")
+        return has_detected_skill(
+            skill_id,
+            tech_context=tech_context,
+            bootstrap_config=bootstrap_config,
+            task_description=effective_task,
+            files=files,
+        )
 
     def _resolve_context_budget(self) -> int:
         """Resolve the effective context window budget for the active model client."""

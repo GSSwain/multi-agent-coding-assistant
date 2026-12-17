@@ -83,7 +83,7 @@ def build_qa_code_fix_nudge(diagnosis: Dict[str, Any], test_output: str = "") ->
         f"{output_block}\n\n"
         "STRICT FIX RULES:\n"
         "1. ONLY output `[FILE: path]` blocks for the specific production source file(s) that need fixing.\n"
-        "2. Do NOT output or modify automated test files (`tests/...`, `test_*.py`) — QA owns tests.\n"
+        "2. Do NOT output or modify automated test files (`tests/...`, `src/test/...`, `*_test.*`, `*Test.*`) — QA owns tests.\n"
         "3. Do NOT rewrite unrelated passing modules, rename existing public methods/classes, "
         "or remove default parameter values that existing passing tests depend on.\n"
         "4. Preserve all passing behavior and output complete, valid file contents for each edited source file."

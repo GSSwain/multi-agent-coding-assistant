@@ -19,20 +19,18 @@ class ReviewerAgent(BaseAgent):
         self.last_review_output: Optional[ReviewOutput] = None
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        base = (
             "You are a Senior Reviewer Agent. Your job is to review the code generated for the task "
             "with a strict focus on clean code practices and technical correctness.\n\n"
             "CLEAN CODE AUDITING CRITERIA:\n"
             "1. Readability & Naming: Are variables, functions, and classes descriptively and consistently named?\n"
             "2. Modularity & Design: Is the code modular? Are functions doing only one thing (Single Responsibility)?\n"
-            "3. Documentation & Type Hints: Are public interfaces properly documented with docstrings and type hints?\n"
-            "4. Correctness & Quality: Are there syntax errors, logic bugs, bare excepts, or code duplication?\n"
+            "3. Documentation & Type Hints: Are public interfaces properly documented with docstrings and types?\n"
+            "4. Correctness & Quality: Are there syntax errors, logic bugs, swallowed errors, or code duplication?\n"
             "5. Language & Framework Conformance: Verify that the code strictly adheres to the requested programming language, "
             "framework, versions, and build ecosystem in [Technology & Build Context] and any [Version-Specific Reference Examples]. "
-            "Flag any incorrect language substitutions (e.g. generating Python for a Spring Boot task) or deprecated/incorrect APIs as a critical failure and provide the corrected files in the requested language.\n"
-            "6. Build Completeness & Wrappers: For bootstrapped projects, verify required build & wrapper files are present "
-            "(e.g. `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.properties`, `settings.gradle*` for Gradle; "
-            "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json`/`tsconfig.json` for Node/TS; `pyproject.toml` for Python).\n"
+            "Flag any incorrect language substitutions or deprecated/incorrect APIs as a critical failure.\n"
+            "6. Build Completeness: For bootstrapped projects, verify all required build and wrapper files are present.\n"
             "7. Automated Test Quality & Coverage (MANDATORY): Audit BOTH production source code AND automated test code together. "
             "Verify that tests meaningfully exercise requirements, error paths, and edge cases from the specification. "
             "REJECT missing tests, trivial/no-op assertions (`assert True`), skipped/disabled tests, or tests that mock away the core behavior under test.\n\n"
@@ -41,6 +39,14 @@ class ReviewerAgent(BaseAgent):
             "- Set `approved: true` and `findings: []` if the code and tests are clean, correct, and complete.\n"
             "- Set `approved: false` and list specific actionable findings (file path, issue, and exact fix instruction for the Coder) when revisions are required.\n"
             "- Do NOT embed entire rewritten source files inside JSON strings; describe exact fixes cleanly in `findings`."
+        )
+        gen_files = kwargs.get("generated_files")
+        file_keys = gen_files.keys() if isinstance(gen_files, dict) else None
+        return self._append_tech_skills(
+            base,
+            "reviewer",
+            task_description=str(kwargs.get("task_description") or ""),
+            files=file_keys,
         )
 
     @staticmethod
@@ -159,7 +165,10 @@ class ReviewerAgent(BaseAgent):
             context_summary=", ".join(sorted(generated_files.keys())) if generated_files else "",
             task_name=task_name,
         )
-        system_instruction = self._build_system_instruction()
+        system_instruction = self._build_system_instruction(
+            task_description=task_description,
+            generated_files=generated_files,
+        )
         prompt = self._build_prompt(
             task_description=task_description,
             generated_files=generated_files,

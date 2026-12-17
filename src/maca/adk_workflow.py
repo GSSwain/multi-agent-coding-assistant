@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -957,6 +958,38 @@ def _format_qa_feedback(raw_fix: str, last_output: str) -> str:
     return raw_fix
 
 
+def _failure_output_signature(output: str) -> str:
+    """Build a normalized signature of failing lines to detect stagnant identical retries."""
+    if not output:
+        return ""
+    sig_lines: List[str] = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if any(
+            tok in low
+            for tok in (
+                "fail:",
+                "expected",
+                "assertionerror",
+                "error:",
+                "_test.go:",
+                "test.java:",
+                "test_",
+            )
+        ):
+            # Strip timing suffixes like `(0.00s)` so identical failures hash identically
+            normalized = re.sub(r"\(\d+\.\d+s\)", "", line).strip()
+            sig_lines.append(normalized)
+            if len(sig_lines) >= 20:
+                break
+    if sig_lines:
+        return "\n".join(sig_lines)
+    return "\n".join(line.strip() for line in output.splitlines()[-12:] if line.strip())
+
+
 def _apply_qa_regression_guard(
     ctx: Context,
     rt: _WorkflowRuntime,
@@ -969,7 +1002,7 @@ def _apply_qa_regression_guard(
     current_output: str,
     verdict: str,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """Revert staged files when a fix attempt regresses test results; track best snapshot otherwise."""
+    """Revert staged files when a fix attempt regresses test results; detect stagnant retries."""
     if test_result is None:
         return diagnosis, current_output, verdict
 
@@ -989,6 +1022,39 @@ def _apply_qa_regression_guard(
         ctx.state["qa_best_files"] = dict(generated_files)
         ctx.state["qa_best_diagnosis"] = dict(diagnosis or {})
         ctx.state["qa_best_output"] = current_output
+
+        # Stagnation guard: if repeated CODER attempts produce the exact same test failure
+        # signature with zero score improvement, hand off to QA to inspect/fix test setup.
+        target = str((diagnosis or {}).get("target") or "CODER").upper()
+        cur_sig = _failure_output_signature(current_output)
+        prev_sig = str(ctx.state.get("qa_last_coder_failure_sig") or "")
+        if verdict == "fix_code" and target == "CODER" and cur_sig:
+            if cur_sig == prev_sig:
+                stagnant = int(ctx.state.get("qa_stagnant_coder_attempts", 0)) + 1
+            else:
+                stagnant = 1
+            ctx.state["qa_last_coder_failure_sig"] = cur_sig
+            ctx.state["qa_stagnant_coder_attempts"] = stagnant
+            if (
+                stagnant >= 2
+                and getattr(test_result, "compiled", True)
+                and getattr(test_result, "built", True)
+            ):
+                handoff_diag: Dict[str, Any] = dict(diagnosis or {})
+                prev_instr = str(handoff_diag.get("fix_instructions") or "").strip()
+                handoff_diag["target"] = "QA"
+                handoff_diag["fix_instructions"] = (
+                    "STAGNATION HANDOFF: Repeated Coder fixes left the exact same test failure "
+                    "unchanged. Inspect BOTH the failing test setup/assertions AND the actual "
+                    "production source code (e.g., whether tests invoke HTTP handlers directly "
+                    "without router path parameters or assert outdated expectations) and fix "
+                    "the failing test file(s) in-place.\n\n" + prev_instr
+                ).strip()
+                ctx.state["qa_stagnant_coder_attempts"] = 0
+                return handoff_diag, current_output, "fix_tests"
+        else:
+            ctx.state["qa_stagnant_coder_attempts"] = 0
+            ctx.state["qa_last_coder_failure_sig"] = ""
         return diagnosis, current_output, verdict
 
     best_tuple = tuple(int(x) for x in best_score_raw)
@@ -1074,6 +1140,7 @@ def qa_test_node(ctx: Context):
             )
 
         deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+        prior_attempts: List[Dict[str, Any]] = list(ctx.state.get("qa_attempt_history") or [])
         verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
             task_description=tc.task,
             spec=spec,
@@ -1085,6 +1152,7 @@ def qa_test_node(ctx: Context):
             qa_feedback=qa_feedback,
             allow_code_revision_before_run=allow_pre_rev,
             deleted_files=deleted_files,
+            prior_attempts=prior_attempts,
         )
         ctx.state["qa_feedback"] = ""
         ctx.state["qa_allow_pre_revision"] = False
@@ -1162,6 +1230,19 @@ def qa_test_node(ctx: Context):
         ctx.state["qa_attempt"] = qa_attempt + 1
         ctx.state["qa_diagnosis"] = diagnosis or {}
         ctx.state["qa_last_output"] = current_output
+        prior_attempts.append(
+            {
+                "attempt": qa_attempt + 1,
+                "target": str((diagnosis or {}).get("target") or "CODER").upper(),
+                "root_cause": str((diagnosis or {}).get("root_cause") or "")[:300],
+                "summary": str(test_result.summary if test_result else "")[:200],
+                "tests_run": int(test_result.tests_run) if test_result else 0,
+                "failures": int(test_result.failures) if test_result else 0,
+                "errors": int(test_result.errors) if test_result else 0,
+                "failure_excerpt": _failure_output_signature(current_output)[:500],
+            }
+        )
+        ctx.state["qa_attempt_history"] = prior_attempts[-5:]
 
         if verdict == "fix_tests":
             raw_fix = str(
@@ -1418,6 +1499,9 @@ def coder_revision_node(ctx: Context):
         ctx.state["qa_best_files"] = None
         ctx.state["qa_best_diagnosis"] = None
         ctx.state["qa_best_output"] = ""
+        ctx.state["qa_attempt_history"] = []
+        ctx.state["qa_stagnant_coder_attempts"] = 0
+        ctx.state["qa_last_coder_failure_sig"] = ""
         _save_task_context(ctx, tc)
         return {"stage": "revised", "files": sorted(generated_files.keys())}
 

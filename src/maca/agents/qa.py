@@ -62,41 +62,41 @@ class QAEngineerAgent(BaseAgent):
     def _build_prompt(self, *args: Any, **kwargs: Any) -> str:
         return str(kwargs.get("task_description") or (args[0] if args else ""))
 
-    def _build_test_plan_system_instruction(self) -> str:
-        return (
+    def _build_test_plan_system_instruction(
+        self, *, task_description: str = "", files: Optional[Sequence[str]] = None
+    ) -> str:
+        base = (
             "You are a Senior QA Engineer Agent reviewing a technical specification before implementation.\n"
             "Your job is to produce a concise, concrete `## Automated Testing Specification` markdown section "
             "that ensures the generated code will be testable, compile cleanly, and pass automated tests.\n\n"
             "REQUIREMENTS:\n"
             "1. Specify the exact test framework and runnable command using the format:\n"
-            "   `Test command: `<exact command>`` (e.g., `python -m unittest discover -s . -v`, `pytest`, `npm test`, `go test ./...`).\n"
-            "   ONLY use test frameworks and plugins listed as installed in [Available Local Test Environment]. "
-            "For Python projects, prefer built-in `unittest` (`unittest.TestCase` and `unittest.IsolatedAsyncioTestCase` for async code, "
-            "run with `python -m unittest discover -s . -v`) unless pytest plugins are explicitly installed.\n"
+            "   `Test command: `<exact command>``.\n"
             "2. List a focused unit & integration test matrix covering happy paths, error handling, and edge cases.\n"
             "3. Call out concrete **Testability Requirements** for the Coder so the code is easy to test deterministically "
-            "(e.g., dependency injection for storage/clocks/clients, persistent connection handling for `:memory:` SQLite databases, "
-            "no hard-coded global singletons, clean public method signatures).\n"
+            "(e.g., dependency injection for storage/clocks/clients, no hard-coded global singletons, clean public interfaces).\n"
             "4. Respect the target language, framework, and pinned versions from [Technology & Build Context].\n"
             "5. Do NOT write source code or full test implementations yet—output ONLY the `## Automated Testing Specification` section."
         )
+        return self._append_tech_skills(
+            base, "qa_test_plan", task_description=task_description, files=files
+        )
 
-    def _build_test_gen_system_instruction(self) -> str:
-        return (
+    def _build_test_gen_system_instruction(
+        self, *, task_description: str = "", files: Optional[Sequence[str]] = None
+    ) -> str:
+        base = (
             "You are a Senior QA Engineer Agent writing runnable automated tests for staged implementation code.\n\n"
             "RULES:\n"
-            "1. Inspect the exact class names, method signatures, constructors, return types, and imports in the "
+            "1. Inspect the exact class/type names, method signatures, constructors, return types, and imports in the "
             "provided source files. NEVER invent methods or constructor arguments that do not exist in the source files.\n"
             "2. Write meaningful, deterministic, self-contained tests covering happy paths, error paths, and edge cases "
             "from the specification. Never write empty/no-op assertions (`assert True`) or skip core behavior.\n"
-            "3. ONLY import test libraries/plugins confirmed as installed in [Available Local Test Environment]. "
-            "For Python async tests without `pytest-asyncio`, use stdlib `unittest.IsolatedAsyncioTestCase` or `asyncio.run(...)`.\n"
-            "4. For time-sensitive logic (rate limiters, timestamps, TTLs), use deterministic time injection, mocks, "
-            "or reasonable floating-point tolerances (`places=2` / `delta=0.05`) so tests never flake on microsecond jitter.\n"
-            "4. For databases/filesystems, use `tempfile.TemporaryDirectory()` or proper connection cleanup so tests stay isolated.\n"
-            "   For Python `src/<pkg>/` layouts, `src/` is automatically on `PYTHONPATH` — import via `<pkg>.<module>` (NOT `src.<pkg>.<module>`).\n"
+            "3. For time-sensitive logic (rate limiters, timestamps, TTLs), use deterministic time injection, mocks, "
+            "or reasonable floating-point tolerances so tests never flake on microsecond jitter.\n"
+            "4. Keep tests isolated (temporary directories, clean database/state teardown).\n"
             "5. TESTABILITY GATE: If the source code has a genuine bug or is NOT test-friendly (e.g., broken imports, "
-            "missing required methods from spec, `:memory:` SQLite dropping tables between calls, un-injectable hard-coded globals), "
+            "missing required methods from spec, un-injectable hard-coded globals), "
             "include a single tag explaining exactly what the Coder must fix:\n"
             "   `[NEEDS_CODE_REVISION: <concise, actionable bug or testability fix for the Coder>]`\n"
             "   You may ALSO output the test files you expect to pass once the Coder applies that fix.\n"
@@ -107,22 +107,30 @@ class QAEngineerAgent(BaseAgent):
             "```\n"
             "Do NOT use markdown headers like '## FILE:' or ellipsis placeholders."
         )
+        return self._append_tech_skills(
+            base, "qa_test_gen", task_description=task_description, files=files
+        )
 
-    def _build_diagnosis_system_instruction(self) -> str:
-        return (
+    def _build_diagnosis_system_instruction(
+        self, *, task_description: str = "", files: Optional[Sequence[str]] = None
+    ) -> str:
+        base = (
             "You are a Senior QA Engineer Agent diagnosing a build, compilation, or automated test failure.\n"
-            "Inspect EVERY failing test in the failure output alongside the staged source and test files, and decide who must fix it:\n"
-            "- `CODER`: syntax/compile error in source code, missing import in source, logic bug in source "
-            "(e.g., returning stale pre-UPDATE status, `:memory:` SQLite losing tables between calls), or contract mismatch vs spec.\n"
-            "- `QA`: bug in test code ONLY (e.g., overly tight `assertAlmostEqual` float precision on time-based refill, "
-            "calling `get_next_job()` twice on a capacity=1 bucket without waiting/refilling, wrong fixture/mock setup).\n"
-            "- `BOTH`: genuine bugs exist in BOTH source code AND test code (e.g., a source bug in one module AND flaky/wrong assertions in tests).\n\n"
+            "Inspect EVERY failing test in the failure output alongside BOTH the staged source and test files, and decide who must fix it:\n"
+            "- `CODER`: syntax/compile error in source code, missing import in source, logic bug in source, or contract mismatch vs spec.\n"
+            "- `QA`: bug in test code ONLY (wrong test setup/router invocation/fixtures, wrong mock/assertion expectations, flaky tolerance, invalid test import path).\n"
+            "- `BOTH`: genuine bugs exist in BOTH source code AND test code.\n"
+            "- If [Previous QA Attempts] shows a previous fix for the same target left the identical error unchanged, "
+            "re-examine the actual source and test files carefully before blaming the same side again.\n\n"
             "Respond ONLY with valid JSON:\n"
             "{\n"
             '  "target": "CODER" | "QA" | "BOTH",\n'
             '  "root_cause": "<1-2 sentence exact root cause covering all failing test groups>",\n'
             '  "fix_instructions": "<concrete file-by-file instructions referencing exact filenames, functions, and fixes>"\n'
             "}"
+        )
+        return self._append_tech_skills(
+            base, "qa_diagnose", task_description=task_description, files=files
         )
 
     @staticmethod
@@ -180,9 +188,14 @@ class QAEngineerAgent(BaseAgent):
         research_block = (
             f"\n\n{format_research_context(research_trace)}" if research_trace is not None else ""
         )
+        env_block = (
+            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            if self._is_detected_skill("python", task_description=task_description)
+            else ""
+        )
         prompt = (
             f"User Task: {task_description}\n\n"
-            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            f"{env_block}"
             f"Implementation Plan:\n{plan}\n\n"
             f"Draft Technical Specification:\n{spec}"
             f"{research_block}\n\n"
@@ -190,7 +203,7 @@ class QAEngineerAgent(BaseAgent):
         )
         test_plan = self._generate(
             prompt,
-            self._build_test_plan_system_instruction(),
+            self._build_test_plan_system_instruction(task_description=task_description),
             phase="qa_test_plan",
         ).strip()
         if test_plan and not test_plan.lstrip().startswith("#"):
@@ -415,7 +428,15 @@ class QAEngineerAgent(BaseAgent):
             revision_notes: List[str] = []
             responses: List[str] = []
             compact_spec = self._extract_compact_spec(spec, max_chars=1600)
-            env_info = get_installed_python_test_tools()
+            all_files = list(source_files.keys())
+            is_py = self._is_detected_skill(
+                "python", task_description=task_description, files=all_files
+            )
+            env_block = (
+                f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+                if is_py
+                else ""
+            )
 
             for target_fp in testable_modules:
                 suggested_test = self._suggested_test_path(target_fp)
@@ -430,7 +451,7 @@ class QAEngineerAgent(BaseAgent):
                 )
                 mod_prompt = (
                     f"User Task: {task_description}\n\n"
-                    f"[Available Local Test Environment]:\n{env_info}\n\n"
+                    f"{env_block}"
                     f"Technical Specification & Test Plan:\n{compact_spec}"
                     f"{research_block}"
                     f"\n\nTarget Source Module to Test:\n--- FILE: {target_fp} ---\n{code_sources[target_fp]}"
@@ -442,7 +463,9 @@ class QAEngineerAgent(BaseAgent):
                 )
                 mod_resp = self._generate(
                     mod_prompt,
-                    self._build_test_gen_system_instruction(),
+                    self._build_test_gen_system_instruction(
+                        task_description=task_description, files=all_files
+                    ),
                     phase="qa_test_gen",
                     attempt=attempt,
                 )
@@ -508,10 +531,19 @@ class QAEngineerAgent(BaseAgent):
             )
             compact_spec = self._extract_compact_spec(spec, max_chars=2000)
 
+        all_file_keys = list(source_files.keys()) + list((existing_tests or {}).keys())
+        is_py = self._is_detected_skill(
+            "python", task_description=task_description, files=all_file_keys
+        )
+        env_block = (
+            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            if is_py
+            else ""
+        )
         py_import_hints = self._format_python_import_hints(source_files)
         prompt = (
             f"User Task: {task_description}\n\n"
-            f"[Available Local Test Environment]:\n{get_installed_python_test_tools()}\n\n"
+            f"{env_block}"
             f"Technical Specification & Test Plan:\n{compact_spec}"
             f"{research_block}"
             f"{py_import_hints}"
@@ -524,7 +556,9 @@ class QAEngineerAgent(BaseAgent):
         )
         response = self._generate(
             prompt,
-            self._build_test_gen_system_instruction(),
+            self._build_test_gen_system_instruction(
+                task_description=task_description, files=all_file_keys
+            ),
             phase="qa_test_fix" if failure_feedback else "qa_test_gen",
             attempt=attempt,
         )
@@ -576,6 +610,29 @@ class QAEngineerAgent(BaseAgent):
             deleted_files=deleted_files,
         )
 
+    @staticmethod
+    def _format_prior_attempts(prior_attempts: Optional[Sequence[Dict[str, Any]]]) -> str:
+        """Format concise summaries of earlier failed QA attempts to avoid repeating dead ends."""
+        if not prior_attempts:
+            return ""
+        lines = [
+            "Previous QA Attempts (DO NOT repeat a diagnosis/target that left the same failure unchanged):"
+        ]
+        for item in prior_attempts[-4:]:
+            if not isinstance(item, dict):
+                continue
+            att = item.get("attempt", "?")
+            tgt = item.get("target", "?")
+            rc = str(item.get("root_cause") or "").strip()
+            summ = str(item.get("summary") or "").strip()
+            excerpt = str(item.get("failure_excerpt") or "").strip().splitlines()
+            first_err = excerpt[0][:180] if excerpt else ""
+            entry = f"- Attempt {att} -> routed to {tgt}: {rc or summ}"
+            if first_err:
+                entry += f" | failure: {first_err}"
+            lines.append(entry)
+        return "\n".join(lines) if len(lines) > 1 else ""
+
     def diagnose_failure(
         self,
         task_description: str,
@@ -585,6 +642,7 @@ class QAEngineerAgent(BaseAgent):
         *,
         task_name: Optional[str] = None,
         attempt: int = 1,
+        prior_attempts: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Dict[str, str]:
         """Diagnose a compile/build/test failure and route the fix to CODER, QA, or BOTH."""
         combined_err = extract_concise_failure_output(
@@ -663,6 +721,8 @@ class QAEngineerAgent(BaseAgent):
             if diag_trace is not None:
                 research_block = f"\n\n{format_research_context(diag_trace)}"
         compact_spec = self._extract_compact_spec(spec, max_chars=900)
+        prior_attempts_text = self._format_prior_attempts(prior_attempts)
+        prior_attempts_block = f"\n\n{prior_attempts_text}" if prior_attempts_text else ""
         diag_in = QADiagnosisInput(
             task_description=task_description,
             spec_excerpt=compact_spec,
@@ -672,6 +732,7 @@ class QAEngineerAgent(BaseAgent):
             failure_output=combined_err[-4000:],
             relevant_files=relevant_files,
             research_context=research_block.strip(),
+            prior_attempts=prior_attempts_text,
         )
         prompt = (
             f"User Task: {task_description}\n\n"
@@ -680,6 +741,7 @@ class QAEngineerAgent(BaseAgent):
             f"Command: {test_result.test_command}\n"
             f"Exit Code: {test_result.exit_code}\n\n"
             f"Failure Output:\n{combined_err[-4000:]}"
+            f"{prior_attempts_block}"
             f"{research_block}"
             f"{self._format_files(relevant_files, heading='Relevant Staged Code & Test Files')}\n\n"
             "Return ONLY raw valid JSON (no prose outside JSON; escape newlines as \\n inside strings) "
@@ -689,7 +751,10 @@ class QAEngineerAgent(BaseAgent):
             input_schema=QADiagnosisInput,
             output_schema=QADiagnosisOutput,
             input_data=diag_in,
-            system_instruction=self._build_diagnosis_system_instruction(),
+            system_instruction=self._build_diagnosis_system_instruction(
+                task_description=task_description,
+                files=list(generated_files.keys()),
+            ),
             rendered_prompt=prompt,
             phase="qa_diagnose",
             attempt=attempt,

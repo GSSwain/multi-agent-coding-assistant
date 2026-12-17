@@ -42,7 +42,7 @@ class SpecAgent(BaseAgent):
         )
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        base = (
             "You are a Technical Specification Agent. Your job is to analyze the user request "
             "and the provided implementation plan, and generate a detailed technical specification. "
             "The specification should outline exactly what needs to be implemented, the expected "
@@ -51,13 +51,8 @@ class SpecAgent(BaseAgent):
             "LANGUAGE & FRAMEWORK FIDELITY:\n"
             "- Strictly preserve the programming language, framework, versions, build tools, and directory structure "
             "specified in the plan, task, and any [Technology & Build Context].\n"
-            "- Specify exact file paths, package declarations, dependencies, build wrapper files "
-            "(e.g., `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.properties` for Gradle; "
-            "`mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties` for Maven; `package.json` scripts/`tsconfig.json` for Node; `pyproject.toml` for Python), "
+            "- Specify exact file paths, package/module declarations, dependencies, build/wrapper files, "
             "and test configuration appropriate for the target ecosystem.\n"
-            "- For Java projects, EVERY `public` top-level class, interface, enum, or record MUST have its own `.java` file "
-            "matching its exact type name (never combine two public types into one `.java` file), and Spring Boot apps MUST "
-            "include a `@SpringBootApplication` main class.\n"
             "- Strictly adhere to any [Version-Specific Reference Examples] provided when the model predates the target version.\n"
             "- NEVER substitute or default to Python when another language or framework is requested.\n\n"
             "PUBLIC INTERFACES & INTEGRATION CONTRACTS (REQUIRED):\n"
@@ -74,16 +69,16 @@ class SpecAgent(BaseAgent):
             "missing integration or edge-case coverage). Keep routine sub-tasks SIMPLE so MACA executes most work locally "
             "on Gemma 4, escalating only genuinely irreducible sub-tasks to cloud tiers:\n"
             "- `SIMPLE`: scaffolding/packaging, single-file DTOs/models/exceptions, configs, straightforward single-module "
-            "utilities (e.g., rate limiter, storage helpers), and ALL unit/integration test sub-tasks (executed locally on Gemma 4)\n"
-            "- `MEDIUM`: moderate stateful module wiring (e.g., SQLite persistence manager, processor/worker orchestration, API services/handlers)\n"
+            "utilities, and ALL unit/integration test sub-tasks (executed locally on Gemma 4)\n"
+            "- `MEDIUM`: moderate stateful module wiring (e.g., persistence layer, processor/worker orchestration, API services/handlers)\n"
             "- `COMPLEX` / `VERY_COMPLEX`: ONLY genuinely irreducible algorithms, distributed concurrency/locking, "
             "cryptography/security-critical cores, or deep cross-cutting refactors\n\n"
             "LOCAL-FIRST SIMPLIFICATION RULES:\n"
             "1. Include focused per-module `[COMPLEXITY: SIMPLE]` unit-test sub-tasks in `## Implementation Tasks` right "
             "after their corresponding source modules (never lump all tests into one giant `COMPLEX` task). `CodeCompletionVerifier` "
             "will compile and execute these tests before the QA Engineer audits full test-spec scope completeness.\n"
-            "2. Design every production module to be cleanly testable (injectable dependencies with sensible defaults such as "
-            "`clock=time.monotonic`, persistent connection handling for `:memory:` SQLite databases, deterministic interfaces with no hidden global state).\n"
+            "2. Design every production module to be cleanly testable (injectable dependencies with sensible defaults, "
+            "deterministic interfaces with no hidden global state).\n"
             "3. Before labeling ANY sub-task `COMPLEX` or `VERY_COMPLEX`, first check whether it can be decomposed "
             "into 2–3 smaller, single-file `SIMPLE` (or `MEDIUM`) sub-tasks connected via `[DEPENDS: ...]`.\n"
             "4. Only keep `COMPLEX` / `VERY_COMPLEX` when splitting further would break an indivisible algorithm or invariant.\n\n"
@@ -93,6 +88,11 @@ class SpecAgent(BaseAgent):
             "- **T2**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: path/to/file2]\n"
             "  <1-2 concise executable sentences referencing the exact interfaces/methods to implement>\n"
             "Dependencies MUST be acyclic (reference only valid upstream task IDs)."
+        )
+        return self._append_tech_skills(
+            base,
+            "spec",
+            task_description=str(kwargs.get("task_description") or ""),
         )
 
     def _build_prompt(
@@ -216,7 +216,7 @@ class SpecAgent(BaseAgent):
         )
         research_context = format_research_context(research_trace) if research_trace else ""
 
-        system_instruction = self._build_system_instruction()
+        system_instruction = self._build_system_instruction(task_description=task_description)
         prompt = self._build_prompt(
             task_description,
             plan,
