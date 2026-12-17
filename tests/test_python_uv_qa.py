@@ -19,6 +19,7 @@ from maca.test_runner import (
     _TestExecutionOutcome,
     resolve_test_command,
 )
+from maca.workspace import WorkspaceManager
 
 
 class TestPythonUvQaProvisioning(unittest.TestCase):
@@ -252,6 +253,27 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
             self.assertEqual(len(seen_cmds), 2)
             self.assertEqual(seen_cmds[1][:3], ["uv", "run", "--no-project"])
             self.assertIn("nonexistent_maca_pkg_xyz>=1.0.0", seen_cmds[1])
+
+    def test_python_skill_includes_sqlalchemy_staticpool_test_isolation_guidance(self):
+        qa_gen = render_skill_instructions("qa_test_gen", tech_context={"language": "Python"})
+        qa_diag = render_skill_instructions("qa_diagnose", tech_context={"language": "Python"})
+        self.assertIn("StaticPool", qa_gen)
+        self.assertIn("scope=", qa_gen)
+        self.assertIn("StaticPool", qa_diag)
+
+    def test_workspace_list_staging_files_skips_transient_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = WorkspaceManager(tmp)
+            ws.flush_to_staging("demo-task", {"src/app.py": "x = 1\n", "tests/test_app.py": ""})
+            staging_dir = Path(ws.get_staging_dir("demo-task"))
+            (staging_dir / ".pytest_cache" / "v").mkdir(parents=True)
+            (staging_dir / ".pytest_cache" / "v" / "nodeids").write_text("[]", encoding="utf-8")
+            (staging_dir / "src" / "__pycache__").mkdir(parents=True)
+            (staging_dir / "src" / "__pycache__" / "app.cpython-314.pyc").write_bytes(b"\x00\x01")
+            (staging_dir / ".DS_Store").write_bytes(b"\x00")
+
+            listed = ws.list_staging_files("demo-task")
+            self.assertEqual(listed, ["src/app.py", "tests/test_app.py"])
 
 
 if __name__ == "__main__":
