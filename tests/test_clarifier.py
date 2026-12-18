@@ -119,6 +119,37 @@ class TestFrameworkBootstrapClarifier(unittest.TestCase):
         self.assertEqual(result["language"], "Kotlin")
         self.assertEqual(result["spring_boot_version"], "3.5.0")
 
+    def test_clarify_spring_boot_respects_major_only_version_in_prompt(self):
+        """Regression test: 'Spring Boot 3' must stay on 3.x even when latest researched is 4.2.1."""
+        research_v4_only = {
+            "versions": {"java": {"lts_version": "21"}, "spring-boot": {"version": "4.2.1"}},
+            "recommended_defaults": {
+                "spring-boot": {"supported_versions": ["4.2.1", "4.2.0", "4.1.4"]},
+            },
+        }
+        res_fallback = FrameworkBootstrapClarifier.clarify(
+            "Build a Java 21 Spring Boot 3 Gradle REST API",
+            interactive=False,
+            researched_knowledge=research_v4_only,
+        )
+        assert res_fallback is not None
+        self.assertEqual(res_fallback["spring_boot_version"], "3.x")
+        self.assertEqual(res_fallback["java_version"], "21")
+
+        research_with_v3 = {
+            "versions": {"java": {"lts_version": "21"}, "spring-boot": {"version": "4.2.1"}},
+            "recommended_defaults": {
+                "spring-boot": {"supported_versions": ["4.2.1", "3.5.7", "3.4.11"]},
+            },
+        }
+        res_matched = FrameworkBootstrapClarifier.clarify(
+            "Build a Java 21 Spring Boot 3 Gradle REST API",
+            interactive=False,
+            researched_knowledge=research_with_v3,
+        )
+        assert res_matched is not None
+        self.assertEqual(res_matched["spring_boot_version"], "3.5.7")
+
     def test_clarify_spring_boot_interactive_user_choices(self):
         # User chooses: Gradle (2), Java 21 (2nd supported version), explicit Spring Boot 3.4.2, Kotlin (2)
         mock_prompt = MagicMock(side_effect=["2", "2", "3.4.2", "2"])

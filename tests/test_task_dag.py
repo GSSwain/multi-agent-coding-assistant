@@ -82,6 +82,28 @@ Order processing service.
 """
         self.assertEqual(parse_spec_subtasks(legacy_spec), [])
 
+    def test_parse_preserves_letter_suffixed_and_dotted_subtask_ids(self):
+        """Regression test: simplified IDs like T8A, T8B, T8.1 must not be swallowed into T7."""
+        spec = """## Implementation Tasks
+- **T7**: Error Handling [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: src/GlobalExceptionHandler.java]
+- **T8A**: Project CRUD Logic [COMPLEXITY: SIMPLE] [DEPENDS: T7] [FILES: src/ProjectService.java]
+  Implement create and read methods.
+- **T8B**: Project Summary Logic [COMPLEXITY: SIMPLE] [DEPENDS: T8A] [FILES: src/ProjectService.java]
+  Implement summary counts.
+- **T9**: Project Service Tests [COMPLEXITY: SIMPLE] [DEPENDS: T8A, T8B] [FILES: src/ProjectServiceTest.java]
+- **T9.1**: Extra Edge Case Tests [COMPLEXITY: SIMPLE] [DEPENDS: T9] [FILES: src/EdgeTest.java]
+"""
+        subtasks = parse_spec_subtasks(spec)
+        self.assertEqual([t.id for t in subtasks], ["T7", "T8A", "T8B", "T9", "T9.1"])
+        by_id = {t.id: t for t in subtasks}
+        self.assertEqual(by_id["T7"].target_files, ("src/GlobalExceptionHandler.java",))
+        self.assertEqual(by_id["T8A"].depends_on, ("T7",))
+        self.assertEqual(by_id["T8B"].depends_on, ("T8A",))
+        self.assertEqual(by_id["T9"].depends_on, ("T8A", "T8B"))
+        self.assertEqual(by_id["T9.1"].depends_on, ("T9",))
+        ordered = build_execution_order(subtasks)
+        self.assertEqual([t.id for t in ordered], ["T7", "T8A", "T8B", "T9", "T9.1"])
+
     def test_diamond_dag_and_out_of_order_declaration(self):
         # Declared intentionally out of topological order: T4, T3, T2, T1
         tasks = [

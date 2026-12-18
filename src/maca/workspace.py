@@ -486,6 +486,20 @@ class WorkspaceManager:
 
         return written_count, summary_records
 
+    _STAGING_SKIP_DIRS = frozenset(
+        {
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".gradle",
+            "node_modules",
+            ".git",
+        }
+    )
+    _STAGING_SKIP_FILES = frozenset({".DS_Store", "Thumbs.db"})
+    _STAGING_SKIP_SUFFIXES = (".pyc", ".pyo")
+
     def list_staging_files(self, task_name: str) -> List[str]:
         """List all relative file paths currently staged under .maca/<task>/staging."""
         staging_dir = self.get_staging_dir(task_name)
@@ -493,8 +507,11 @@ class WorkspaceManager:
             return []
 
         staged_list = []
-        for root, _, files in os.walk(staging_dir):
+        for root, dirnames, files in os.walk(staging_dir):
+            dirnames[:] = [d for d in dirnames if d not in self._STAGING_SKIP_DIRS]
             for file in files:
+                if file in self._STAGING_SKIP_FILES or file.endswith(self._STAGING_SKIP_SUFFIXES):
+                    continue
                 abs_path = os.path.join(root, file)
                 rel_path = os.path.relpath(abs_path, staging_dir).replace("\\", "/")
                 staged_list.append(rel_path)

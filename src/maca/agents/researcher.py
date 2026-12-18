@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from maca import maca_config as config
@@ -33,6 +34,7 @@ from maca.agents.research_registry import (
     _parse_examples_json,
     detect_repo_tech_stack,
     is_authoritative_url,
+    lookup_manifest_artifacts,
     search_authoritative_sources,
 )
 from maca.knowledge_store import (
@@ -48,6 +50,13 @@ from maca.model_knowledge import (
     get_client_model_info,
 )
 from maca.research_trace import A2AResearchTrace, record_research_trace
+from maca.toolchain_probe import (
+    extract_declared_artifacts,
+    extract_manifest_files,
+    format_local_toolchain_block,
+    format_manifests_block,
+    probe_local_toolchain,
+)
 from maca.tools.web_access import WebAccessTool
 
 __all__ = [
@@ -188,7 +197,12 @@ class ResearcherAgent(BaseAgent):
             "2. For greenfield projects, recommend current stable LTS versions and idiomatic layouts, "
             "including complete build tooling and wrapper scripts (e.g., gradlew for Gradle, mvnw for Maven).\n"
             "3. For existing repositories, strictly respect the detected tech stack and versions.\n"
-            "4. Be concise (5-8 bullet points max) and actionable so the calling agent can immediately apply your guidance."
+            "4. When Local Host Toolchain versions and Active Build/Dependency Manifests are provided, "
+            "align recommendations with the actual host binaries executing builds/tests: if a declared "
+            "plugin or dependency is outdated or incompatible with the installed host build tool, "
+            "recommend upgrading it to the latest compatible release shown in the registry findings "
+            "(staying within the project's target major version line) rather than suggesting a host-tool downgrade.\n"
+            "5. Be concise (5-8 bullet points max) and actionable so the calling agent can immediately apply your guidance."
         )
 
     def _build_prompt(
@@ -199,11 +213,17 @@ class ResearcherAgent(BaseAgent):
         tech_stack: Optional[Dict[str, str]] = None,
         sources: Optional[List[Dict[str, str]]] = None,
         context_summary: str = "",
+        local_toolchain: Optional[Dict[str, str]] = None,
+        active_manifests: Optional[Dict[str, str]] = None,
     ) -> str:
         stack_str = (
             "\n".join(f"- {k}: {v}" for k, v in (tech_stack or {}).items())
             or "- greenfield (no existing manifests detected)"
         )
+        toolchain_block = format_local_toolchain_block(local_toolchain or {})
+        toolchain_str = f"\n\n{toolchain_block}" if toolchain_block else ""
+        manifests_block = format_manifests_block(active_manifests or {})
+        manifests_str = f"\n\n{manifests_block}" if manifests_block else ""
         sources_str = ""
         if sources:
             lines = []
@@ -219,6 +239,8 @@ class ResearcherAgent(BaseAgent):
             f"Calling Agent: {caller_agent} (Stage: {stage})\n"
             f"Research Question / Task:\n{query}\n\n"
             f"Detected Repository Tech Stack:\n{stack_str}"
+            f"{toolchain_str}"
+            f"{manifests_str}"
             f"{sources_str}"
             f"{ctx_str}\n\n"
             "Provide concise, authoritative recommendations (versions, APIs, idioms, pitfalls) "
@@ -1104,6 +1126,59 @@ class ResearcherAgent(BaseAgent):
                 "trace_id": trace.trace_id,
             }
 
+    def _collect_active_manifests(self, task_name: Optional[str]) -> Dict[str, str]:
+        """Collect build/dependency manifests from workspace root and active task staging."""
+        raw_files: Dict[str, str] = {}
+        try:
+            root = Path(self.repo_path)
+            if root.is_dir():
+                for candidate in (
+                    "build.gradle.kts",
+                    "build.gradle",
+                    "settings.gradle.kts",
+                    "settings.gradle",
+                    "gradle/wrapper/gradle-wrapper.properties",
+                    "pom.xml",
+                    "pyproject.toml",
+                    "requirements.txt",
+                    "go.mod",
+                    "package.json",
+                    "Cargo.toml",
+                    "composer.json",
+                ):
+                    p = root / candidate
+                    if p.is_file():
+                        raw_files[candidate] = p.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+        if task_name:
+            try:
+                ws = self._workspace
+                for rel in ws.list_staging_files(task_name):
+                    base = Path(rel).name.lower()
+                    if base in {
+                        "build.gradle",
+                        "build.gradle.kts",
+                        "settings.gradle",
+                        "settings.gradle.kts",
+                        "gradle-wrapper.properties",
+                        "pom.xml",
+                        "pyproject.toml",
+                        "requirements.txt",
+                        "go.mod",
+                        "package.json",
+                        "cargo.toml",
+                        "composer.json",
+                    }:
+                        content = ws.read_staging_file(task_name, rel)
+                        if content and not content.startswith("Error reading staged file"):
+                            raw_files[rel] = content
+            except Exception:
+                pass
+
+        return extract_manifest_files(raw_files)
+
     def research(
         self,
         query: str,
@@ -1120,12 +1195,29 @@ class ResearcherAgent(BaseAgent):
         tech_stack = detect_repo_tech_stack(
             self.repo_path, allowed_directory=self.allowed_directory
         )
+        active_manifests = self._collect_active_manifests(task_name)
+        local_toolchain = probe_local_toolchain(
+            [query, *tech_stack.keys(), *tech_stack.values(), *active_manifests.keys()]
+        )
         sources = search_authoritative_sources(
             query=query,
             tech_stack=tech_stack,
             web_enabled=web_enabled,
             web_tool=self.web_tool,
         )
+        if active_manifests:
+            declared_artifacts = extract_declared_artifacts(active_manifests)
+            manifest_sources = lookup_manifest_artifacts(
+                declared_artifacts,
+                web_enabled=web_enabled,
+                web_tool=self.web_tool,
+            )
+            seen_urls = {str(s.get("url") or "") for s in sources}
+            for item in manifest_sources:
+                u = str(item.get("url") or "")
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    sources.append(item)
         feedback = self._generate(
             self._build_prompt(
                 query=query,
@@ -1134,6 +1226,8 @@ class ResearcherAgent(BaseAgent):
                 tech_stack=tech_stack,
                 sources=sources,
                 context_summary=context_summary,
+                local_toolchain=local_toolchain,
+                active_manifests=active_manifests,
             ),
             self._build_system_instruction(),
         )
