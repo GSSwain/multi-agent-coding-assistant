@@ -99,14 +99,23 @@ class BaseAgent(abc.ABC):
         if not self.should_consult_researcher(force=force):
             return None
         peer = self._get_researcher_peer()
-        trace: A2AResearchTrace = peer.research(
-            query=query,
-            caller_agent=self.name,
-            stage=stage,
-            context_summary=context_summary,
-            task_name=task_name,
-            model_backend="local" if self.is_local_model() else "cloud",
-        )
+        try:
+            trace: A2AResearchTrace = peer.research(
+                query=query,
+                caller_agent=self.name,
+                stage=stage,
+                context_summary=context_summary,
+                task_name=task_name,
+                model_backend="local" if self.is_local_model() else "cloud",
+            )
+        except Exception as exc:
+            logger.warning(
+                "Advisory Researcher consultation failed for %s (%s); continuing without research: %s",
+                self.name,
+                stage,
+                exc,
+            )
+            return None
         self.research_traces.append(trace)
         return trace
 

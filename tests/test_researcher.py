@@ -286,6 +286,20 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 self.assertIn("Researcher Agent Feedback", last_prompt)
                 self.assertIn(spec_agent_always.research_traces[0].trace_id, last_prompt)
 
+                # Advisory consult_researcher must degrade gracefully if peer.research times out
+                with mock.patch.object(
+                    spec_agent_always._get_researcher_peer(),
+                    "research",
+                    side_effect=RuntimeError("Ollama HTTP request timed out after 180s"),
+                ):
+                    failed_trace = spec_agent_always.consult_researcher(
+                        "Check Spring Boot docs",
+                        stage="coding",
+                        task_name="cloud-task-always",
+                        force=True,
+                    )
+                self.assertIsNone(failed_trace)
+
     def test_search_authoritative_sources_fetches_official_docs_without_prompt(self):
         import httpx
 

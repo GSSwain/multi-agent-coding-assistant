@@ -32,8 +32,8 @@ _FILES_TAG_RE = re.compile(
     r"\[(?:FILES?|TARGETS?)\s*:\s*([^\]]+)\]",
     re.IGNORECASE,
 )
-_TASK_ID_TOKEN_RE = re.compile(r"\b([A-Za-z]+\d+|\d+)\b")
-_PRIMARY_TASK_ID_RE = re.compile(r"^(?:T|TASK|STEP|S)\d+$", re.IGNORECASE)
+_TASK_ID_TOKEN_RE = re.compile(r"\b([A-Za-z]+\d+(?:[A-Za-z]|\.\d+)?|\d+)\b")
+_PRIMARY_TASK_ID_RE = re.compile(r"^(?:T|TASK|STEP|S)\d+(?:[A-Za-z]|\.\d+)?$", re.IGNORECASE)
 _FILE_PATH_RE = re.compile(
     r"`([A-Za-z0-9_./\-]+\.[A-Za-z0-9]+)`",
 )
@@ -46,7 +46,7 @@ _FILE_PATH_RE = re.compile(
 # ### T1: Create DTOs [COMPLEXITY: MEDIUM]
 _SUBTASK_LINE_RE = re.compile(
     r"^\s*(?:(?:#{2,6}\s+)|(?:[-*]\s+(?:\[[ xX]\]\s+)?)|(?:\d+[.)]\s+))?"
-    r"(?:\*{0,2}`?\[?([A-Za-z]+\d+)\]?`?\*{0,2}\s*[:\-–—]\s*)(.*)$"
+    r"(?:\*{0,2}`?\[?([A-Za-z]+\d+(?:[A-Za-z]|\.\d+)?)\]?`?\*{0,2}\s*[:\-–—]\s*)(.*)$"
 )
 _UNTAGGED_BULLET_WITH_COMPLEXITY_RE = re.compile(
     r"^\s*(?:(?:#{2,6}\s+)|(?:[-*]\s+(?:\[[ xX]\]\s+)?)|(?:\d+[.)]\s+))(.*)$"

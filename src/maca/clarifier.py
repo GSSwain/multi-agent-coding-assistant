@@ -103,12 +103,25 @@ def _resolve_version_choice(
     strip_prefix_pattern: Optional[str] = None,
 ) -> str:
     """Resolve a runtime or framework version from prompt text, interactive input, or research."""
-    explicit = _extract_version_from_prompt(task_description, prompt_patterns)
-    if explicit:
-        return explicit
-
     researched = _get_researched_version(researched_knowledge, tech_key, prefer_lts=prefer_lts)
     supported = _get_researched_supported_versions(researched_knowledge, tech_key)
+
+    explicit = _extract_version_from_prompt(task_description, prompt_patterns)
+    if explicit:
+        # When the user names a major-only version (e.g. "Spring Boot 3") for a dotted-version
+        # framework, pin to the latest matching major.minor release if researched, else "<major>.x".
+        known_versions = ([researched] if researched else []) + supported
+        if (
+            explicit.isdigit()
+            and not any(v == explicit for v in known_versions)
+            and any("." in v for v in known_versions)
+        ):
+            for candidate in known_versions:
+                if candidate.startswith(f"{explicit}."):
+                    return candidate
+            return f"{explicit}.x"
+        return explicit
+
     default_ver = researched or (supported[0] if supported else fallback_default)
 
     if not (interactive and prompt_ask_fn):
@@ -298,7 +311,7 @@ class FrameworkBootstrapClarifier:
             interactive,
             researched_knowledge,
             tech_key="spring-boot",
-            prompt_patterns=(r"\bspring[\s-]*boot\s+v?(\d+\.\d+(?:\.\d+|\.x)?)\b",),
+            prompt_patterns=(r"\bspring[\s-]*boot\s+v?(\d+(?:\.\d+(?:\.\d+|\.x)?|\.x)?)\b",),
             label="Spring Boot Version",
             fallback_default="latest",
         )
