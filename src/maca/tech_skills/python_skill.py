@@ -62,7 +62,9 @@ PYTHON_SKILL = TechSkill(
         ),
         "reviewer": (
             "- Verify `pyproject.toml` (when packaged), clean type hints, no bare `except:` blocks, "
-            "and no root-level `__init__.py` conflicting with `src/<pkg>/` layouts."
+            "and no root-level `__init__.py` conflicting with `src/<pkg>/` layouts.\n"
+            "- For `src/<pkg>/` layouts, `src/` is on `PYTHONPATH` — importing via `<pkg>.<module>` "
+            "(e.g. `from app.models import ...`) is correct; do NOT ask to change it to `src.<pkg>.<module>`."
         ),
     },
 )

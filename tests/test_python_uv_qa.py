@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -151,7 +152,8 @@ dev = ["pytest>=7.0.0"]
     def test_find_uv_executable_falls_back_to_user_local_bin(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp)
-            local_uv = fake_home / ".local" / "bin" / "uv"
+            uv_name = "uv.exe" if os.name == "nt" else "uv"
+            local_uv = fake_home / ".local" / "bin" / uv_name
             local_uv.parent.mkdir(parents=True)
             local_uv.write_text("#!/bin/sh\n", encoding="utf-8")
             local_uv.chmod(0o755)
