@@ -51,6 +51,7 @@ AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
         "adoptium.net",
         "gradle.org",
         "docs.gradle.org",
+        "plugins.gradle.org",
         "services.gradle.org",
         "maven.apache.org",
         "search.maven.org",

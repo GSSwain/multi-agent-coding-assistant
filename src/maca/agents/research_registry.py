@@ -10,7 +10,7 @@ import json
 import re
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from maca import maca_config as config
 from maca.knowledge_store import normalize_tech_key
@@ -37,6 +37,7 @@ __all__ = [
     "_parse_examples_json",
     "detect_repo_tech_stack",
     "is_authoritative_url",
+    "lookup_manifest_artifacts",
     "search_authoritative_sources",
 ]
 
@@ -410,29 +411,27 @@ def _fetch_json_list(web_tool: WebAccessTool, url: str) -> Any:
     return fetcher(url)
 
 
-def _lookup_maven_metadata_xml(
-    group_id: str,
-    artifact_id: str,
-    web_tool: WebAccessTool,
+def _parse_maven_metadata_xml(
+    xml_text: str,
+    url: str,
+    *,
+    target_major: str = "",
 ) -> Optional[Dict[str, str]]:
-    """Query canonical Maven Central ``maven-metadata.xml`` for the highest stable release."""
-    fetch_text = getattr(web_tool, "fetch_text", None)
-    if not callable(fetch_text):
-        return None
-    group_path = "/".join(urllib.parse.quote(seg) for seg in group_id.split("."))
-    art_seg = urllib.parse.quote(artifact_id)
-    url = f"https://repo1.maven.org/maven2/{group_path}/{art_seg}/maven-metadata.xml"
-    xml_text = fetch_text(url)
+    """Parse standard Maven ``maven-metadata.xml`` (Maven Central or Gradle Plugin Portal)."""
     if not isinstance(xml_text, str) or not xml_text.strip():
         return None
 
     all_versions = [v.strip() for v in re.findall(r"<version>\s*([^<\s]+)\s*</version>", xml_text)]
     stable_versions = [v for v in all_versions if v and not _is_prerelease_version(v)]
+    same_major = ""
 
     if stable_versions:
         stable_sorted = sorted(stable_versions, key=_semver_sort_key, reverse=True)
         chosen = stable_sorted[0]
         top_supported = list(dict.fromkeys(stable_sorted[:3]))
+        if target_major:
+            prefix = f"{target_major}."
+            same_major = next((v for v in stable_sorted if v.startswith(prefix)), "")
     else:
         rel_match = re.search(r"<release>\s*([^<\s]+)\s*</release>", xml_text)
         lat_match = re.search(r"<latest>\s*([^<\s]+)\s*</latest>", xml_text)
@@ -446,12 +445,53 @@ def _lookup_maven_metadata_xml(
 
     updated_match = re.search(r"<lastUpdated>\s*([^<\s]+)\s*</lastUpdated>", xml_text)
     release_date = _extract_iso_date_prefix(updated_match.group(1) if updated_match else "")
-    return {
+    res: Dict[str, str] = {
         "version": chosen,
         "supported_versions": ",".join(top_supported),
         "url": url,
         "release_date": release_date,
     }
+    if same_major:
+        res["same_major_version"] = same_major
+    return res
+
+
+def _lookup_maven_metadata_xml(
+    group_id: str,
+    artifact_id: str,
+    web_tool: WebAccessTool,
+    *,
+    target_major: str = "",
+) -> Optional[Dict[str, str]]:
+    """Query canonical Maven Central ``maven-metadata.xml`` for the highest stable release."""
+    fetch_text = getattr(web_tool, "fetch_text", None)
+    if not callable(fetch_text):
+        return None
+    group_path = "/".join(urllib.parse.quote(seg) for seg in group_id.split("."))
+    art_seg = urllib.parse.quote(artifact_id)
+    url = f"https://repo1.maven.org/maven2/{group_path}/{art_seg}/maven-metadata.xml"
+    xml_text = fetch_text(url)
+    return _parse_maven_metadata_xml(xml_text, url, target_major=target_major)
+
+
+def _lookup_gradle_plugin(
+    plugin_id: str,
+    web_tool: WebAccessTool,
+    *,
+    target_major: str = "",
+) -> Optional[Dict[str, str]]:
+    """Query Gradle Plugin Portal ``maven-metadata.xml`` for a Gradle plugin ID."""
+    clean_id = (plugin_id or "").strip()
+    if not clean_id or "." not in clean_id:
+        return None
+    fetch_text = getattr(web_tool, "fetch_text", None)
+    if not callable(fetch_text):
+        return None
+    group_path = "/".join(urllib.parse.quote(seg) for seg in clean_id.split("."))
+    art_seg = urllib.parse.quote(f"{clean_id}.gradle.plugin")
+    url = f"https://plugins.gradle.org/m2/{group_path}/{art_seg}/maven-metadata.xml"
+    xml_text = fetch_text(url)
+    return _parse_maven_metadata_xml(xml_text, url, target_major=target_major)
 
 
 def _lookup_pypi(package: str, web_tool: WebAccessTool) -> Optional[Dict[str, str]]:
@@ -813,6 +853,7 @@ _REGISTRY_HANDLERS: Dict[str, Callable[[str, WebAccessTool], Optional[Dict[str, 
     "npm": _lookup_npm,
     "maven": _lookup_maven,
     "gradle": _lookup_gradle,
+    "gradle_plugin": _lookup_gradle_plugin,
     "adoptium_java": _lookup_java,
     "spring_java": _lookup_java,
     "nodejs": _lookup_nodejs,
@@ -1135,3 +1176,79 @@ def search_authoritative_sources(
             )
 
     return sources
+
+
+def lookup_manifest_artifacts(
+    artifacts: Sequence[Dict[str, str]],
+    *,
+    web_enabled: Optional[bool] = None,
+    web_tool: Optional[WebAccessTool] = None,
+    max_lookups: int = 6,
+) -> List[Dict[str, str]]:
+    """Query authoritative registries for declared plugins/dependencies from build manifests.
+
+    Preserves major-version awareness (``same_major_version``) so Researcher can recommend
+    upgrading outdated plugins/dependencies within the project's target major line.
+    """
+    use_web = (
+        bool(web_enabled)
+        if web_enabled is not None
+        else (config.RESEARCHER_WEB_ENABLED and not config.MOCK_GEMMA_FALLBACK)
+    )
+    if not use_web or not artifacts:
+        return []
+
+    tool = web_tool or WebAccessTool()
+    results: List[Dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    for item in list(artifacts)[:max_lookups]:
+        eco = str(item.get("ecosystem") or "").strip().lower()
+        name = str(item.get("name") or "").strip()
+        declared = str(item.get("version") or "").strip()
+        if not eco or not name:
+            continue
+        major_match = re.match(r"^(\d+)(?:\.|$)", declared)
+        target_major = major_match.group(1) if major_match else ""
+
+        lookup: Optional[Dict[str, str]] = None
+        try:
+            if eco == "gradle_plugin":
+                lookup = _lookup_gradle_plugin(name, web_tool=tool, target_major=target_major)
+            elif eco == "maven" and ":" in name:
+                gid, aid = name.split(":", 1)
+                lookup = _lookup_maven_metadata_xml(
+                    gid, aid, web_tool=tool, target_major=target_major
+                )
+            elif eco in _REGISTRY_HANDLERS:
+                lookup = _lookup_registry_release(eco, name, web_tool=tool)
+        except Exception:
+            lookup = None
+
+        if not lookup or not lookup.get("version"):
+            continue
+        reg_url = lookup.get("url", "")
+        if not reg_url or not is_authoritative_url(reg_url) or reg_url in seen_urls:
+            continue
+        seen_urls.add(reg_url)
+
+        same_major = lookup.get("same_major_version", "")
+        latest = lookup["version"]
+        ver_parts: List[str] = []
+        if declared:
+            ver_parts.append(f"declared: {declared}")
+        if same_major and same_major != latest:
+            ver_parts.append(f"latest {target_major}.x: {same_major}")
+        ver_parts.append(f"latest: {latest}")
+        title = f"{name} ({eco} registry — {', '.join(ver_parts)})"
+        results.append(
+            _build_source_entry(
+                title=title,
+                url=reg_url,
+                technology=normalize_tech_key(name),
+                version=same_major or latest,
+                release_date=lookup.get("release_date", ""),
+            )
+        )
+
+    return results
