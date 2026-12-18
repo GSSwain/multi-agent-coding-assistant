@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from maca import maca_config as config
 from maca.model_knowledge import resolve_model_knowledge_cutoff
+from maca.models.usage import ModelUsage, estimate_usage
 from maca.schemas import to_gemini_response_schema
 
 
@@ -14,6 +15,7 @@ class GeminiClient:
         self.api_key = config.get_gemini_api_key()
         self.model = model or config.GEMINI_MODEL
         self.timeout = config.GEMINI_TIMEOUT_SECONDS
+        self.last_usage: Optional[ModelUsage] = None
 
     def get_context_window(self) -> int:
         """Return the configured context window for Gemini models."""
@@ -34,9 +36,12 @@ class GeminiClient:
         response_schema: Optional[Any] = None,
         temperature: Optional[float] = None,
     ):
+        self.last_usage = None
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
             raise ValueError("GEMINI_API_KEY is not set.")
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
@@ -74,12 +79,27 @@ class GeminiClient:
             )
             with urllib.request.urlopen(req, timeout=self.timeout, context=ssl_context) as response:
                 res = json.loads(response.read().decode("utf-8"))
+                text = "Error: Empty response from Gemini."
                 candidates = res.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     if parts:
-                        return str(parts[0].get("text", ""))
-                return "Error: Empty response from Gemini."
+                        text = str(parts[0].get("text", ""))
+                usage_meta = res.get("usageMetadata")
+                if isinstance(usage_meta, dict) and any(
+                    isinstance(usage_meta.get(k), int)
+                    for k in ("promptTokenCount", "candidatesTokenCount", "totalTokenCount")
+                ):
+                    self.last_usage = ModelUsage(
+                        input_tokens=int(usage_meta.get("promptTokenCount") or 0),
+                        output_tokens=int(usage_meta.get("candidatesTokenCount") or 0),
+                        thinking_tokens=int(usage_meta.get("thoughtsTokenCount") or 0),
+                        total_tokens=int(usage_meta.get("totalTokenCount") or 0),
+                        usage_source="provider",
+                    )
+                else:
+                    self.last_usage = estimate_usage(prompt, system_instruction, text)
+                return text
 
         try:
             try:
@@ -101,11 +121,17 @@ class GeminiClient:
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
+            self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Gemini API request failed (HTTP {e.code}): {error_body}")
         except Exception as e:
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
+            self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Gemini API request failed: {e}")
 
     def _generate_mock(self, prompt, system_instruction=""):

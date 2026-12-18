@@ -316,7 +316,7 @@ def classify_and_route_node(ctx: Context):
             tc.complexity = complexity
             rt.orchestrator.display.show_complexity(complexity)
         else:
-            with bind_task_context(tc):
+            with tc.track_stage("stage_0_intake"), bind_task_context(tc):
                 complexity = rt.planning_stage.classify_task(task_description, tc)
 
         task_store = getattr(rt.orchestrator, "task_store", None)
@@ -373,21 +373,19 @@ def clarify_node(ctx: Context):
     )
     abs_plan_path = os.path.join(rt.orchestrator.repo_path, plan_rel_path)
 
-    with (
-        trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}),
-        bind_task_context(tc),
-    ):
+    with trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}):
         if is_resume and (os.path.exists(abs_plan_path) or tc.bootstrap_config or tc.tech_context):
             return {"stage": "clarify_skipped_resume"}
 
         model_name, client = _ensure_model_client(ctx, rt)
-        bootstrap_config = rt.planning_stage.clarify_task(
-            tc.task,
-            tc,
-            client=client,
-            model_name=model_name,
-            interactive=bool(ctx.state.get("interactive", True)),
-        )
+        with tc.track_stage("stage_1_planning"), bind_task_context(tc):
+            bootstrap_config = rt.planning_stage.clarify_task(
+                tc.task,
+                tc,
+                client=client,
+                model_name=model_name,
+                interactive=bool(ctx.state.get("interactive", True)),
+            )
         if bootstrap_config or tc.tech_context:
             _update_store(
                 rt,
@@ -422,51 +420,52 @@ def plan_node(ctx: Context):
     )
     abs_plan_path = os.path.join(rt.orchestrator.repo_path, plan_rel_path)
 
-    with (
-        trace_node_span(
-            "maca.node.plan", {"maca.task_name": tc.task_name, "maca.complexity": complexity}
-        ),
-        bind_task_context(tc),
+    with trace_node_span(
+        "maca.node.plan", {"maca.task_name": tc.task_name, "maca.complexity": complexity}
     ):
-        if is_resume and os.path.exists(abs_plan_path):
-            rt.orchestrator.display.show_step_header(
-                "Step 1: Resuming with saved implementation plan...",
-                plan_rel_path,
-            )
-            plan = rt.orchestrator.workspace.read_file(plan_rel_path)
-            tc.plan = plan
-            repo_files = [] if tc.bootstrap_config else rt.orchestrator.workspace.list_files()
-        else:
-            plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
-            _update_store(rt, ctx.state.get("task_id"), stage="planned", plan_file=plan_rel_path)
+        with tc.track_stage("stage_1_planning"), bind_task_context(tc):
+            if is_resume and os.path.exists(abs_plan_path):
+                rt.orchestrator.display.show_step_header(
+                    "Step 1: Resuming with saved implementation plan...",
+                    plan_rel_path,
+                )
+                plan = rt.orchestrator.workspace.read_file(plan_rel_path)
+                tc.plan = plan
+                repo_files = [] if tc.bootstrap_config else rt.orchestrator.workspace.list_files()
+            else:
+                plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
+                _update_store(
+                    rt, ctx.state.get("task_id"), stage="planned", plan_file=plan_rel_path
+                )
 
-        ctx.state["plan"] = plan
-        ctx.state["plan_file"] = plan_rel_path
-        ctx.state["repo_files"] = list(repo_files)
+            ctx.state["plan"] = plan
+            ctx.state["plan_file"] = plan_rel_path
+            ctx.state["repo_files"] = list(repo_files)
 
+            if complexity == "SIMPLE":
+                rt.orchestrator.display.show_step_header(
+                    "Step 1.5: Spec Agent skipped for SIMPLE task..."
+                )
+                tc.spec = plan
+                ctx.state["spec"] = plan
+                record_step_progress(
+                    rt.orchestrator,
+                    tc,
+                    "spec",
+                    "specification",
+                    "SKIPPED_FOR_SIMPLE",
+                    "Skipped for SIMPLE task",
+                    file_path=plan_rel_path,
+                )
+
+        _save_task_context(ctx, tc)
         if complexity == "SIMPLE":
-            rt.orchestrator.display.show_step_header(
-                "Step 1.5: Spec Agent skipped for SIMPLE task..."
-            )
-            tc.spec = plan
-            ctx.state["spec"] = plan
-            record_step_progress(
-                rt.orchestrator,
-                tc,
-                "spec",
-                "specification",
-                "SKIPPED_FOR_SIMPLE",
-                "Skipped for SIMPLE task",
-                file_path=plan_rel_path,
-            )
-            _save_task_context(ctx, tc)
             yield Event(
                 actions=EventActions(route="simple"),
                 output={"stage": "planned", "route": "simple", "plan_file": plan_rel_path},
             )
             return
 
-        _save_task_context(ctx, tc)
         yield Event(
             actions=EventActions(route="needs_spec"),
             output={"stage": "planned", "route": "needs_spec", "plan_file": plan_rel_path},
@@ -488,7 +487,7 @@ def spec_node(ctx: Context):
     )
     abs_spec_path = os.path.join(rt.orchestrator.repo_path, spec_rel_path)
 
-    with trace_node_span("maca.node.spec", {"maca.task_name": tc.task_name}), bind_task_context(tc):
+    with trace_node_span("maca.node.spec", {"maca.task_name": tc.task_name}):
         if is_resume and os.path.exists(abs_spec_path):
             rt.orchestrator.display.show_step_header(
                 "Step 1.5: Resuming with saved technical specification...",
@@ -505,9 +504,10 @@ def spec_node(ctx: Context):
             )
             return
 
-        spec, written_rel_path = rt.planning_stage.generate_spec(
-            tc.task, plan, complexity, client, model_name, tc
-        )
+        with tc.track_stage("stage_1_planning"), bind_task_context(tc):
+            spec, written_rel_path = rt.planning_stage.generate_spec(
+                tc.task, plan, complexity, client, model_name, tc
+            )
         ctx.state["spec"] = spec
         ctx.state["spec_file"] = written_rel_path
         _save_task_context(ctx, tc)
@@ -763,76 +763,81 @@ def coder_node(ctx: Context):
     model_name, client = _ensure_model_client(ctx, rt)
     nudge_prompt = ctx.state.get("nudge_prompt")
 
-    with (
-        trace_node_span(
-            "maca.node.coder",
-            {
-                "maca.task_name": tc.task_name,
-                "maca.coder_type": coder_type,
-                "maca.is_nudge": bool(nudge_prompt),
-            },
-        ),
-        bind_task_context(tc),
+    with trace_node_span(
+        "maca.node.coder",
+        {
+            "maca.task_name": tc.task_name,
+            "maca.coder_type": coder_type,
+            "maca.is_nudge": bool(nudge_prompt),
+        },
     ):
-        repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
-        if not repo_files_content and not nudge_prompt:
-            repo_files: List[str] = list(ctx.state.get("repo_files") or [])
-            repo_files_content = rt.coding_stage.collect_repo_files_content(repo_files, plan, spec)
-            ctx.state["repo_files_content"] = repo_files_content
+        with tc.track_stage("stage_2_coding_qa"), bind_task_context(tc):
+            repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
+            if not repo_files_content and not nudge_prompt:
+                repo_files: List[str] = list(ctx.state.get("repo_files") or [])
+                repo_files_content = rt.coding_stage.collect_repo_files_content(
+                    repo_files, plan, spec
+                )
+                ctx.state["repo_files_content"] = repo_files_content
 
-        generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
-        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
-        file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
-        effective_task = format_bootstrap_task_description(
-            tc.task,
-            tc.bootstrap_config,
-            include_root_layout=bool(tc.bootstrap_config),
-            task_context=tc,
-            role="code",
-        )
-
-        if nudge_prompt:
-            compact_nudge_spec = spec[:3000] if len(spec) > 3000 else spec
-            file_blocks = rt.coding_stage.nudge_coder(
-                coder_type=coder_type,
-                task_description=effective_task,
-                plan=plan[:1500] if len(plan) > 1500 else plan,
-                spec=compact_nudge_spec,
-                generated_files=generated_files,
-                file_blocks=file_blocks,
-                repo_files_content=repo_files_content,
-                feedback_text=str(ctx.state.get("verify_feedback") or ""),
-                nudge_prompt=str(nudge_prompt),
-                client=client,
-                model_name=model_name,
+            generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+            deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+            file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
+            effective_task = format_bootstrap_task_description(
+                tc.task,
+                tc.bootstrap_config,
+                include_root_layout=bool(tc.bootstrap_config),
                 task_context=tc,
-                banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
-                spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
-                summary_label="finish the task",
-                attempt=max(1, int(ctx.state.get("verify_attempt", 1))),
-                deleted_files=deleted_files,
+                role="code",
             )
-            ctx.state["nudge_prompt"] = None
-        else:
-            if not generated_files:
-                generated_files, file_blocks = _reload_staged_files_for_resume(
-                    ctx, rt, tc, repo_files_content
-                )
-            if not generated_files:
-                generated_files, file_blocks = _run_initial_coder_pass(
-                    ctx,
-                    rt,
-                    tc,
-                    coder_type=coder_type,
-                    effective_task=effective_task,
-                    plan=plan,
-                    spec=spec,
-                    complexity=complexity,
-                    repo_files_content=repo_files_content,
-                    client=client,
-                    model_name=model_name,
-                    deleted_files=deleted_files,
-                )
+
+            if nudge_prompt:
+                compact_nudge_spec = spec[:3000] if len(spec) > 3000 else spec
+                nudge_attempt = max(1, int(ctx.state.get("verify_attempt", 1)))
+                with tc.track_attempt(
+                    "coder_nudge", nudge_attempt, workflow_stage="stage_2_coding_qa"
+                ) as nudge_tracker:
+                    file_blocks = rt.coding_stage.nudge_coder(
+                        coder_type=coder_type,
+                        task_description=effective_task,
+                        plan=plan[:1500] if len(plan) > 1500 else plan,
+                        spec=compact_nudge_spec,
+                        generated_files=generated_files,
+                        file_blocks=file_blocks,
+                        repo_files_content=repo_files_content,
+                        feedback_text=str(ctx.state.get("verify_feedback") or ""),
+                        nudge_prompt=str(nudge_prompt),
+                        client=client,
+                        model_name=model_name,
+                        task_context=tc,
+                        banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
+                        spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
+                        summary_label="finish the task",
+                        attempt=nudge_attempt,
+                        deleted_files=deleted_files,
+                    )
+                    nudge_tracker.status = "completed"
+                ctx.state["nudge_prompt"] = None
+            else:
+                if not generated_files:
+                    generated_files, file_blocks = _reload_staged_files_for_resume(
+                        ctx, rt, tc, repo_files_content
+                    )
+                if not generated_files:
+                    generated_files, file_blocks = _run_initial_coder_pass(
+                        ctx,
+                        rt,
+                        tc,
+                        coder_type=coder_type,
+                        effective_task=effective_task,
+                        plan=plan,
+                        spec=spec,
+                        complexity=complexity,
+                        repo_files_content=repo_files_content,
+                        client=client,
+                        model_name=model_name,
+                        deleted_files=deleted_files,
+                    )
 
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
@@ -857,42 +862,46 @@ def verify_completion_node(ctx: Context):
     max_attempts = int(ctx.state.get("max_nudge_attempts", MAX_VERIFICATION_ATTEMPTS))
     _, client = _ensure_model_client(ctx, rt)
 
-    with (
-        trace_node_span(
-            "maca.node.verify_completion",
-            {"maca.task_name": tc.task_name, "maca.attempt": attempt + 1},
-        ),
-        bind_task_context(tc),
+    with trace_node_span(
+        "maca.node.verify_completion",
+        {"maca.task_name": tc.task_name, "maca.attempt": attempt + 1},
     ):
-        tc.record_attempt("verify_completion", attempt + 1)
-        console.print(
-            f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
-        )
-        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
-        verify_kwargs: Dict[str, Any] = {
-            "task_name": tc.task_name,
-            "context": tc.to_dict(),
-        }
-        if deleted_files:
-            verify_kwargs["deleted_files"] = deleted_files
-        is_done, feedback = rt.orchestrator._is_coder_done(
-            client,
-            build_verify_task_description(tc, tc.task),
-            spec,
-            generated_files,
-            **verify_kwargs,
-        )
-        tc.refresh_todo_status()
-        tc.update_agent(
-            "code_completion_verifier",
-            completed=is_done,
-            summary=(
-                "All planned tasks confirmed complete"
-                if is_done
-                else f"Missing tasks: {feedback[:80]}"
-            ),
-            details={"is_done": is_done, "feedback": feedback},
-        )
+        with (
+            tc.track_stage("stage_2_coding_qa"),
+            tc.track_attempt(
+                "verify_completion", attempt + 1, workflow_stage="stage_2_coding_qa"
+            ) as verify_tracker,
+            bind_task_context(tc),
+        ):
+            console.print(
+                f"[bold yellow]Checking if Coder completed all planned steps (Attempt {attempt + 1})...[/bold yellow]"
+            )
+            deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+            verify_kwargs: Dict[str, Any] = {
+                "task_name": tc.task_name,
+                "context": tc.to_dict(),
+            }
+            if deleted_files:
+                verify_kwargs["deleted_files"] = deleted_files
+            is_done, feedback = rt.orchestrator._is_coder_done(
+                client,
+                build_verify_task_description(tc, tc.task),
+                spec,
+                generated_files,
+                **verify_kwargs,
+            )
+            verify_tracker.status = "passed" if is_done else "incomplete"
+            tc.refresh_todo_status()
+            tc.update_agent(
+                "code_completion_verifier",
+                completed=is_done,
+                summary=(
+                    "All planned tasks confirmed complete"
+                    if is_done
+                    else f"Missing tasks: {feedback[:80]}"
+                ),
+                details={"is_done": is_done, "feedback": feedback},
+            )
         _save_task_context(ctx, tc)
 
         if is_done or attempt >= max_attempts - 1:
@@ -1125,35 +1134,48 @@ def qa_test_node(ctx: Context):
     allow_pre_rev = bool(ctx.state.get("qa_allow_pre_revision", True))
     _, client = _ensure_model_client(ctx, rt)
 
-    with (
-        trace_node_span(
-            "maca.node.qa_test",
-            {"maca.task_name": tc.task_name, "maca.attempt": qa_attempt + 1},
-        ),
-        bind_task_context(tc),
+    with trace_node_span(
+        "maca.node.qa_test",
+        {"maca.task_name": tc.task_name, "maca.attempt": qa_attempt + 1},
     ):
-        tc.record_attempt("qa_gate", qa_attempt + 1)
-        if qa_attempt == 0:
-            rt.orchestrator.display.show_step_header(
-                "Step 2.5: QA Engineer Build & Test Gate...",
-                subtitle="Writing tests and verifying compile, build, and automated tests before review",
-            )
+        with (
+            tc.track_stage("stage_2_coding_qa"),
+            tc.track_attempt(
+                "qa_gate", qa_attempt + 1, workflow_stage="stage_2_coding_qa"
+            ) as qa_tracker,
+            bind_task_context(tc),
+        ):
+            if qa_attempt == 0:
+                rt.orchestrator.display.show_step_header(
+                    "Step 2.5: QA Engineer Build & Test Gate...",
+                    subtitle="Writing tests and verifying compile, build, and automated tests before review",
+                )
 
-        deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
-        prior_attempts: List[Dict[str, Any]] = list(ctx.state.get("qa_attempt_history") or [])
-        verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
-            task_description=tc.task,
-            spec=spec,
-            generated_files=generated_files,
-            client=client,
-            task_context=tc,
-            model_override=ctx.state.get("model_override"),
-            attempt=qa_attempt + 1,
-            qa_feedback=qa_feedback,
-            allow_code_revision_before_run=allow_pre_rev,
-            deleted_files=deleted_files,
-            prior_attempts=prior_attempts,
-        )
+            deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+            prior_attempts: List[Dict[str, Any]] = list(ctx.state.get("qa_attempt_history") or [])
+            verdict, test_result, diagnosis, updated_files = rt.qa_stage.run_qa_gate_step(
+                task_description=tc.task,
+                spec=spec,
+                generated_files=generated_files,
+                client=client,
+                task_context=tc,
+                model_override=ctx.state.get("model_override"),
+                attempt=qa_attempt + 1,
+                qa_feedback=qa_feedback,
+                allow_code_revision_before_run=allow_pre_rev,
+                deleted_files=deleted_files,
+                prior_attempts=prior_attempts,
+            )
+            qa_tracker.status = verdict
+            if test_result is not None:
+                qa_tracker.tool_duration_seconds = float(
+                    getattr(test_result, "duration_seconds", 0.0) or 0.0
+                )
+                qa_tracker.details = {
+                    "tests_run": int(getattr(test_result, "tests_run", 0) or 0),
+                    "failures": int(getattr(test_result, "failures", 0) or 0),
+                    "errors": int(getattr(test_result, "errors", 0) or 0),
+                }
         ctx.state["qa_feedback"] = ""
         ctx.state["qa_allow_pre_revision"] = False
 
@@ -1292,40 +1314,46 @@ def coder_qa_fix_node(ctx: Context):
     last_output = str(ctx.state.get("qa_last_output") or "")
     model_name, client = _ensure_model_client(ctx, rt)
 
-    with (
-        trace_node_span("maca.node.coder_qa_fix", {"maca.task_name": tc.task_name}),
-        bind_task_context(tc),
-    ):
-        effective_task = format_bootstrap_task_description(
-            tc.task,
-            tc.bootstrap_config,
-            include_root_layout=bool(tc.bootstrap_config),
-            task_context=tc,
-            role="code",
-        )
-        nudge_prompt = build_qa_code_fix_nudge(diagnosis, last_output)
-        compact_spec = spec[:1800] if len(spec) > 1800 else spec
-        is_scope_update = "test scope" in str(diagnosis.get("root_cause") or "").lower()
-        updated_blocks = rt.coding_stage.nudge_coder(
-            coder_type=coder_type,
-            task_description=effective_task,
-            plan=plan[:1500] if len(plan) > 1500 else plan,
-            spec=compact_spec,
-            generated_files=generated_files,
-            file_blocks=file_blocks,
-            repo_files_content=repo_files_content,
-            feedback_text=nudge_prompt,
-            nudge_prompt=nudge_prompt,
-            client=client,
-            model_name=model_name,
-            task_context=tc,
-            banner="[bold yellow]QA Engineer requested source code fixes — nudging Coder Agent...[/bold yellow]",
-            spinner_text="[bold yellow]Coder Agent is fixing QA build/test failures...",
-            summary_label="fix QA build/test failures",
-            exclude_test_files=not is_scope_update,
-            attempt=max(1, int(ctx.state.get("qa_attempt", 1))),
-            deleted_files=deleted_files,
-        )
+    with trace_node_span("maca.node.coder_qa_fix", {"maca.task_name": tc.task_name}):
+        qa_fix_attempt = max(1, int(ctx.state.get("qa_attempt", 1)))
+        with (
+            tc.track_stage("stage_2_coding_qa"),
+            tc.track_attempt(
+                "coder_qa_fix", qa_fix_attempt, workflow_stage="stage_2_coding_qa"
+            ) as fix_tracker,
+            bind_task_context(tc),
+        ):
+            effective_task = format_bootstrap_task_description(
+                tc.task,
+                tc.bootstrap_config,
+                include_root_layout=bool(tc.bootstrap_config),
+                task_context=tc,
+                role="code",
+            )
+            nudge_prompt = build_qa_code_fix_nudge(diagnosis, last_output)
+            compact_spec = spec[:1800] if len(spec) > 1800 else spec
+            is_scope_update = "test scope" in str(diagnosis.get("root_cause") or "").lower()
+            updated_blocks = rt.coding_stage.nudge_coder(
+                coder_type=coder_type,
+                task_description=effective_task,
+                plan=plan[:1500] if len(plan) > 1500 else plan,
+                spec=compact_spec,
+                generated_files=generated_files,
+                file_blocks=file_blocks,
+                repo_files_content=repo_files_content,
+                feedback_text=nudge_prompt,
+                nudge_prompt=nudge_prompt,
+                client=client,
+                model_name=model_name,
+                task_context=tc,
+                banner="[bold yellow]QA Engineer requested source code fixes — nudging Coder Agent...[/bold yellow]",
+                spinner_text="[bold yellow]Coder Agent is fixing QA build/test failures...",
+                summary_label="fix QA build/test failures",
+                exclude_test_files=not is_scope_update,
+                attempt=qa_fix_attempt,
+                deleted_files=deleted_files,
+            )
+            fix_tracker.status = "completed"
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
@@ -1367,30 +1395,34 @@ def reviewer_node(ctx: Context):
     max_attempts = int(ctx.state.get("max_review_attempts", MAX_REVIEW_ATTEMPTS))
     model_name, client = _ensure_model_client(ctx, rt)
 
-    with (
-        trace_node_span(
-            "maca.node.reviewer",
-            {"maca.task_name": tc.task_name, "maca.attempt": r_attempt + 1},
-        ),
-        bind_task_context(tc),
+    with trace_node_span(
+        "maca.node.reviewer",
+        {"maca.task_name": tc.task_name, "maca.attempt": r_attempt + 1},
     ):
-        tc.record_attempt("review", r_attempt + 1)
-        console.print(
-            f"[bold yellow]Running Reviewer Agent (Attempt {r_attempt + 1})...[/bold yellow]"
-        )
-        with console.status(
-            "[bold yellow]Reviewer Agent is auditing the generated code line blocks...",
-            spinner="dots",
+        with (
+            tc.track_stage("stage_3_review"),
+            tc.track_attempt(
+                "review", r_attempt + 1, workflow_stage="stage_3_review"
+            ) as rev_tracker,
+            bind_task_context(tc),
         ):
-            reviewer_response, is_approved, reviewed_files = rt.review_stage.run_reviewer_step(
-                client=client,
-                task_description=tc.task,
-                spec=spec,
-                generated_files=generated_files,
-                file_blocks=file_blocks,
-                model_name=model_name,
-                task_context=tc,
+            console.print(
+                f"[bold yellow]Running Reviewer Agent (Attempt {r_attempt + 1})...[/bold yellow]"
             )
+            with console.status(
+                "[bold yellow]Reviewer Agent is auditing the generated code line blocks...",
+                spinner="dots",
+            ):
+                reviewer_response, is_approved, reviewed_files = rt.review_stage.run_reviewer_step(
+                    client=client,
+                    task_description=tc.task,
+                    spec=spec,
+                    generated_files=generated_files,
+                    file_blocks=file_blocks,
+                    model_name=model_name,
+                    task_context=tc,
+                )
+            rev_tracker.status = "approved" if is_approved else "revisions_requested"
 
         record_step_progress(
             rt.orchestrator,
@@ -1459,36 +1491,42 @@ def coder_revision_node(ctx: Context):
     reviewer_response = str(ctx.state.get("review_feedback") or "")
     model_name, client = _ensure_model_client(ctx, rt)
 
-    with (
-        trace_node_span("maca.node.coder_revision", {"maca.task_name": tc.task_name}),
-        bind_task_context(tc),
-    ):
-        effective_task = format_bootstrap_task_description(
-            tc.task,
-            tc.bootstrap_config,
-            include_root_layout=bool(tc.bootstrap_config),
-            task_context=tc,
-            role="code",
-        )
-        updated_blocks = rt.coding_stage.nudge_coder(
-            coder_type=coder_type,
-            task_description=effective_task,
-            plan=plan,
-            spec=spec,
-            generated_files=generated_files,
-            file_blocks=file_blocks,
-            repo_files_content=repo_files_content,
-            feedback_text=reviewer_response,
-            nudge_prompt=build_review_revision_nudge(reviewer_response),
-            client=client,
-            model_name=model_name,
-            task_context=tc,
-            banner="[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]",
-            spinner_text="[bold yellow]Coder Agent is applying corrections...",
-            summary_label="address Reviewer concerns",
-            attempt=max(1, int(ctx.state.get("review_attempt", 1))),
-            deleted_files=deleted_files,
-        )
+    with trace_node_span("maca.node.coder_revision", {"maca.task_name": tc.task_name}):
+        rev_attempt = max(1, int(ctx.state.get("review_attempt", 1)))
+        with (
+            tc.track_stage("stage_3_review"),
+            tc.track_attempt(
+                "coder_revision", rev_attempt, workflow_stage="stage_3_review"
+            ) as rev_fix_tracker,
+            bind_task_context(tc),
+        ):
+            effective_task = format_bootstrap_task_description(
+                tc.task,
+                tc.bootstrap_config,
+                include_root_layout=bool(tc.bootstrap_config),
+                task_context=tc,
+                role="code",
+            )
+            updated_blocks = rt.coding_stage.nudge_coder(
+                coder_type=coder_type,
+                task_description=effective_task,
+                plan=plan,
+                spec=spec,
+                generated_files=generated_files,
+                file_blocks=file_blocks,
+                repo_files_content=repo_files_content,
+                feedback_text=reviewer_response,
+                nudge_prompt=build_review_revision_nudge(reviewer_response),
+                client=client,
+                model_name=model_name,
+                task_context=tc,
+                banner="[bold yellow]Nudging Coder Agent to address Reviewer concerns...[/bold yellow]",
+                spinner_text="[bold yellow]Coder Agent is applying corrections...",
+                summary_label="address Reviewer concerns",
+                attempt=rev_attempt,
+                deleted_files=deleted_files,
+            )
+            rev_fix_tracker.status = "completed"
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
@@ -1529,25 +1567,26 @@ def promote_and_finalize_node(ctx: Context):
     ):
         deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
         if is_approved:
-            if generated_files:
-                rt.orchestrator.workspace.flush_to_staging(
-                    tc.task_name, generated_files, prune_stale=True
-                )
-            _, promoted_records = rt.orchestrator.workspace.promote_staging_files(
-                tc.task_name,
-                sandbox_read_only=config.SANDBOX_READ_ONLY,
-                clean_staging=True,
-            )
-            if deleted_files:
-                _, delete_records = rt.orchestrator.workspace.apply_deletions(
-                    deleted_files,
+            with tc.track_stage("stage_3_review"):
+                if generated_files:
+                    rt.orchestrator.workspace.flush_to_staging(
+                        tc.task_name, generated_files, prune_stale=True
+                    )
+                _, promoted_records = rt.orchestrator.workspace.promote_staging_files(
+                    tc.task_name,
                     sandbox_read_only=config.SANDBOX_READ_ONLY,
+                    clean_staging=True,
                 )
-                promoted_records = list(promoted_records) + list(delete_records)
-            if hasattr(rt.orchestrator.display, "show_promoted_files"):
-                rt.orchestrator.display.show_promoted_files(
-                    promoted_records, rt.orchestrator.repo_path, config.SANDBOX_READ_ONLY
-                )
+                if deleted_files:
+                    _, delete_records = rt.orchestrator.workspace.apply_deletions(
+                        deleted_files,
+                        sandbox_read_only=config.SANDBOX_READ_ONLY,
+                    )
+                    promoted_records = list(promoted_records) + list(delete_records)
+                if hasattr(rt.orchestrator.display, "show_promoted_files"):
+                    rt.orchestrator.display.show_promoted_files(
+                        promoted_records, rt.orchestrator.repo_path, config.SANDBOX_READ_ONLY
+                    )
             rt.orchestrator.workspace.record_task_progress(
                 tc.task_name,
                 "code_promoted",
@@ -1558,6 +1597,21 @@ def promote_and_finalize_node(ctx: Context):
                 },
                 task_description=tc.task,
             )
+        else:
+            fail_stage = "qa_failed" if ctx.state.get("qa_failed") else "revision_failed"
+            rt.orchestrator.workspace.record_task_progress(
+                tc.task_name,
+                fail_stage,
+                {
+                    "status": "FAILED",
+                    "files": list(generated_files.keys()),
+                    "context": tc.to_dict(),
+                },
+                task_description=tc.task,
+            )
+
+        if hasattr(rt.orchestrator.display, "show_execution_summary"):
+            rt.orchestrator.display.show_execution_summary(tc.execution_stats)
 
         if is_approved:
             rt.orchestrator.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)

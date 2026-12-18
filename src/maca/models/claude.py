@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from maca import maca_config as config
 from maca.model_knowledge import resolve_model_knowledge_cutoff
+from maca.models.usage import ModelUsage, estimate_usage
 from maca.schemas import to_claude_json_schema
 
 
@@ -14,6 +15,7 @@ class ClaudeClient:
         self.api_key = config.get_claude_api_key()
         self.model = config.CLAUDE_MODEL
         self.timeout = config.CLAUDE_TIMEOUT_SECONDS
+        self.last_usage: Optional[ModelUsage] = None
 
     def get_context_window(self) -> int:
         """Return the configured context window for Claude models."""
@@ -34,9 +36,12 @@ class ClaudeClient:
         response_schema: Optional[Any] = None,
         temperature: Optional[float] = None,
     ):
+        self.last_usage = None
         if not self.api_key:
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
             raise ValueError("CLAUDE_API_KEY is not set.")
 
         url = "https://api.anthropic.com/v1/messages"
@@ -85,6 +90,7 @@ class ClaudeClient:
             )
             with urllib.request.urlopen(req, timeout=self.timeout, context=ssl_context) as response:
                 res = json.loads(response.read().decode("utf-8"))
+                text = "Error: Empty response from Claude."
                 content_blocks = res.get("content", [])
                 if content_blocks:
                     texts = [
@@ -93,8 +99,23 @@ class ClaudeClient:
                         if block.get("type") == "text"
                     ]
                     if texts:
-                        return "\n".join(texts)
-                return "Error: Empty response from Claude."
+                        text = "\n".join(texts)
+                usage_obj = res.get("usage")
+                if isinstance(usage_obj, dict) and any(
+                    isinstance(usage_obj.get(k), int) for k in ("input_tokens", "output_tokens")
+                ):
+                    in_tok = int(usage_obj.get("input_tokens") or 0)
+                    out_tok = int(usage_obj.get("output_tokens") or 0)
+                    self.last_usage = ModelUsage(
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        thinking_tokens=0,
+                        total_tokens=in_tok + out_tok,
+                        usage_source="provider",
+                    )
+                else:
+                    self.last_usage = estimate_usage(prompt, system_instruction, text)
+                return text
 
         try:
             try:
@@ -123,11 +144,17 @@ class ClaudeClient:
             except Exception:
                 err_msg = error_body
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
+            self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Claude API request failed (HTTP {e.code}): {err_msg}")
         except Exception as e:
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+                return mock_text
+            self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Claude API request failed: {e}")
 
     def _generate_mock(self, prompt, system_instruction=""):

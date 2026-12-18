@@ -1,0 +1,366 @@
+"""Unit tests for Issue #83: per-agent token counts, per-attempt timing, and stage-level summary."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from maca import maca_config as config
+from maca.agents.base import BaseAgent
+from maca.context import TaskContext, bind_task_context
+from maca.display import OrchestratorDisplay
+from maca.evaluator import ComplexityEvaluator
+from maca.models.claude import ClaudeClient
+from maca.models.gemini import GeminiClient
+from maca.models.local_gemma import LocalGemmaClient
+from maca.models.usage import ModelUsage
+from maca.rich_compat import Console
+from maca.telemetry import record_usage_on_current_span
+from maca.workspace import WorkspaceManager
+
+
+class _FakeStreamResponse:
+    def __init__(self, lines: list[dict]):
+        self._raw = [json.dumps(item).encode("utf-8") + b"\n" for item in lines]
+        self._idx = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def readline(self) -> bytes:
+        if self._idx >= len(self._raw):
+            return b""
+        line = self._raw[self._idx]
+        self._idx += 1
+        return line
+
+
+class _FakeJsonResponse:
+    def __init__(self, payload: dict):
+        self._data = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self) -> bytes:
+        return self._data
+
+
+class _DummyAgent(BaseAgent):
+    def __init__(self, model_client):
+        super().__init__("DummyCoder", model_client)
+
+    def _build_system_instruction(self, *args, **kwargs) -> str:
+        return "You are a dummy agent."
+
+    def _build_prompt(self, *args, **kwargs) -> str:
+        return str(args[0]) if args else ""
+
+    def run(self, prompt: str) -> str:
+        return self._generate(prompt, self._build_system_instruction(), phase="code")
+
+
+class TestProviderTokenUsageExtraction(unittest.TestCase):
+    def setUp(self):
+        self.old_mock = config.MOCK_GEMMA_FALLBACK
+        self.old_think = config.OLLAMA_THINK
+        config.MOCK_GEMMA_FALLBACK = False
+        config.OLLAMA_THINK = None
+
+    def tearDown(self):
+        config.MOCK_GEMMA_FALLBACK = self.old_mock
+        config.OLLAMA_THINK = self.old_think
+
+    def test_ollama_extracts_provider_token_counts_and_thinking_tokens(self):
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        stream = _FakeStreamResponse(
+            [
+                {"thinking": "step by step reasoning text", "response": "", "done": False},
+                {"response": "Hello ", "done": False},
+                {
+                    "response": "world",
+                    "done": True,
+                    "prompt_eval_count": 120,
+                    "eval_count": 45,
+                },
+            ]
+        )
+        with mock.patch("maca.models.local_gemma.open_ollama_url", return_value=stream):
+            out = client.generate("Say hello", "System", think="medium")
+
+        self.assertEqual(out, "Hello world")
+        self.assertIsInstance(client.last_usage, ModelUsage)
+        assert client.last_usage is not None
+        self.assertEqual(client.last_usage.usage_source, "provider")
+        self.assertEqual(client.last_usage.input_tokens, 120)
+        self.assertEqual(client.last_usage.output_tokens, 45)
+        self.assertGreater(client.last_usage.thinking_tokens, 0)
+        self.assertEqual(client.last_usage.total_tokens, 165)
+
+    def test_ollama_records_internal_thinking_timeout_retry_timing(self):
+        client = LocalGemmaClient()
+        client.model = "gemma4:12b-it-q4_K_M"
+        calls = {"n": 0}
+
+        def fake_open(req, timeout=10):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("timed out")
+            return _FakeStreamResponse(
+                [{"response": "ok", "done": True, "prompt_eval_count": 80, "eval_count": 12}]
+            )
+
+        with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=fake_open):
+            out = client.generate("Solve task", think="high")
+
+        self.assertEqual(out, "ok")
+        assert client.last_usage is not None
+        self.assertEqual(client.last_usage.usage_source, "provider")
+        self.assertEqual(len(client.last_usage.retries), 1)
+        retry = client.last_usage.retries[0]
+        self.assertEqual(retry["reason"], "thinking_timeout_fallback")
+        self.assertEqual(retry["from_think"], "high")
+        self.assertIs(retry["to_think"], False)
+        self.assertGreaterEqual(retry["duration_seconds"], 0.0)
+
+    def test_ollama_mock_mode_marks_usage_as_estimated(self):
+        config.MOCK_GEMMA_FALLBACK = True
+        client = LocalGemmaClient()
+        out = client.generate("Create greet.py", "Be concise")
+        self.assertTrue(out)
+        assert client.last_usage is not None
+        self.assertEqual(client.last_usage.usage_source, "estimated")
+        self.assertGreater(client.last_usage.input_tokens, 0)
+        self.assertGreater(client.last_usage.output_tokens, 0)
+        self.assertEqual(
+            client.last_usage.total_tokens,
+            client.last_usage.input_tokens + client.last_usage.output_tokens,
+        )
+
+    def test_gemini_extracts_usage_metadata_including_thoughts_tokens(self):
+        with mock.patch.object(config, "get_gemini_api_key", return_value="test-key"):
+            client = GeminiClient(model="gemini-2.5-pro")
+        payload = {
+            "candidates": [{"content": {"parts": [{"text": "done"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 310,
+                "candidatesTokenCount": 90,
+                "thoughtsTokenCount": 50,
+                "totalTokenCount": 450,
+            },
+        }
+        with mock.patch(
+            "maca.models.gemini.urllib.request.urlopen",
+            return_value=_FakeJsonResponse(payload),
+        ):
+            out = client.generate("Prompt", "Sys")
+        self.assertEqual(out, "done")
+        assert client.last_usage is not None
+        self.assertEqual(client.last_usage.usage_source, "provider")
+        self.assertEqual(client.last_usage.input_tokens, 310)
+        self.assertEqual(client.last_usage.output_tokens, 90)
+        self.assertEqual(client.last_usage.thinking_tokens, 50)
+        self.assertEqual(client.last_usage.total_tokens, 450)
+
+    def test_claude_extracts_provider_usage(self):
+        with mock.patch.object(config, "get_claude_api_key", return_value="test-key"):
+            client = ClaudeClient()
+        payload = {
+            "content": [{"type": "text", "text": "implemented"}],
+            "usage": {"input_tokens": 500, "output_tokens": 140},
+        }
+        with mock.patch(
+            "maca.models.claude.urllib.request.urlopen",
+            return_value=_FakeJsonResponse(payload),
+        ):
+            out = client.generate("Prompt", "Sys")
+        self.assertEqual(out, "implemented")
+        assert client.last_usage is not None
+        self.assertEqual(client.last_usage.usage_source, "provider")
+        self.assertEqual(client.last_usage.input_tokens, 500)
+        self.assertEqual(client.last_usage.output_tokens, 140)
+        self.assertEqual(client.last_usage.total_tokens, 640)
+
+
+class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
+    def setUp(self):
+        self.old_mock = config.MOCK_GEMMA_FALLBACK
+        config.MOCK_GEMMA_FALLBACK = False
+
+    def tearDown(self):
+        config.MOCK_GEMMA_FALLBACK = self.old_mock
+
+    def test_base_agent_and_complexity_evaluator_record_tokens_and_rollups(self):
+        tc = TaskContext(task="Build REST API", task_name="rest-api", repo_path=".")
+
+        class _ProviderClient:
+            model = "gemma4:12b-it-q4_K_M"
+
+            def __init__(self) -> None:
+                self.last_usage: ModelUsage | None = None
+
+            def generate(self, prompt: str, system_instruction: str = "", **kwargs) -> str:
+                self.last_usage = ModelUsage(
+                    input_tokens=200,
+                    output_tokens=80,
+                    thinking_tokens=20,
+                    total_tokens=300,
+                    usage_source="provider",
+                )
+                return '{"complexity": "COMPLEX", "reason": "API project"}'
+
+        client = _ProviderClient()
+        evaluator = ComplexityEvaluator()
+        evaluator.gemma_client = client  # type: ignore[assignment]
+
+        with bind_task_context(tc):
+            with tc.track_stage("stage_0_intake"):
+                comp = evaluator.evaluate("Build a FastAPI REST API")
+            self.assertEqual(comp, "COMPLEX")
+
+            coder = _DummyAgent(client)
+            with tc.track_stage("stage_2_coding_qa"):
+                with tc.track_attempt("qa_gate", 1) as att:
+                    coder.run("Write handler")
+                    att.tool_duration_seconds = 1.25
+                    att.status = "passed"
+
+        stats = tc.execution_stats
+        self.assertEqual(stats["total_model_calls"], 2)
+        self.assertEqual(stats["total_input_tokens"], 400)
+        self.assertEqual(stats["total_output_tokens"], 160)
+        self.assertEqual(stats["total_thinking_tokens"], 40)
+        self.assertEqual(stats["total_tokens"], 600)
+
+        # Per-agent rollup
+        ag = stats["agent_summary"]
+        self.assertEqual(ag["ComplexityEvaluator"]["total_tokens"], 300)
+        self.assertEqual(ag["DummyCoder"]["total_tokens"], 300)
+        self.assertEqual(ag["DummyCoder"]["usage_sources"], ["provider"])
+
+        # Per-attempt timing & tokens
+        self.assertEqual(len(stats["attempt_history"]), 1)
+        qa_att = stats["attempt_history"][0]
+        self.assertEqual(qa_att["stage"], "qa_gate")
+        self.assertEqual(qa_att["attempt"], 1)
+        self.assertEqual(qa_att["status"], "passed")
+        self.assertEqual(qa_att["tool_duration_seconds"], 1.25)
+        self.assertEqual(qa_att["total_tokens"], 300)
+
+        # Stage-level summary
+        stage_sum = stats["stage_summary"]
+        self.assertIn("stage_0_intake", stage_sum)
+        self.assertIn("stage_2_coding_qa", stage_sum)
+        self.assertEqual(stage_sum["stage_0_intake"]["total_tokens"], 300)
+        self.assertEqual(stage_sum["stage_2_coding_qa"]["total_tokens"], 300)
+        self.assertEqual(len(stage_sum["stage_2_coding_qa"]["attempts"]), 1)
+
+        # Round-trip serialization preserves attempt_history & stage_timings
+        reloaded = TaskContext.from_dict(tc.to_dict())
+        self.assertEqual(len(reloaded.attempt_history), 1)
+        self.assertIn("stage_2_coding_qa", reloaded.stage_timings)
+
+    def test_workspace_persists_summary_to_task_json_and_progress_md_and_cli_renders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = WorkspaceManager(tmp)
+            tc = TaskContext(task="Create API", task_name="create-api", repo_path=tmp)
+            with tc.track_stage("stage_1_planning"):
+                tc.record_model_call(
+                    agent="Planner",
+                    model="gemma4:12b-it-q4_K_M",
+                    provider="LocalGemmaClient",
+                    duration_seconds=4.5,
+                    input_tokens=400,
+                    output_tokens=150,
+                    thinking_tokens=30,
+                    total_tokens=580,
+                    usage_source="provider",
+                )
+            with tc.track_stage("stage_3_review"):
+                with tc.track_attempt("review", 1) as rev_att:
+                    tc.record_model_call(
+                        agent="Reviewer",
+                        model="gemma4:12b-it-q4_K_M",
+                        provider="LocalGemmaClient",
+                        duration_seconds=6.2,
+                        input_tokens=900,
+                        output_tokens=200,
+                        total_tokens=1100,
+                        usage_source="provider",
+                    )
+                    rev_att.status = "approved"
+
+            meta_path = ws.record_task_progress(
+                tc.task_name,
+                "code_promoted",
+                {"status": "PROMOTED", "files": ["app.py"], "context": tc.to_dict()},
+                task_description=tc.task,
+            )
+            saved = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+            self.assertEqual(saved["execution_stats"]["total_tokens"], 1680)
+            self.assertIn("stage_1_planning", saved["execution_stats"]["stage_summary"])
+            self.assertIn("stage_3_review", saved["execution_stats"]["stage_summary"])
+            self.assertEqual(len(saved["attempt_history"]), 1)
+
+            progress_md = (Path(meta_path).parent / "progress.md").read_text(encoding="utf-8")
+            self.assertIn("## Execution Summary", progress_md)
+            self.assertIn("### Stage Summary", progress_md)
+            self.assertIn("### Per-Agent Breakdown", progress_md)
+            self.assertIn("### Per-Attempt Timing", progress_md)
+            self.assertIn("Stage 1: Planning & Specification", progress_md)
+            self.assertIn("Planner", progress_md)
+            self.assertIn("Reviewer", progress_md)
+
+            buf = io.StringIO()
+            display = OrchestratorDisplay(console_instance=Console(file=buf, force_terminal=False))
+            display.show_execution_summary(tc.execution_stats)
+            rendered = buf.getvalue()
+            self.assertIn("Stage Execution Summary", rendered)
+            self.assertIn("Agent Token & Timing Summary", rendered)
+            self.assertIn("Planner", rendered)
+            self.assertIn("Reviewer", rendered)
+            self.assertIn("1,680", rendered)
+
+    def test_record_usage_on_current_span_attaches_otel_attributes(self):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        tracer = provider.get_tracer("test.maca")
+        with tracer.start_as_current_span("maca.node.test"):
+            record_usage_on_current_span(
+                agent="SpecCoder",
+                model="gemma4:12b-it-q4_K_M",
+                input_tokens=320,
+                output_tokens=95,
+                thinking_tokens=15,
+                total_tokens=430,
+                usage_source="provider",
+                duration_seconds=2.5,
+            )
+        spans = exporter.get_finished_spans()
+        self.assertEqual(len(spans), 1)
+        attrs = dict(spans[0].attributes or {})
+        self.assertEqual(attrs["gen_ai.usage.input_tokens"], 320)
+        self.assertEqual(attrs["gen_ai.usage.output_tokens"], 95)
+        self.assertEqual(attrs["maca.usage.thinking_tokens"], 15)
+        self.assertEqual(attrs["maca.usage.total_tokens"], 430)
+        self.assertEqual(attrs["maca.usage.source"], "provider")
+
+
+if __name__ == "__main__":
+    unittest.main()
