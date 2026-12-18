@@ -101,6 +101,7 @@ def _extract_imported_dependencies(
     jvm_suffixes: Set[str] = set()
     jvm_pkg_prefixes: Set[str] = set()
     py_module_suffixes: Set[str] = set()
+    py_conftest_targets: Set[str] = set()
     js_rel_targets: Set[str] = set()
     go_sibling_dirs: Set[Tuple[str, str]] = set()
 
@@ -156,6 +157,20 @@ def _extract_imported_dependencies(
                         jvm_suffixes.add(f"{rel}.kt")
 
         if norm_src.endswith(".py"):
+            is_py_test = (
+                src_base.startswith("test_")
+                or src_base.endswith("_test.py")
+                or norm_src.startswith("tests/")
+                or "/tests/" in norm_src
+            )
+            if is_py_test:
+                # Pytest auto-discovers conftest.py in the test dir and ancestor dirs without explicit imports
+                cur_dir = src_dir
+                while True:
+                    py_conftest_targets.add(f"{cur_dir}/conftest.py" if cur_dir else "conftest.py")
+                    if not cur_dir:
+                        break
+                    cur_dir = os.path.dirname(cur_dir)
             if src_base.startswith("test_") and len(src_base) > len("test_.py"):
                 py_module_suffixes.add(src_base[len("test_") :])
             elif src_base.endswith("_test.py") and len(src_base) > len("_test.py"):
@@ -217,6 +232,8 @@ def _extract_imported_dependencies(
                 ):
                     matched = True
                     break
+        if not matched and norm_fp in py_conftest_targets:
+            matched = True
         if not matched and py_module_suffixes:
             for suffix in py_module_suffixes:
                 if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):

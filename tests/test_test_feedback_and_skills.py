@@ -134,6 +134,20 @@ class TestSamePackageDeltaContext(unittest.TestCase):
         )
         self.assertIn("UNCHANGED SUMMARY", delta["src/main/java/com/other/Unrelated.java"])
 
+    def test_python_failing_test_pulls_in_implicit_pytest_conftest(self):
+        generated = {
+            "tests/conftest.py": "import pytest\n@pytest.fixture\ndef client(): pass\n",
+            "tests/unit/test_tasks.py": "def test_list(client):\n    assert client is not None\n",
+            "src/app/models.py": "class Task:\n    pass\n",
+        }
+        feedback = (
+            "FAILED tests/unit/test_tasks.py::test_list - OperationalError: no such table: tasks"
+        )
+        delta = build_delta_file_context({}, generated, feedback)
+        self.assertEqual(delta["tests/unit/test_tasks.py"], generated["tests/unit/test_tasks.py"])
+        self.assertEqual(delta["tests/conftest.py"], generated["tests/conftest.py"])
+        self.assertIn("UNCHANGED SUMMARY", delta["src/app/models.py"])
+
 
 class TestQADiagnosisHistoryAndStagnationGuard(unittest.TestCase):
     def test_diagnose_failure_includes_prior_attempts_and_sibling_source_files(self):
