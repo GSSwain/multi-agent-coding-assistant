@@ -348,6 +348,9 @@ def _run_isolated_command(
         timeout_msg = f"Command timed out after {timeout_seconds:.0f}s: {' '.join(cmd)}"
         merged_err = f"{stderr}\n{timeout_msg}".strip() if stderr else timeout_msg
         return 124, stdout or "", merged_err, True
+    except BaseException:
+        _kill_process_tree(proc)
+        raise
 
 
 def _split_junit_xml_block(text: str) -> Tuple[str, str]:

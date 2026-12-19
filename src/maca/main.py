@@ -1,8 +1,11 @@
 import argparse
 import os
+import signal
 import subprocess
 import sys
-from typing import Optional
+import threading
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 # Inject package root directory to allow standalone execution
 package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +20,7 @@ from maca.permissions import (  # noqa: E402
     has_workspace_permission,
 )
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
+from maca.task_refiner import format_resume_command  # noqa: E402
 from maca.tech_discovery import is_workspace_empty  # noqa: E402
 
 console = Console()
@@ -360,6 +364,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Clean up .maca/ staging and task metadata directories",
     )
     parser.add_argument(
+        "--resume",
+        default=None,
+        metavar="TASK_ID",
+        help="Resume a specific conversation/task directly by its ID",
+    )
+    parser.add_argument(
         "--ui",
         action="store_true",
         help="Launch the ADK 2 local Web UI for interactive tracing, graph visualization, and debugging",
@@ -393,6 +403,44 @@ def _verify_sandbox_access(repo_path: str) -> None:
         )
 
 
+@contextmanager
+def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
+    """Convert SIGTERM into KeyboardInterrupt on main thread so tasks checkpoint & print resume info."""
+    if not hasattr(signal, "SIGTERM") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handle_sigterm(_signum, _frame):
+        raise KeyboardInterrupt("Task terminated via SIGTERM")
+
+    prev_handler = signal.getsignal(signal.SIGTERM)
+    try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        yield
+    finally:
+        try:
+            signal.signal(signal.SIGTERM, prev_handler)
+        except Exception:
+            pass
+
+
+def resume_task_by_id(
+    orch: Orchestrator,
+    task_id: str,
+    model_override: Optional[str] = None,
+) -> bool:
+    """Look up a conversation/task by ID and resume it directly."""
+    record = orch.task_store.get_task_by_id(task_id)
+    if record is None:
+        console.print(
+            f"[bold red]No conversation/task found matching ID '{task_id}' in {orch.repo_path}.[/bold red]"
+        )
+        return False
+    with _sigterm_as_keyboard_interrupt():
+        orch.resume_task(record, model_override=model_override)
+    return True
+
+
 def _execute_task_prompt(
     orch: Orchestrator,
     intent_classifier: IntentClassifier,
@@ -414,7 +462,8 @@ def _execute_task_prompt(
         )
         active_orch, task_description = _apply_target_input(orch, task_description, target)
 
-    active_orch.run_task(task_description, model_override=model_override)
+    with _sigterm_as_keyboard_interrupt():
+        active_orch.run_task(task_description, model_override=model_override)
 
 
 def _handle_slash_command(
@@ -535,12 +584,36 @@ def main():
         console.print(
             f"[bold green]✓ Cleaned {count} task artifact directories from .maca/[/bold green]"
         )
-        if not args.task:
+        if not args.task and not args.resume:
             return
+
+    if args.resume:
+        try:
+            resume_task_by_id(orch, args.resume, model_override=args.model)
+        except KeyboardInterrupt:
+            tasks = orch.task_store.load_tasks()
+            tid = str(tasks[0].get("task_id") or args.resume) if tasks else args.resume
+            orch.display.show_resume_hint(
+                format_resume_command(tid, orch.repo_path),
+                task_id=tid,
+                reason="Task terminated",
+            )
+        except Exception as exc:
+            console.print(f"[bold red]Error resuming task: {exc}[/bold red]")
+        return
 
     if args.task:
         try:
             _execute_task_prompt(orch, intent_classifier, args.task, args.model)
+        except KeyboardInterrupt:
+            tasks = orch.task_store.load_tasks()
+            if tasks:
+                tid = str(tasks[0].get("task_id") or "")
+                orch.display.show_resume_hint(
+                    format_resume_command(tid, orch.repo_path),
+                    task_id=tid,
+                    reason="Task terminated",
+                )
         except Exception as exc:
             console.print(f"[bold red]Error running task: {exc}[/bold red]")
         return

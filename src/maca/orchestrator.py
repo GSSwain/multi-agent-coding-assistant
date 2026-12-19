@@ -1,7 +1,7 @@
 import os
 from typing import Any, Dict, List, Optional
 
-from maca.adk_runner import HitlHandler, WorkflowRunResult
+from maca.adk_runner import HitlHandler, InterruptHandler, WorkflowRunResult
 from maca.agents.clarifier import ClarifierAgent
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
@@ -96,6 +96,7 @@ class Orchestrator:
         interactive: bool = True,
         auto_approve_spec: bool = False,
         hitl_handler: Optional[HitlHandler] = None,
+        interrupt_handler: Optional[InterruptHandler] = None,
     ) -> WorkflowRunResult:
         """Coordinates the ADK 2 multi-agent workflow for the given coding task."""
         return self.pipeline.execute(
@@ -105,6 +106,7 @@ class Orchestrator:
             interactive=interactive,
             auto_approve_spec=auto_approve_spec,
             hitl_handler=hitl_handler,
+            interrupt_handler=interrupt_handler,
         )
 
     def resume_task(
@@ -116,6 +118,7 @@ class Orchestrator:
         interactive: bool = True,
         auto_approve_spec: bool = False,
         hitl_handler: Optional[HitlHandler] = None,
+        interrupt_handler: Optional[InterruptHandler] = None,
     ) -> WorkflowRunResult:
         """Resume a previously recorded task without classifying the 'continue' prompt."""
         return self.pipeline.resume(
@@ -125,4 +128,5 @@ class Orchestrator:
             interactive=interactive,
             auto_approve_spec=auto_approve_spec,
             hitl_handler=hitl_handler,
+            interrupt_handler=interrupt_handler,
         )

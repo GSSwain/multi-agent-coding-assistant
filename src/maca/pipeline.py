@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from maca.adk_runner import HitlHandler, MacaAdkRunner, WorkflowRunResult
+from maca.adk_runner import HitlHandler, InterruptHandler, MacaAdkRunner, WorkflowRunResult
 from maca.context import TaskContext
 from maca.stages.coding import CodingStage
 from maca.stages.common import build_agent_payload
@@ -68,6 +68,7 @@ class WorkflowPipeline:
         interactive: bool = True,
         auto_approve_spec: bool = False,
         hitl_handler: Optional[HitlHandler] = None,
+        interrupt_handler: Optional[InterruptHandler] = None,
     ) -> WorkflowRunResult:
         """Execute a coding task through the ADK 2 graph workflow."""
         return self.adk_runner.run(
@@ -78,6 +79,7 @@ class WorkflowPipeline:
             interactive=interactive,
             auto_approve_spec=auto_approve_spec,
             hitl_handler=hitl_handler,
+            interrupt_handler=interrupt_handler,
         )
 
     def resume(
@@ -89,6 +91,7 @@ class WorkflowPipeline:
         interactive: bool = True,
         auto_approve_spec: bool = False,
         hitl_handler: Optional[HitlHandler] = None,
+        interrupt_handler: Optional[InterruptHandler] = None,
     ) -> WorkflowRunResult:
         """Resume a previously recorded task via the ADK 2 workflow without re-classifying."""
         task_description = str(task_record["task_description"])
@@ -104,4 +107,5 @@ class WorkflowPipeline:
             interactive=interactive,
             auto_approve_spec=auto_approve_spec,
             hitl_handler=hitl_handler,
+            interrupt_handler=interrupt_handler,
         )

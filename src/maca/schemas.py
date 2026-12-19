@@ -22,6 +22,9 @@ ComplexityLevel = Literal["SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"]
 IntentType = Literal["CONTINUE", "NEW_TASK"]
 QAFixTarget = Literal["CODER", "QA", "BOTH"]
 CodeReviewFindingSeverity = Literal["CRITICAL", "MAJOR", "MINOR", "SUGGESTION"]
+RefinementChangeScope = Literal["MINOR_ADJUSTMENT", "SPEC_UPDATE", "PLAN_PIVOT", "MAJOR_REWRITE"]
+RefinementRestartStage = Literal["plan", "spec", "coder", "qa", "review"]
+RefinementConfidence = Literal["HIGH", "MEDIUM", "LOW"]
 
 _JSON_FENCE_RE = re.compile(r"```(?:json|jsonl)?\s*\n(.*?)\n```", re.IGNORECASE | re.DOTALL)
 
@@ -333,6 +336,133 @@ class ReviewOutput(BaseModel):
         default_factory=list,
         description="Structured list of issues to fix when approved is false.",
     )
+
+
+# ---------------------------------------------------------------------------
+# 7. Task Interrupt & Refinement Delta/Intent Analysis
+# ---------------------------------------------------------------------------
+
+
+class TaskRefinementInput(BaseModel):
+    """Structured input for analyzing user edits or instructions on an interrupted task."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    original_task: str
+    current_stage: str = "started"
+    plan_diff: str = ""
+    spec_diff: str = ""
+    user_instructions: str = ""
+    staged_files: List[str] = Field(default_factory=list)
+    completed_subtasks: List[str] = Field(default_factory=list)
+
+
+class TaskRefinementOutput(BaseModel):
+    """Structured delta & intent analysis guiding how to apply a user's task refinement."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    change_summary: str = Field(
+        default="",
+        description="Concise summary of what changed between the prior plan/spec and user updates.",
+    )
+    inferred_intent: str = Field(
+        default="",
+        description="What the user is trying to achieve with these changes (the underlying intent).",
+    )
+    change_scope: RefinementChangeScope = Field(
+        default="SPEC_UPDATE",
+        description="Scope of impact: MINOR_ADJUSTMENT, SPEC_UPDATE, PLAN_PIVOT, or MAJOR_REWRITE.",
+    )
+    restart_from: RefinementRestartStage = Field(
+        default="coder",
+        description="Workflow stage to resume from: plan, spec, coder, qa, or review.",
+    )
+    affected_files: List[str] = Field(
+        default_factory=list,
+        description="Relative file paths impacted by the refinement.",
+    )
+    obsolete_files: List[str] = Field(
+        default_factory=list,
+        description="Previously staged relative file paths made obsolete by the updated plan/spec.",
+    )
+    updated_task_description: str = Field(
+        default="",
+        description="Updated task description incorporating the user's refined intent.",
+    )
+    plan_update_guidance: str = Field(
+        default="",
+        description="Specific guidance for updating plan.md if needed to stay consistent.",
+    )
+    spec_update_guidance: str = Field(
+        default="",
+        description="Specific guidance for updating spec.md if needed to stay consistent.",
+    )
+    coder_delta_instructions: str = Field(
+        default="",
+        description="Concrete delta instructions for the Coder to apply on top of existing WIP.",
+    )
+    needs_confirmation: bool = Field(
+        default=False,
+        description="True when intent is ambiguous, conflicting, or discards existing work.",
+    )
+    clarifying_questions: List[str] = Field(
+        default_factory=list,
+        description="Targeted questions to double-check with the user before applying changes.",
+    )
+    confidence: RefinementConfidence = Field(
+        default="MEDIUM",
+        description="Confidence in inferred intent: HIGH, MEDIUM, or LOW.",
+    )
+
+    @field_validator("change_scope", mode="before")
+    @classmethod
+    def _coerce_scope(cls, value: Any) -> str:
+        raw = str(value or "SPEC_UPDATE").strip().upper().replace("-", "_").replace(" ", "_")
+        if raw in {"MINOR_ADJUSTMENT", "SPEC_UPDATE", "PLAN_PIVOT", "MAJOR_REWRITE"}:
+            return raw
+        if "MINOR" in raw or "SMALL" in raw or "TWEAK" in raw:
+            return "MINOR_ADJUSTMENT"
+        if "REWRITE" in raw or "MAJOR" in raw or "RESET" in raw:
+            return "MAJOR_REWRITE"
+        if "PLAN" in raw or "PIVOT" in raw:
+            return "PLAN_PIVOT"
+        return "SPEC_UPDATE"
+
+    @field_validator("restart_from", mode="before")
+    @classmethod
+    def _coerce_restart(cls, value: Any) -> str:
+        raw = str(value or "coder").strip().lower()
+        if raw in {"plan", "spec", "coder", "qa", "review"}:
+            return raw
+        if "plan" in raw:
+            return "plan"
+        if "spec" in raw:
+            return "spec"
+        if "qa" in raw or "test" in raw:
+            return "qa"
+        if "review" in raw:
+            return "review"
+        return "coder"
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _coerce_confidence(cls, value: Any) -> str:
+        raw = str(value or "MEDIUM").strip().upper()
+        if raw in {"HIGH", "MEDIUM", "LOW"}:
+            return raw
+        return "MEDIUM"
+
+    @field_validator("affected_files", "obsolete_files", "clarifying_questions", mode="before")
+    @classmethod
+    def _coerce_str_list(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [line.strip("- *").strip() for line in value.splitlines() if line.strip()]
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return [str(value).strip()]
 
 
 # ---------------------------------------------------------------------------

@@ -111,6 +111,35 @@ class TaskStore:
 
         return updated_record
 
+    def get_task_by_id(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Return a task record matching ``task_id`` (exact match first, then unique prefix)."""
+        clean_id = str(task_id or "").strip()
+        if not clean_id:
+            return None
+        tasks = self.load_tasks()
+        for item in tasks:
+            if str(item.get("task_id") or "") == clean_id:
+                return item
+        prefix_matches = [
+            item for item in tasks if str(item.get("task_id") or "").startswith(clean_id)
+        ]
+        if len(prefix_matches) == 1:
+            return prefix_matches[0]
+        return None
+
+    def delete_task(self, task_id: str) -> bool:
+        """Delete a task record by ``task_id`` from memory and `.maca/tasks.json`."""
+        clean_id = str(task_id or "").strip()
+        if not clean_id:
+            return False
+        tasks = self.load_tasks()
+        remaining = [item for item in tasks if str(item.get("task_id") or "") != clean_id]
+        if len(remaining) == len(tasks):
+            return False
+        self._memory_tasks = remaining
+        self._write_disk_tasks(remaining)
+        return True
+
     def get_recent_candidates(self, window_minutes: Optional[float] = None) -> List[Dict[str, Any]]:
         """Return the most recent task(s) within `window_minutes` of the latest task."""
         tasks = self.load_tasks()

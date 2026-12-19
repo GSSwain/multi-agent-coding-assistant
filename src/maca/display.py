@@ -312,3 +312,104 @@ class OrchestratorDisplay:
                     border_style="green",
                 )
             )
+
+    def show_task_interrupted(
+        self,
+        *,
+        task_id: Optional[str],
+        task_name: str,
+        task_description: str,
+        stage: str,
+        plan_path: Optional[str] = None,
+        spec_path: Optional[str] = None,
+        staged_count: int = 0,
+    ) -> None:
+        lines = [
+            f"[bold white]Task:[/bold white] {task_description}",
+            f"[bold white]Task ID:[/bold white] {task_id or 'pending'} | [bold white]Stage:[/bold white] {stage} | [bold white]Staged Files:[/bold white] {staged_count}",
+        ]
+        if plan_path:
+            lines.append(f"[bold white]Plan File:[/bold white] {plan_path}")
+        if spec_path:
+            lines.append(f"[bold white]Spec File:[/bold white] {spec_path}")
+        lines.append(
+            "\n[cyan]Options:[/cyan] [bold green]refine[/bold green] (update plan/spec or give instructions) | "
+            "[bold yellow]continue[/bold yellow] (resume as-is) | [bold red]stop[/bold red] (pause or discard WIP)"
+        )
+        self.console.print(
+            Panel(
+                "\n".join(lines),
+                title="[bold yellow]Task Execution Paused (Interrupted)[/bold yellow]",
+                border_style="yellow",
+            )
+        )
+
+    def show_refinement_analysis(
+        self,
+        analysis: Any,
+        *,
+        plan_diff_stats: tuple[int, int] = (0, 0),
+        spec_diff_stats: tuple[int, int] = (0, 0),
+    ) -> None:
+        lines = [
+            f"[bold white]Detected Delta:[/bold white] {getattr(analysis, 'change_summary', '')}",
+            f"[bold white]Understood Intent:[/bold white] {getattr(analysis, 'inferred_intent', '')}",
+            f"[bold white]Scope:[/bold white] [bold cyan]{getattr(analysis, 'change_scope', 'SPEC_UPDATE')}[/bold cyan] | "
+            f"[bold white]Resume From:[/bold white] [bold green]{getattr(analysis, 'restart_from', 'coder')}[/bold green] | "
+            f"[bold white]Confidence:[/bold white] {getattr(analysis, 'confidence', 'MEDIUM')}",
+        ]
+        diff_parts = []
+        if plan_diff_stats != (0, 0):
+            diff_parts.append(f"plan.md (+{plan_diff_stats[0]}/-{plan_diff_stats[1]})")
+        if spec_diff_stats != (0, 0):
+            diff_parts.append(f"spec.md (+{spec_diff_stats[0]}/-{spec_diff_stats[1]})")
+        if diff_parts:
+            lines.append("[bold white]Artifact Diffs:[/bold white] " + ", ".join(diff_parts))
+        affected = list(getattr(analysis, "affected_files", []) or [])
+        if affected:
+            lines.append("[bold white]Affected Files:[/bold white] " + ", ".join(affected[:8]))
+        obsolete = list(getattr(analysis, "obsolete_files", []) or [])
+        if obsolete:
+            lines.append(
+                "[bold red]Obsolete Staged Files to Remove:[/bold red] " + ", ".join(obsolete[:8])
+            )
+        questions = list(getattr(analysis, "clarifying_questions", []) or [])
+        if questions:
+            lines.append("\n[bold yellow]Double-Check Questions:[/bold yellow]")
+            for idx, q in enumerate(questions, start=1):
+                lines.append(f"  {idx}. {q}")
+        self.console.print(
+            Panel(
+                "\n".join(lines),
+                title="[bold cyan]Refinement Delta & Intent Analysis[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+
+    def show_resume_hint(
+        self,
+        resume_command: str,
+        *,
+        task_id: Optional[str] = None,
+        reason: str = "Task paused",
+    ) -> None:
+        id_line = f"[bold white]Task ID:[/bold white] {task_id}\n" if task_id else ""
+        self.console.print(
+            Panel(
+                f"[bold yellow]{reason}.[/bold yellow]\n"
+                f"{id_line}"
+                f"[bold white]Resume Command:[/bold white] [bold green]{resume_command}[/bold green]",
+                title="[bold cyan]Resume Later[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+
+    def show_wip_cleaned(self, task_name: str, removed_path: Optional[str] = None) -> None:
+        detail = f" ({removed_path})" if removed_path else ""
+        self.console.print(
+            Panel(
+                f"[bold green]Task stopped and WIP cleaned up for '{task_name}'{detail}.[/bold green]",
+                title="[bold yellow]WIP Cleaned Up[/bold yellow]",
+                border_style="yellow",
+            )
+        )
