@@ -130,6 +130,42 @@ class TestWebAccessTool(unittest.TestCase):
         self.assertIn("Intro", md)
         self.assertIn("Hello", md)
 
+    def test_rust_authoritative_domains_and_catalog(self):
+        from maca.agents.research_registry import _TECH_CATALOG, _identify_technologies
+        from maca.tools.web_access import is_authoritative_url
+
+        for url in (
+            "https://docs.rs/axum/latest/axum/",
+            "https://rust-lang.org/",
+            "https://www.rust-lang.org/tools/install",
+            "https://rust-lang.github.io/rustup/overrides.html",
+            "https://rustup.rs/",
+            "https://tokio.rs/tokio/tutorial",
+            "https://serde.rs/derive.html",
+            "https://actix.rs/docs/",
+            "https://rocket.rs/guide/",
+        ):
+            self.assertTrue(is_authoritative_url(url), f"Expected authoritative URL: {url}")
+
+        self.assertEqual(_TECH_CATALOG["axum"][2], "https://docs.rs/axum")
+        self.assertIn("tokio", _TECH_CATALOG)
+        self.assertIn("serde", _TECH_CATALOG)
+        self.assertIn("tower-http", _TECH_CATALOG)
+        self.assertIn("uuid", _TECH_CATALOG)
+
+        query = (
+            "Create a Rust REST API with Axum, Tokio, Serde, and tower-http.\n"
+            "- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
+            "gradlew, package.json, pyproject.toml, src/...) directly at the root."
+        )
+        detected = _identify_technologies(query, {"project_type": "greenfield"})
+        self.assertIn("rust", detected)
+        self.assertIn("axum", detected)
+        self.assertIn("tokio", detected)
+        self.assertIn("serde", detected)
+        self.assertIn("tower-http", detected)
+        self.assertNotIn("gradle", detected)
+
 
 if __name__ == "__main__":
     unittest.main()

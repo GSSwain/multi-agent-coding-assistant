@@ -30,6 +30,27 @@ _TIn = TypeVar("_TIn", bound=BaseModel)
 _TOut = TypeVar("_TOut", bound=BaseModel)
 _TResult = TypeVar("_TResult")
 
+ANTI_HALLUCINATION_DIRECTIVE = (
+    "STRICT GROUNDING & HONESTY POLICY:\n"
+    "- NEVER hallucinate, guess, or invent package/crate versions, toolchain component names, "
+    "library APIs, CLI flags, config keys, file paths, or command outputs.\n"
+    "- Use ONLY facts verified from the workspace, provided context, tool output, or official "
+    "verified documentation.\n"
+    "- If required information, dependencies, APIs, or a valid approach cannot be verified and "
+    "you cannot find a safe way forward, DO NOT fabricate a workaround — explicitly state what "
+    "is unknown or blocked and ask the user for clarification or help."
+)
+
+
+def apply_grounding_policy(system_instruction: str) -> str:
+    """Append the shared anti-hallucination and ask-for-help policy to an agent system prompt."""
+    base = (system_instruction or "").rstrip()
+    if "STRICT GROUNDING & HONESTY POLICY:" in base:
+        return base
+    if not base:
+        return ANTI_HALLUCINATION_DIRECTIVE
+    return f"{base}\n\n{ANTI_HALLUCINATION_DIRECTIVE}"
+
 
 class BaseAgent(abc.ABC):
     def __init__(
@@ -212,15 +233,16 @@ class BaseAgent(abc.ABC):
         task_description: str = "",
         files: Optional[Iterable[str]] = None,
     ) -> str:
-        """Append dynamically detected stack guidance to ``base_instruction`` when available."""
+        """Append dynamically detected stack guidance and grounding policy to ``base_instruction``."""
+        grounded = apply_grounding_policy(base_instruction)
         skill_block = self._render_tech_skills(
             role,
             task_description=task_description,
             files=files,
         )
         if not skill_block:
-            return base_instruction
-        return f"{base_instruction.rstrip()}\n\n{skill_block}"
+            return grounded
+        return f"{grounded.rstrip()}\n\n{skill_block}"
 
     def _is_detected_skill(
         self,

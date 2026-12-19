@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.agents.research_registry import _extract_json_block
 from maca.clarifier import FrameworkBootstrapClarifier
 from maca.knowledge_store import normalize_tech_key
@@ -132,7 +132,7 @@ class ClarifierAgent(BaseAgent):
         self.last_bootstrap_research: Optional[Dict[str, Any]] = None
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        return apply_grounding_policy(
             "You are an expert Software Architecture Clarifier Agent in a multi-agent coding system.\n"
             "Your job is to analyze the user's task to determine if it involves bootstrapping, "
             "scaffolding, or initializing a new project or application framework "

@@ -845,7 +845,7 @@ class TestBuildSystemCompleteness(unittest.TestCase):
 
         rust_req = get_build_system_requirements(language="Rust")
         self.assertIn("Cargo.toml", rust_req["required_files"])
-        self.assertIn("rust-toolchain.toml", rust_req["required_files"])
+        self.assertNotIn("rust-toolchain.toml", rust_req["required_files"])
 
     def test_mock_spring_boot_scaffolding_includes_wrappers_and_uses_context_versions(self):
         prompt = (

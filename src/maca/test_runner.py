@@ -90,6 +90,10 @@ _GO_PKG_OK_RE = re.compile(r"^ok\s+\S+\s+", re.MULTILINE)
 _GO_PKG_FAIL_RE = re.compile(r"^FAIL\s+\S+\s+", re.MULTILINE)
 _GO_FAIL_LINE_RE = re.compile(r"^\s*\S+_test\.go:\d+:")
 _GO_TEST_FUNC_RE = re.compile(r"^\s*func\s+(?:Test|Benchmark|Example|Fuzz)\w*\s*\(", re.MULTILINE)
+_CARGO_TEST_SUMMARY_RE = re.compile(
+    r"test result:\s*(?:ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed;\s*(\d+)\s+ignored;",
+    re.IGNORECASE,
+)
 _JUNIT_TESTSUITE_RE = re.compile(r"<testsuite\b([^>]+)>", re.IGNORECASE)
 _XML_ATTR_RE = re.compile(r"\b(tests|failures|errors|skipped)\s*=\s*['\"](\d+)['\"]", re.IGNORECASE)
 _JUNIT_TESTCASE_RE = re.compile(
@@ -106,6 +110,12 @@ _GRADLE_JUNIT_PLATFORM_HINT = (
     'Add `testRuntimeOnly("org.junit.platform:junit-platform-launcher")` (Kotlin DSL) or '
     "`testRuntimeOnly 'org.junit.platform:junit-platform-launcher'` (Groovy DSL) to "
     "dependencies alongside `useJUnitPlatform()`."
+)
+_RUSTUP_TOOLCHAIN_HINT = (
+    "[Rustup Toolchain Hint] `cargo` failed while syncing a toolchain or component declared in "
+    "`rust-toolchain.toml`. Remove `rust-toolchain.toml` so Cargo uses the installed local "
+    'toolchain (prefer `rust-version` in `Cargo.toml`), or set `channel = "stable"` with only '
+    "valid rustup components (e.g. `rustfmt`, `clippy`)."
 )
 
 _SPEC_TEST_CMD_RE = re.compile(
@@ -295,6 +305,13 @@ def _run_isolated_command(
     env["PYTHONIOENCODING"] = "utf-8"
     if cmd and os.path.basename(str(cmd[0])).lower() in ("uv", "uv.exe"):
         env.pop("VIRTUAL_ENV", None)
+
+    ca_bundle = (
+        env.get("SSL_CERT_FILE") or env.get("CURL_CA_BUNDLE") or env.get("REQUESTS_CA_BUNDLE") or ""
+    ).strip()
+    if ca_bundle and os.path.isfile(ca_bundle):
+        env.setdefault("CARGO_HTTP_CAINFO", ca_bundle)
+        env.setdefault("RUSTUP_USE_CURL", "1")
 
     extra_paths = [str(cwd)]
     src_dir = cwd / "src"
@@ -622,6 +639,13 @@ def _parse_test_counts(output: str) -> Tuple[int, int, int, int]:
             int(m_err.group(1)) if m_err else 0,
             int(m_skip.group(1)) if m_skip else 0,
         )
+
+    cargo_matches = _CARGO_TEST_SUMMARY_RE.findall(output)
+    if cargo_matches:
+        passed = sum(int(p) for p, _, _ in cargo_matches)
+        failed = sum(int(f) for _, f, _ in cargo_matches)
+        skipped = sum(int(s) for _, _, s in cargo_matches)
+        return passed + failed + skipped, failed, 0, skipped
 
     m_p = _PYTEST_PASSED_RE.search(output)
     m_f = _PYTEST_FAILED_RE.search(output)
@@ -1090,6 +1114,23 @@ def _run_language_build_gate(
             )
             if b_rc == 0 and not b_to:
                 return build_cmd_str, None
+            diag_err = b_err
+            if tool == "cargo" and (sandbox / "rust-toolchain.toml").is_file():
+                combined_err = f"{b_out}\n{b_err}".lower()
+                if any(
+                    marker in combined_err
+                    for marker in (
+                        "syncing channel updates",
+                        "rust-toolchain",
+                        "does not contain component",
+                        "unknown component",
+                    )
+                ):
+                    diag_err = (
+                        f"{b_err}\n\n{_RUSTUP_TOOLCHAIN_HINT}".strip()
+                        if b_err
+                        else _RUSTUP_TOOLCHAIN_HINT
+                    )
             return build_cmd_str, BuildTestResult(
                 compiled=False,
                 built=False,
@@ -1098,10 +1139,10 @@ def _run_language_build_gate(
                 build_command=build_cmd_str,
                 exit_code=b_rc,
                 stdout=b_out,
-                stderr=b_err,
+                stderr=diag_err,
                 timed_out=b_to,
                 duration_seconds=time.monotonic() - t0,
-                summary=f"{label} failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
+                summary=f"{label} failed (exit {b_rc}): {(diag_err or b_out).strip()[:300]}",
             )
 
     if (sandbox / "pyproject.toml").is_file():

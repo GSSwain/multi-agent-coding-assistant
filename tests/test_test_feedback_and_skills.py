@@ -358,6 +358,106 @@ class TestModularTechSkills(unittest.TestCase):
             self.assertNotIn("SetPathValue", coder._build_system_instruction())
             self.assertIn("junit-platform-launcher", qa._build_test_gen_system_instruction())
 
+    def test_cargo_test_count_parsing_and_rustup_hint_and_ca_propagation(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from maca.test_runner import (
+            _parse_test_counts,
+            _run_isolated_command,
+            _run_language_build_gate,
+        )
+
+        cargo_out = (
+            "running 3 tests\n"
+            "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n\n"
+            "running 5 tests\n"
+            "test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+        self.assertEqual(_parse_test_counts(cargo_out), (9, 1, 0, 1))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            ca_file = sandbox / "proxy-ca.pem"
+            ca_file.write_text("DUMMY CA", encoding="utf-8")
+            (sandbox / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            (sandbox / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8"
+            )
+
+            captured_env: dict[str, str] = {}
+
+            class _FakeProc:
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    return "ok", ""
+
+            def _fake_popen(cmd, **kwargs):
+                captured_env.update(kwargs.get("env") or {})
+                return _FakeProc()
+
+            with (
+                mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(ca_file)}, clear=False),
+                mock.patch("maca.test_runner.subprocess.Popen", side_effect=_fake_popen),
+            ):
+                os.environ.pop("CARGO_HTTP_CAINFO", None)
+                os.environ.pop("RUSTUP_USE_CURL", None)
+                _run_isolated_command(["cargo", "check"], cwd=sandbox, timeout_seconds=10.0)
+            self.assertEqual(captured_env.get("CARGO_HTTP_CAINFO"), str(ca_file))
+            self.assertEqual(captured_env.get("RUSTUP_USE_CURL"), "1")
+
+            with (
+                mock.patch("maca.test_runner.shutil.which", return_value="/usr/bin/cargo"),
+                mock.patch(
+                    "maca.test_runner._run_isolated_command",
+                    return_value=(1, "", "info: syncing channel updates for 1.100.1", False),
+                ),
+            ):
+                _cmd, failure = _run_language_build_gate(sandbox, "", 30.0, 0.0)
+            self.assertIsNotNone(failure)
+            assert failure is not None
+            self.assertIn("[Rustup Toolchain Hint]", failure.stderr)
+
+    def test_all_agents_inject_anti_hallucination_and_ask_for_help_policy(self):
+        from maca.agents.base import ANTI_HALLUCINATION_DIRECTIVE, apply_grounding_policy
+        from maca.agents.clarifier import ClarifierAgent
+        from maca.agents.coder import SimpleCoderAgent
+        from maca.agents.researcher import ResearcherAgent
+        from maca.tech_discovery import TechDiscoveryAgent
+
+        mock_client = mock.MagicMock()
+        agents = [
+            ClarifierAgent(mock_client),
+            PlannerAgent(mock_client),
+            SpecAgent(mock_client),
+            SimpleCoderAgent("SimpleCoder", mock_client),
+            SpecCoderAgent("SpecCoder", mock_client),
+            CodeCompletionVerifierAgent(mock_client),
+            QAEngineerAgent(mock_client),
+            ReviewerAgent(mock_client),
+            ResearcherAgent(mock_client),
+            TechDiscoveryAgent(mock_client),
+        ]
+        for agent in agents:
+            sys_inst = agent._build_system_instruction()
+            self.assertIn(
+                "STRICT GROUNDING & HONESTY POLICY:",
+                sys_inst,
+                f"{type(agent).__name__} missing grounding policy",
+            )
+            self.assertIn("NEVER hallucinate", sys_inst)
+            self.assertIn("ask the user for clarification or help", sys_inst)
+
+        # Idempotent when applied twice
+        sample = agents[0]._build_system_instruction()
+        self.assertEqual(
+            apply_grounding_policy(sample).count("STRICT GROUNDING & HONESTY POLICY:"),
+            1,
+        )
+        self.assertIn("NEVER hallucinate", ANTI_HALLUCINATION_DIRECTIVE)
+
 
 if __name__ == "__main__":
     unittest.main()

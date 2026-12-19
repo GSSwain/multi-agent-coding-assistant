@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from maca import maca_config as config
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.knowledge_store import normalize_tech_key
 
 REPO_TECH_FILENAME = "repo-tech.md"
@@ -607,7 +607,7 @@ class TechDiscoveryAgent(BaseAgent):
             if allow_file_request
             else "Return ONLY the final discovery JSON object (do NOT return need_files):\n"
         )
-        return (
+        return apply_grounding_policy(
             "You are MACA's Repository Tech Discovery Agent.\n"
             "Analyze the workspace snapshot (file extensions & counts, build/config files, "
             "and project documentation such as AGENTS.md, CLAUDE.md, GEMINI.md, README.md) to determine "
