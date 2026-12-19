@@ -51,8 +51,10 @@ MODEL_QWEN_3B: str = "qwen2.5-coder:3b"
 NAMED_MODEL_OVERRIDES: Tuple[str, ...] = ("local", "gemma", "qwen", "phi", "gemini", "claude")
 
 # Microsoft Phi catalog tags
+MODEL_PHI_REASONING_PLUS: str = "phi4-reasoning:plus"
 MODEL_PHI_REASONING_14B: str = "phi4-reasoning:14b"
 MODEL_PHI_14B: str = "phi4:14b"
+MODEL_PHI_MINI_REASONING: str = "phi4-mini-reasoning:3.8b"
 MODEL_PHI_MINI: str = "phi4-mini:3.8b"
 
 SUPPORTED_LOCAL_FAMILIES: Tuple[str, ...] = ("auto", "gemma", "qwen", "phi")
@@ -126,7 +128,12 @@ LOCAL_MODEL_PROFILES: Tuple[LocalModelProfile, ...] = (
     LocalModelProfile(
         family="phi",
         display_name="Microsoft Phi Reasoning",
-        tag_prefixes=("phi4-reasoning", "phi-4-reasoning"),
+        tag_prefixes=(
+            "phi4-reasoning",
+            "phi-4-reasoning",
+            "phi4-mini-reasoning",
+            "phi-4-mini-reasoning",
+        ),
         supports_think=True,
     ),
     LocalModelProfile(
@@ -316,10 +323,10 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             tier=">36GB",
             min_effective_gb=36.0,
             strict_greater=True,
-            model=MODEL_PHI_REASONING_14B,
+            model=MODEL_PHI_REASONING_PLUS,
             num_ctx=65536,
-            quality_rank=82,
-            match_prefixes=("phi4-reasoning", "phi-4-reasoning"),
+            quality_rank=84,
+            match_prefixes=("phi4-reasoning:plus", "phi4-reasoning", "phi-4-reasoning"),
         ),
         LocalModelTier(
             family="phi",
@@ -339,17 +346,17 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             model=MODEL_PHI_14B,
             num_ctx=MIN_NUM_CTX,
             quality_rank=65,
-            match_prefixes=("phi4:14b", "phi4:latest"),
+            match_prefixes=("phi4:14b", "phi4:latest", "phi4-reasoning"),
         ),
         LocalModelTier(
             family="phi",
             tier="8-10GB",
             min_effective_gb=8.0,
             strict_greater=False,
-            model=MODEL_PHI_MINI,
+            model=MODEL_PHI_MINI_REASONING,
             num_ctx=MIN_NUM_CTX,
-            quality_rank=45,
-            match_prefixes=("phi4-mini",),
+            quality_rank=46,
+            match_prefixes=("phi4-mini-reasoning", "phi4-mini"),
         ),
         LocalModelTier(
             family="phi",
@@ -359,7 +366,7 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             model=MODEL_PHI_MINI,
             num_ctx=MIN_NUM_CTX,
             quality_rank=30,
-            match_prefixes=("phi4-mini",),
+            match_prefixes=("phi4-mini", "phi4-mini-reasoning"),
         ),
     ),
 }
