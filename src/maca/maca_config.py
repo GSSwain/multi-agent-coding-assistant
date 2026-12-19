@@ -333,6 +333,17 @@ QA_MAX_ATTEMPTS: int = _parse_int_env(os.environ.get("MACA_QA_MAX_ATTEMPTS"), 5)
 if QA_MAX_ATTEMPTS <= 0:
     QA_MAX_ATTEMPTS = 5
 
+# Automatic bounded recovery on transient LLM timeouts / transport failures
+AUTO_RESUME_MAX_RETRIES: int = max(
+    0, _parse_int_env(os.environ.get("MACA_AUTO_RESUME_MAX_RETRIES"), 2)
+)
+AUTO_RESUME_BACKOFF_SECONDS: float = max(
+    0.0, _parse_float_env(os.environ.get("MACA_AUTO_RESUME_BACKOFF_SECONDS"), 3.0)
+)
+AUTO_RESUME_TIMEOUT_STEP_SECONDS: float = max(
+    0.0, _parse_float_env(os.environ.get("MACA_AUTO_RESUME_TIMEOUT_STEP_SECONDS"), 60.0)
+)
+
 
 def validate_config(complexity, selected_agent=None):
     """Validate that the selected agent has the required configuration.

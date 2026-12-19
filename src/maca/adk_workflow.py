@@ -382,6 +382,16 @@ def classify_and_route_node(ctx: Context):
         )
         if resuming_record:
             _restore_resume_context(tc, resuming_record)
+        prior_tc_raw = ctx.state.get("task_context")
+        if isinstance(prior_tc_raw, dict):
+            if prior_tc_raw.get("auto_recoveries"):
+                tc.auto_recoveries = list(prior_tc_raw["auto_recoveries"])
+            if prior_tc_raw.get("model_calls") and not tc.model_calls:
+                tc.model_calls = list(prior_tc_raw["model_calls"])
+                tc.agent_runs = dict(prior_tc_raw.get("agent_runs") or {})
+                tc.attempt_history = list(prior_tc_raw.get("attempt_history") or [])
+                tc.stage_timings = dict(prior_tc_raw.get("stage_timings") or {})
+                tc._refresh_execution_stats()
 
         if resuming_record and resuming_record.get("complexity"):
             complexity = str(resuming_record["complexity"])
@@ -890,6 +900,7 @@ _POST_CODING_RESUME_STAGES = frozenset(
         "refined_review",
     }
 )
+_REVIEW_RESUME_STAGES = frozenset({"qa_passed", "staged", "reviewed"})
 
 
 def _reload_staged_files_for_resume(
@@ -931,11 +942,27 @@ def _reload_staged_files_for_resume(
         return {}, {}
 
     file_blocks = rt.orchestrator.workspace.compute_file_blocks(reloaded, repo_files_content)
+    skip_direct_to_review = (
+        resumed_stage in _REVIEW_RESUME_STAGES
+        and not str(ctx.state.get("skip_to_stage") or "").strip()
+    )
+    if skip_direct_to_review:
+        ctx.state["skip_to_stage"] = "review"
+        if isinstance(task_record, dict) and isinstance(task_record.get("qa_report"), dict):
+            saved_qa = dict(task_record["qa_report"])
+            if not tc.qa_report:
+                tc.qa_report = saved_qa
+            if not ctx.state.get("qa_report"):
+                ctx.state["qa_report"] = saved_qa
+
+    skip_note = (
+        "skipping directly to Reviewer" if skip_direct_to_review else "skipping re-generation"
+    )
     rt.orchestrator.display.show_step_header(
         "Step 2: Resuming with staged implementation...",
         subtitle=(
             f"Reloaded {len(reloaded)} staged file(s) from "
-            f".maca/{tc.task_name}/staging (skipping re-generation)"
+            f".maca/{tc.task_name}/staging ({skip_note})"
         ),
     )
     tc.refresh_todo_status()
@@ -1199,7 +1226,12 @@ def verify_completion_node(ctx: Context):
         if skip_to_stage in ("qa", "review") and generated_files:
             if skip_to_stage == "qa":
                 ctx.state["skip_to_stage"] = ""
-            _sync_checkpoint(ctx, rt, stage="verified", tc=tc)
+            _sync_checkpoint(
+                ctx,
+                rt,
+                stage="qa_passed" if skip_to_stage == "review" else "verified",
+                tc=tc,
+            )
             yield Event(
                 actions=EventActions(route="done"),
                 output={"stage": "verified_skipped", "is_done": True, "attempt": attempt},

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import os
+import socket
+import urllib.error
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
@@ -63,6 +66,7 @@ class WorkflowRunResult:
     events_count: int = 0
     hitl_interrupts: List[Dict[str, Any]] = field(default_factory=list)
     refinements: List[Dict[str, Any]] = field(default_factory=list)
+    auto_recoveries: List[Dict[str, Any]] = field(default_factory=list)
     state: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -580,6 +584,151 @@ def create_session_service(
     return SqliteSessionService(db_path=db_path)
 
 
+_TRANSIENT_EXC_TYPES = (
+    TimeoutError,
+    socket.timeout,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+    http.client.RemoteDisconnected,
+    http.client.IncompleteRead,
+)
+
+_NON_TRANSIENT_MARKERS = (
+    "invalid api key",
+    "api key not valid",
+    "authentication failed",
+    "unauthorized",
+    "forbidden",
+    "permission denied",
+    "model not found",
+    "not found",
+    "invalid model",
+    "bad request",
+)
+
+_TRANSIENT_MARKERS = (
+    "ollama http request timed out",
+    "read timed out",
+    "timed out",
+    "request timeout",
+    "connection reset",
+    "remote end closed connection",
+    "incomplete read",
+    "http error 429",
+    "http error 500",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "service unavailable",
+    "too many requests",
+    "rate limit",
+    "temporarily unavailable",
+)
+
+
+def is_transient_llm_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` (or its cause chain) is a transient LLM timeout/transport error."""
+    chain: List[BaseException] = []
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen and len(chain) < 12:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = cur.__cause__ or cur.__context__
+
+    # Fail fast on permanent auth, permission, config, or 4xx client errors (except 408/429)
+    for err in chain:
+        if isinstance(err, PermissionError):
+            return False
+        if isinstance(err, urllib.error.HTTPError):
+            code = int(getattr(err, "code", 0) or 0)
+            if 400 <= code < 500 and code not in (408, 429):
+                return False
+        msg_l = str(err).lower()
+        if any(marker in msg_l for marker in _NON_TRANSIENT_MARKERS):
+            return False
+
+    for err in chain:
+        if isinstance(err, _TRANSIENT_EXC_TYPES):
+            return True
+        if isinstance(err, urllib.error.HTTPError):
+            code = int(getattr(err, "code", 0) or 0)
+            if code in (408, 429) or 500 <= code < 600:
+                return True
+        if isinstance(err, urllib.error.URLError):
+            reason = getattr(err, "reason", None)
+            if isinstance(reason, _TRANSIENT_EXC_TYPES):
+                return True
+        msg_l = str(err).lower()
+        if any(marker in msg_l for marker in _TRANSIENT_MARKERS):
+            return True
+
+    return False
+
+
+def _apply_timeout_bump(base_timeout: float, base_explicit: Optional[float], attempt: int) -> float:
+    """Progressively increase Ollama timeout for an auto-recovery attempt."""
+    step = max(0.0, float(getattr(config, "AUTO_RESUME_TIMEOUT_STEP_SECONDS", 60.0)))
+    baseline = max(float(base_timeout or 0.0), float(base_explicit or 0.0))
+    bumped = baseline + step * max(1, attempt)
+    config.OLLAMA_TIMEOUT_SECONDS = bumped
+    config.OLLAMA_TIMEOUT_EXPLICIT = bumped
+    return bumped
+
+
+def _record_auto_recovery_event(
+    orch: Any,
+    cp: Optional[WorkflowCheckpoint],
+    *,
+    attempt: int,
+    max_retries: int,
+    error_msg: str,
+    backoff_seconds: float,
+    timeout_seconds: float,
+) -> Dict[str, Any]:
+    """Persist and display a transient-error auto-recovery checkpoint event."""
+    stage = (cp.stage if cp is not None and cp.stage else "start").strip()
+    event: Dict[str, Any] = {
+        "attempt": attempt,
+        "max_retries": max_retries,
+        "stage": stage,
+        "error": error_msg[:400],
+        "backoff_seconds": round(backoff_seconds, 2),
+        "timeout_seconds": round(timeout_seconds, 1),
+    }
+    if cp is not None and isinstance(cp.task_context_dict, dict):
+        history = cp.task_context_dict.get("auto_recoveries")
+        if not isinstance(history, list):
+            history = []
+        history.append(dict(event))
+        cp.task_context_dict["auto_recoveries"] = history
+
+    if cp is not None and cp.task_name and not config.SANDBOX_READ_ONLY:
+        if cp.generated_files:
+            orch.workspace.flush_to_staging(cp.task_name, cp.generated_files)
+        try:
+            orch.workspace.record_task_progress(
+                cp.task_name,
+                "auto_recovery",
+                {
+                    "status": "AUTO_RECOVERING",
+                    **event,
+                    "files": list(cp.generated_files.keys()),
+                },
+                task_description=cp.task_description,
+            )
+        except OSError:
+            pass
+
+    console.print(
+        f"[bold yellow]Transient LLM error at stage '{stage}': {error_msg[:180]}\n"
+        f"Auto-recovering from checkpoint (retry {attempt}/{max_retries}, "
+        f"backoff={backoff_seconds:.1f}s, ollama_timeout={timeout_seconds:.0f}s)...[/bold yellow]"
+    )
+    return event
+
+
 def _extract_event_text(event: Any) -> Optional[str]:
     """Return text output carried by an ADK runner event, or None if absent."""
     if event.output is not None and isinstance(event.output, str):
@@ -950,6 +1099,10 @@ class MacaAdkRunner:
         events_count = 0
         hitl_interrupts: List[Dict[str, Any]] = []
         refinements: List[Dict[str, Any]] = []
+        auto_recoveries: List[Dict[str, Any]] = []
+        auto_recovery_attempts = 0
+        orig_ollama_timeout = config.OLLAMA_TIMEOUT_SECONDS
+        orig_ollama_explicit = config.OLLAMA_TIMEOUT_EXPLICIT
         final_response = ""
         invocation_id = ""
         last_session_id = ""
@@ -1068,13 +1221,62 @@ class MacaAdkRunner:
                     current_state["maca_run_id"] = run_id
                     current_state["task_description"] = active_task
                     continue
-                except Exception:
+                except Exception as exc:
                     cp_err = get_workflow_checkpoint(run_id)
+                    max_retries = max(0, int(getattr(config, "AUTO_RESUME_MAX_RETRIES", 2)))
+                    if is_transient_llm_error(exc) and auto_recovery_attempts < max_retries:
+                        auto_recovery_attempts += 1
+                        backoff_s = (
+                            max(0.0, float(getattr(config, "AUTO_RESUME_BACKOFF_SECONDS", 3.0)))
+                            * auto_recovery_attempts
+                        )
+                        bumped_timeout = _apply_timeout_bump(
+                            orig_ollama_timeout, orig_ollama_explicit, auto_recovery_attempts
+                        )
+                        if cp_err is not None and (
+                            cp_err.task_id
+                            or cp_err.task_name
+                            or cp_err.complexity
+                            or cp_err.plan
+                            or cp_err.spec
+                            or cp_err.generated_files
+                        ):
+                            _ensure_checkpoint_identity(
+                                self.orch, cp_err, active_task, model_override
+                            )
+                        rec_event = _record_auto_recovery_event(
+                            self.orch,
+                            cp_err,
+                            attempt=auto_recovery_attempts,
+                            max_retries=max_retries,
+                            error_msg=str(exc),
+                            backoff_seconds=backoff_s,
+                            timeout_seconds=bumped_timeout,
+                        )
+                        auto_recoveries.append(rec_event)
+                        if backoff_s > 0:
+                            await asyncio.sleep(backoff_s)
+                        if cp_err is not None and (
+                            cp_err.complexity
+                            or cp_err.plan
+                            or cp_err.spec
+                            or cp_err.generated_files
+                        ):
+                            next_extra = _build_resume_state_from_checkpoint(cp_err)
+                            current_state.update(next_extra)
+                            current_state["maca_run_id"] = run_id
+                            current_state["task_description"] = active_task
+                        continue
+
                     if cp_err is not None and (cp_err.task_id or cp_err.task_name):
                         _ensure_checkpoint_identity(self.orch, cp_err, active_task, model_override)
-                        _persist_paused_checkpoint(
-                            self.orch, cp_err, reason="Task aborted due to an error"
+                        reason = (
+                            f"Transient LLM failure persisted after {auto_recovery_attempts} "
+                            f"auto-recovery attempt(s)"
+                            if auto_recovery_attempts > 0
+                            else "Task aborted due to an error"
                         )
+                        _persist_paused_checkpoint(self.orch, cp_err, reason=reason)
                     raise
 
                 break
@@ -1104,9 +1306,12 @@ class MacaAdkRunner:
                 events_count=events_count,
                 hitl_interrupts=hitl_interrupts,
                 refinements=refinements,
+                auto_recoveries=auto_recoveries,
                 state=final_state,
             )
         finally:
+            config.OLLAMA_TIMEOUT_SECONDS = orig_ollama_timeout
+            config.OLLAMA_TIMEOUT_EXPLICIT = orig_ollama_explicit
             rt_final = get_workflow_runtime(run_id)
             if rt_final is not None:
                 self._last_checkpoint = rt_final.checkpoint
