@@ -487,5 +487,142 @@ class TestModularTechSkills(unittest.TestCase):
         self.assertIn("NEVER hallucinate", ANTI_HALLUCINATION_DIRECTIVE)
 
 
+class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
+    def test_parse_test_counts_vitest_jest_and_node_test(self):
+        vitest_ansi = (
+            " \x1b[32m✓\x1b[39m tests/api.test.ts (15 tests) 42ms\n"
+            " \x1b[2mTest Files \x1b[22m \x1b[1m\x1b[32m2 passed\x1b[39m\x1b[22m (2)\n"
+            " \x1b[2m     Tests \x1b[22m \x1b[1m\x1b[32m15 passed\x1b[39m\x1b[22m (15)\n"
+        )
+        self.assertEqual(_parse_test_counts(vitest_ansi), (15, 0, 0, 0))
+
+        jest_out = "Test Suites: 1 failed, 1 passed, 2 total\nTests:       2 failed, 10 passed, 1 skipped, 13 total\n"
+        self.assertEqual(_parse_test_counts(jest_out), (13, 2, 0, 1))
+
+        node_out = "# tests 8\n# pass 7\n# fail 1\n# skipped 0\n"
+        self.assertEqual(_parse_test_counts(node_out), (8, 1, 0, 0))
+
+    def test_node_sandbox_runs_npm_install_and_tsc_noemit(self):
+        import os
+
+        from maca.test_runner import _run_node_build_gate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            (sandbox / "package.json").write_text(
+                '{"name": "demo", "devDependencies": {"vitest": "^3.0.0", "typescript": "^5.0.0"}}',
+                encoding="utf-8",
+            )
+            (sandbox / "tsconfig.json").write_text(
+                '{"compilerOptions": {"strict": true}}',
+                encoding="utf-8",
+            )
+
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd, *, cwd, timeout_seconds=60.0):
+                seen_cmds.append(list(cmd))
+                if cmd[0] == "npm":
+                    bin_dir = cwd / "node_modules" / ".bin"
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    tsc_name = "tsc.cmd" if os.name == "nt" else "tsc"
+                    (bin_dir / tsc_name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    return 0, "added 10 packages", "", False
+                return 0, "", "", False
+
+            with (
+                mock.patch(
+                    "maca.test_runner.shutil.which",
+                    side_effect=lambda name: f"/usr/bin/{name}" if name == "npm" else None,
+                ),
+                mock.patch("maca.test_runner._run_isolated_command", side_effect=fake_run),
+            ):
+                compile_cmd, build_cmd, failure = _run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+            self.assertIsNone(failure)
+            self.assertEqual(compile_cmd, "tsc --noEmit")
+            self.assertIn("npm install --no-audit --no-fund --prefer-offline", build_cmd)
+            self.assertIn("tsc --noEmit", build_cmd)
+            self.assertEqual(len(seen_cmds), 2)
+            self.assertEqual(seen_cmds[0][:2], ["npm", "install"])
+            self.assertTrue(seen_cmds[1][0].endswith(("tsc", "tsc.cmd")))
+            self.assertEqual(seen_cmds[1][1], "--noEmit")
+
+    def test_node_sandbox_symlinks_unchanged_brownfield_node_modules(self):
+        from maca.test_runner import _run_node_build_gate
+
+        with tempfile.TemporaryDirectory() as repo_tmp, tempfile.TemporaryDirectory() as sb_tmp:
+            repo_root = Path(repo_tmp)
+            sandbox = Path(sb_tmp)
+            pkg = '{"name": "bf", "dependencies": {"express": "^5.0.0"}}'
+            (repo_root / "package.json").write_text(pkg, encoding="utf-8")
+            (repo_root / "node_modules" / "express").mkdir(parents=True)
+            (sandbox / "package.json").write_text(pkg, encoding="utf-8")
+
+            with mock.patch("maca.test_runner._run_isolated_command") as mock_run:
+                _, build_cmd, failure = _run_node_build_gate(
+                    sandbox, "", 60.0, 0.0, repo_path=str(repo_root)
+                )
+
+            self.assertIsNone(failure)
+            self.assertIn("symlink(node_modules)", build_cmd)
+            self.assertTrue((sandbox / "node_modules" / "express").is_dir())
+            mock_run.assert_not_called()
+
+    def test_node_sandbox_surfaces_npm_install_and_tsc_failures(self):
+        from maca.test_runner import _run_node_build_gate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            (sandbox / "package.json").write_text(
+                '{"name": "bad", "dependencies": {"zod": "^99.0.0"}}',
+                encoding="utf-8",
+            )
+            with (
+                mock.patch("maca.test_runner.shutil.which", return_value="/usr/bin/npm"),
+                mock.patch(
+                    "maca.test_runner._run_isolated_command",
+                    return_value=(
+                        1,
+                        "",
+                        "npm error ETARGET No matching version found for zod@^99.0.0",
+                        False,
+                    ),
+                ),
+            ):
+                _, _, failure = _run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+            assert failure is not None
+            self.assertFalse(failure.built)
+            self.assertFalse(failure.tests_passed)
+            self.assertIn("ETARGET", failure.stderr)
+
+    def test_multi_module_junit_xml_reports_and_failures(self):
+        from maca.test_runner import _extract_junit_xml_failures, _parse_junit_xml_reports
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            mod_a = sandbox / "core" / "target" / "surefire-reports"
+            mod_b = sandbox / "web" / "target" / "surefire-reports"
+            mod_a.mkdir(parents=True)
+            mod_b.mkdir(parents=True)
+            (mod_a / "TEST-example.CoreTest.xml").write_text(
+                '<testsuite tests="4" failures="0" errors="0" skipped="1"></testsuite>',
+                encoding="utf-8",
+            )
+            (mod_b / "TEST-example.WebTest.xml").write_text(
+                '<testsuite tests="3" failures="1" errors="0" skipped="0">'
+                '<testcase classname="example.WebTest" name="testGuest">'
+                '<failure message="expected 200 but got 500">AssertionError</failure>'
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(_parse_junit_xml_reports(sandbox), (7, 1, 0, 1))
+            failures_text = _extract_junit_xml_failures(sandbox)
+            self.assertIn("WebTest > testGuest", failures_text)
+            self.assertIn("expected 200 but got 500", failures_text)
+
+
 if __name__ == "__main__":
     unittest.main()
