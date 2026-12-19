@@ -131,7 +131,9 @@ For OS secret-storage instructions (Linux `secret-tool`, Windows Credential Mana
 export GEMINI_API_KEY="your-gemini-api-key"
 export CLAUDE_API_KEY="your-claude-api-key"
 
-# Optional model, timeout, token budget, and knowledge cache overrides
+# Optional Ollama endpoint, model, UI bind host, timeout, token budget, and knowledge cache overrides
+export OLLAMA_API_URL="http://localhost:11434"      # Or OLLAMA_HOST; auto-probes host.docker.internal / host.containers.internal in containers
+export MACA_UI_HOST="127.0.0.1"                     # Set to 0.0.0.0 inside devcontainers for port forwarding
 export GEMINI_MODEL="gemini-4-hydrogen"
 export GEMINI_COMPLEX_MODEL="gemini-4-neon"
 export GEMINI_TIMEOUT_SECONDS="120"
@@ -153,7 +155,16 @@ export GOOGLE_SEARCH_CX="your-search-engine-id"     # Optional Google Programmab
 export MACA_RESEARCHER_GOOGLE_SEARCH_ENABLED="true" # Enable Google Search official-docs discovery & URL following
 ```
 
-### 5. Local Build, Tests & Static Analysis
+### 5. Dev Containers & GitHub Codespaces
+
+MACA includes a ready-to-use [.devcontainer/devcontainer.json](.devcontainer/devcontainer.json) (Python 3.12, `uv`, `git`, `pre-commit`, host Ollama access, ADK Web UI port forwarding on `8000`, and a persistent Docker volume mounted at `~/.maca/`):
+
+- **Host Ollama from a container:** Start Ollama on the host listening on all interfaces (`OLLAMA_HOST=0.0.0.0:11434 ollama serve`, or enable "Expose Ollama to the network" in Ollama Desktop). Inside the devcontainer, MACA connects via `OLLAMA_API_URL=http://host.docker.internal:11434` (or auto-probes `host.docker.internal:11434` / `host.containers.internal:11434` on Docker/Podman), bypasses `HTTP_PROXY` for host/sidecar Ollama endpoints, respects Linux cgroup v1/v2 memory limits for local runs, and avoids rejecting or down-sizing models already served by a host/remote Ollama server.
+- **Cloud APIs in containers:** Forward `GEMINI_API_KEY` / `CLAUDE_API_KEY` from the host via `remoteEnv` (already wired in `.devcontainer/devcontainer.json`) or GitHub Codespaces secrets—see [docs/keys_setup.md](docs/keys_setup.md#5-dev-containers--github-codespaces).
+- **Persistent state:** `~/.maca/` (`permissions.json`, `local_model.env`, `knowledge/`) is backed by a named volume so approvals and cached docs survive container rebuilds.
+- **ADK Web UI port forwarding:** `.devcontainer/devcontainer.json` sets `MACA_UI_HOST=0.0.0.0` and forwards port `8000`, or run `uv run maca --ui --ui-host 0.0.0.0 --ui-port 8000`.
+
+### 6. Local Build, Tests & Static Analysis
 
 MACA enforces **Ruff** (lint + format via `pre-commit`), **Mypy**, **Bandit**, **unittest**, **output quality evals**, and **live Ollama E2E** locally and in GitHub Actions on Linux, Windows, and Intel macOS (`macos-15-intel`). All three OS jobs retain the real E2E gate using Gemma 4 E4B Q4_0 4-bit `gemma4:e4b-it-qat`; model and runner labels are configurable via the `MACA_CI_OLLAMA_MODEL*` and `MACA_CI_OLLAMA_RUNNER*` repository variables. The shared Ollama release pin is `.github/ollama-version`; CI and local setup scripts read it. Local setup reports the CI pin and detected local version, reuses a working Ollama installation without updating it, and installs the pin only when no usable local installation or running service exists. Update local Ollama manually from [ollama.com/download](https://ollama.com/download). The weekly `Update Ollama version` workflow checks upstream each Monday and opens a PR when a newer stable release exists. It runs Linux, macOS, and Windows CI against the PR and squash-merges it only when all three pass; it can also be started manually. Binary caches are OS-specific, while the model cache is shared across OSes to avoid tripling its cache footprint. Cache misses fall back to downloading the pinned binary and pulling the model, so caches only improve speed and are not required for correctness. Warm runners with the pinned Ollama version and model already available skip redundant installation and model downloads. Superseded PR runs are cancelled, and E2E logs report timings for Ollama readiness, model check/pull, model warmup, and MACA generation. Each E2E job is bounded to 35 minutes, with MACA generation limited to 25 minutes. CI sets `OLLAMA_TIMEOUT_SECONDS=300` and ties `OLLAMA_TIMEOUT_NO_THINK` to it, giving no-thinking requests the same 300-second allowance instead of their 180-second default.
 
@@ -190,6 +201,7 @@ uv run maca continue                                            # Browse all pre
 uv run maca continue <task_id>                                  # Resume a specific conversation directly by ID
 uv run maca --resume <task_id>                                  # Resume a specific conversation directly by ID flag
 uv run maca --clean                                             # Prune .maca/ task artifacts
+uv run maca --ui --ui-host 127.0.0.1 --ui-port 8000             # Launch ADK 2 Web UI (use --ui-host 0.0.0.0 in containers)
 uv run maca-eval                                                # Live output quality evals (local Gemma by default)
 uv run maca-eval --model gemini                                 # Live output quality evals on Gemini
 ```

@@ -11,6 +11,11 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
+from maca.container_env import (
+    LOOPBACK_HOSTS,
+    normalize_ollama_url,
+    should_bypass_proxy_for_ollama_url,
+)
 from maca.local_model_selector import LocalModelProfile, resolve_local_model_profile
 from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
 from maca.models.usage import ModelUsage, estimate_usage
@@ -27,7 +32,7 @@ logger = logging.getLogger(__name__)
 _CONTEXT_WINDOW_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
 _KNOWLEDGE_CUTOFF_CACHE: Dict[Tuple[str, str], Optional[str]] = {}
 _NUM_CTX_PATTERN = re.compile(r"\bnum_ctx\s+(\d+)\b")
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_HOSTS = LOOPBACK_HOSTS
 _PROXY_ENV_VARS = (
     "HTTP_PROXY",
     "http_proxy",
@@ -112,15 +117,17 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def open_ollama_url(req: urllib.request.Request, timeout: float) -> Any:
-    """Open an Ollama HTTP request, skipping proxies for loopback hosts.
+    """Open an Ollama HTTP request, skipping proxies for loopback and container-host targets.
 
-    Matches the ``ollama`` CLI (Go ``net/http``) convention so local
-    ``http://localhost:11434`` calls work even when ``HTTP_PROXY`` is set,
-    while remote ``OLLAMA_HOST`` URLs still respect configured proxies.
+    Matches the ``ollama`` CLI (Go ``net/http``) convention so local loopback calls
+    (``localhost``/``127.0.0.1``) and devcontainer host/sidecar endpoints
+    (``host.docker.internal``, ``host.containers.internal``, or single-label
+    container sidecar hosts like ``ollama``) work even when ``HTTP_PROXY`` is set,
+    while remote external/corporate URLs still respect configured proxies.
     """
     has_proxy_env = any(bool(os.environ.get(var, "").strip()) for var in _PROXY_ENV_VARS)
     is_real_urlopen = getattr(urllib.request.urlopen, "__module__", "") == "urllib.request"
-    if has_proxy_env and is_real_urlopen and _is_loopback_url(req.full_url):
+    if has_proxy_env and is_real_urlopen and should_bypass_proxy_for_ollama_url(req.full_url):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return opener.open(req, timeout=timeout)
     return urllib.request.urlopen(req, timeout=timeout)
@@ -303,7 +310,7 @@ class LocalOllamaClient:
     """Profile-aware local LLM client backed by Ollama (Gemma, Qwen, Phi, and other open models)."""
 
     def __init__(self, model: Optional[str] = None):
-        self.url = config.OLLAMA_API_URL
+        self.url = normalize_ollama_url(config.OLLAMA_API_URL)
         self.model = (model if model is not None else config.OLLAMA_MODEL).strip()
         self.profile: LocalModelProfile = resolve_local_model_profile(self.model)
         self.family: str = self.profile.family

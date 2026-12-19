@@ -56,7 +56,23 @@ printf "%s\n" "export CLAUDE_API_KEY=\"\$(security find-generic-password -a \"\$
 source ~/.zshenv
 ```
 
-## 5. Verify
+## 5. Dev Containers & GitHub Codespaces
+OS keyrings (`secret-tool`, macOS Keychain, Windows Credential Manager) are not available inside headless Linux containers. Inject keys via environment forwarding or platform secrets instead of committing `.env` files:
+
+- **VS Code / JetBrains / DevPod (`.devcontainer/devcontainer.json`):** Export `GEMINI_API_KEY` and `CLAUDE_API_KEY` in your host shell (loaded from your host keyring as shown above) before opening the devcontainer. The repository's `.devcontainer/devcontainer.json` forwards them automatically via `remoteEnv`:
+  ```json
+  "remoteEnv": {
+    "GEMINI_API_KEY": "${localEnv:GEMINI_API_KEY}",
+    "CLAUDE_API_KEY": "${localEnv:CLAUDE_API_KEY}",
+    "GOOGLE_SEARCH_API_KEY": "${localEnv:GOOGLE_SEARCH_API_KEY}",
+    "GOOGLE_SEARCH_CX": "${localEnv:GOOGLE_SEARCH_CX}"
+  }
+  ```
+- **GitHub Codespaces:** Add `GEMINI_API_KEY` and `CLAUDE_API_KEY` under **Settings → Codespaces → Secrets** (or repository Codespaces secrets); they are injected directly into the container environment.
+- **Persistent `~/.maca/` state:** Mount a named volume to `/home/<user>/.maca` (configured by default in `.devcontainer/devcontainer.json`) so `~/.maca/permissions.json`, `~/.maca/local_model.env`, and `~/.maca/knowledge/` persist across container rebuilds.
+
+## 6. Verify
 - **Linux:** `secret-tool lookup service maca key GEMINI_API_KEY >/dev/null && echo "OK (${#GEMINI_API_KEY} chars)"`
 - **Windows:** `(Get-StoredCredential -Target "GEMINI_API_KEY") -ne $null; "Len: $($env:GEMINI_API_KEY.Length)"`
 - **macOS:** `security find-generic-password -a "$USER" -s "GEMINI_API_KEY" -w >/dev/null && echo "OK (${#GEMINI_API_KEY} chars)"`
+- **Dev Container / Codespaces:** `[ -n "$GEMINI_API_KEY" ] && echo "OK (${#GEMINI_API_KEY} chars)"`

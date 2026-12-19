@@ -17,6 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from maca.container_env import (
+    detect_cgroup_memory_limit_bytes,
+    is_remote_ollama_url,
+    normalize_ollama_url,
+    resolve_ollama_api_url,
+)
+
 OS_HEADROOM_GB: float = 10.0
 MIN_SUPPORTED_MEMORY_GB: float = 6.0
 RECOMMENDED_MIN_MEMORY_GB: float = 8.0
@@ -486,17 +493,37 @@ def _detect_sysctl_memory_bytes() -> Optional[int]:
     return None
 
 
-def detect_total_memory_gb() -> Optional[float]:
-    """Detect total system physical memory in GiB across Windows, Linux, and Unix."""
+def detect_total_memory_gb(
+    *,
+    proc_meminfo: Path = Path("/proc/meminfo"),
+    cgroup_v2_path: Path = Path("/sys/fs/cgroup/memory.max"),
+    cgroup_v1_path: Path = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+    proc_self_cgroup: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> Optional[float]:
+    """Detect effective system/container memory in GiB across Windows, Linux, and Unix.
+
+    On Linux containers, respects cgroup v2 (`memory.max`) and cgroup v1
+    (`memory.limit_in_bytes`) caps by taking ``min(host_memory, cgroup_limit)``.
+    """
     mem_bytes: Optional[int] = None
     if os.name == "nt" or sys.platform == "win32":
         mem_bytes = _detect_windows_memory_bytes()
     else:
-        mem_bytes = _detect_proc_meminfo_bytes()
+        mem_bytes = _detect_proc_meminfo_bytes(proc_meminfo)
         if mem_bytes is None:
             mem_bytes = _detect_sysconf_memory_bytes()
         if mem_bytes is None:
             mem_bytes = _detect_sysctl_memory_bytes()
+
+        cgroup_limit = detect_cgroup_memory_limit_bytes(
+            cgroup_v2_path=cgroup_v2_path,
+            cgroup_v1_path=cgroup_v1_path,
+            proc_self_cgroup=proc_self_cgroup,
+            cgroup_root=cgroup_root,
+        )
+        if cgroup_limit is not None:
+            mem_bytes = min(mem_bytes, cgroup_limit) if mem_bytes is not None else cgroup_limit
 
     if mem_bytes is None or mem_bytes <= 0:
         return None
@@ -514,11 +541,17 @@ def list_installed_ollama_models(
     api_url: Optional[str] = None,
     timeout: float = 2.0,
 ) -> List[str]:
-    """Return installed model tags from local Ollama ``/api/tags`` (empty list on error)."""
-    base_url = (api_url or os.environ.get("OLLAMA_API_URL", "http://localhost:11434")).rstrip("/")
+    """Return installed model tags from Ollama ``/api/tags`` (empty list on error)."""
+    from maca.models.local_gemma import open_ollama_url
+
+    base_url = (
+        normalize_ollama_url(api_url)
+        if api_url
+        else resolve_ollama_api_url(probe_container_hosts=True, probe_timeout=min(timeout, 0.5))
+    ).rstrip("/")
     try:
         req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_ollama_url(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         models = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(models, list):
@@ -574,6 +607,7 @@ def _select_tier(
     *,
     family: str = DEFAULT_LOCAL_FAMILY,
     installed_models: Optional[Sequence[str]] = None,
+    remote_ollama: bool = False,
 ) -> LocalModelSelection:
     """Select the optimal local model tier and context window for host RAM & family."""
     requested_family = _normalize_family(family)
@@ -582,6 +616,88 @@ def _select_tier(
         effective_family, LOCAL_MODEL_CATALOG[DEFAULT_LOCAL_FAMILY]
     )
     smallest_tier = catalog_tiers[-1]
+
+    # When targeting a remote/host Ollama server (e.g. host.docker.internal from a
+    # devcontainer), the container's local memory limit does not constrain the Ollama host.
+    if remote_ollama:
+        total_rounded_opt = (
+            round(float(total_memory_gb), 2) if total_memory_gb is not None else None
+        )
+        budget_opt = (
+            round(max(0.0, total_rounded_opt - headroom_gb), 2)
+            if total_rounded_opt is not None
+            else 0.0
+        )
+        if installed_models:
+            remote_match = _match_installed_tier(installed_models, float("inf"), requested_family)
+            if remote_match is not None:
+                matched_tier, matched_tag = remote_match
+                return LocalModelSelection(
+                    total_memory_gb=total_rounded_opt,
+                    os_headroom_gb=headroom_gb,
+                    model_budget_gb=budget_opt,
+                    model=matched_tag,
+                    num_ctx=matched_tier.num_ctx,
+                    kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+                    flash_attention=DEFAULT_FLASH_ATTENTION,
+                    tier=f"remote:{matched_tier.tier}",
+                    reason=(
+                        f"Remote/host Ollama server: selected already-installed model {matched_tag} "
+                        f"({matched_tier.family}) without capping by local container RAM."
+                    ),
+                    overridden=False,
+                    supported=True,
+                    family=matched_tier.family,
+                )
+            # Fall back to the first installed tag matching the requested family (or any tag).
+            cleaned_installed = [str(m).strip() for m in installed_models if str(m).strip()]
+            if cleaned_installed:
+                chosen_remote = cleaned_installed[0]
+                if requested_family != "auto":
+                    for candidate_tag in cleaned_installed:
+                        if resolve_local_model_profile(candidate_tag).family == requested_family:
+                            chosen_remote = candidate_tag
+                            break
+                profile = resolve_local_model_profile(chosen_remote)
+                return LocalModelSelection(
+                    total_memory_gb=total_rounded_opt,
+                    os_headroom_gb=headroom_gb,
+                    model_budget_gb=budget_opt,
+                    model=chosen_remote,
+                    num_ctx=DEFAULT_OVERRIDE_NUM_CTX,
+                    kv_cache_type=profile.default_kv_cache_type,
+                    flash_attention=profile.default_flash_attention,
+                    tier="remote_installed",
+                    reason=(
+                        f"Remote/host Ollama server: selected installed model {chosen_remote} "
+                        "without capping by local container RAM."
+                    ),
+                    overridden=False,
+                    supported=True,
+                    family=profile.family,
+                )
+
+        if total_rounded_opt is None or (
+            total_rounded_opt - (headroom_gb - OS_HEADROOM_GB) < MIN_SUPPORTED_MEMORY_GB
+        ):
+            return LocalModelSelection(
+                total_memory_gb=total_rounded_opt,
+                os_headroom_gb=headroom_gb,
+                model_budget_gb=budget_opt,
+                model=smallest_tier.model,
+                num_ctx=smallest_tier.num_ctx,
+                kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+                flash_attention=DEFAULT_FLASH_ATTENTION,
+                tier="remote_default",
+                reason=(
+                    f"Remote/host Ollama server configured; container memory limit does not "
+                    f"constrain host inference. Defaulting to {smallest_tier.model} "
+                    f"({effective_family}) with {smallest_tier.num_ctx // 1024}K context."
+                ),
+                overridden=False,
+                supported=True,
+                family=effective_family,
+            )
 
     if total_memory_gb is None:
         return LocalModelSelection(
@@ -680,6 +796,8 @@ def select_local_model(
     family: Optional[str] = None,
     installed_models: Optional[Sequence[str]] = None,
     probe_installed: bool = False,
+    ollama_url: Optional[str] = None,
+    remote_ollama: Optional[bool] = None,
 ) -> LocalModelSelection:
     """Choose the best local Ollama model across supported open families for available RAM."""
     effective_headroom = round(max(0.0, float(headroom_gb)), 2)
@@ -688,19 +806,30 @@ def select_local_model(
     else:
         detected_memory = float(total_memory_gb)
 
+    resolved_url = (
+        normalize_ollama_url(ollama_url)
+        if ollama_url
+        else resolve_ollama_api_url(probe_container_hosts=False)
+    )
+    is_remote = is_remote_ollama_url(resolved_url) if remote_ollama is None else bool(remote_ollama)
+
     resolved_family = _normalize_family(family)
     should_probe = probe_installed or os.environ.get(
         "MACA_PROBE_INSTALLED_MODELS", ""
     ).strip().lower() in ("1", "true", "yes", "on")
     discovered_installed = installed_models
-    if should_probe and discovered_installed is None:
-        discovered_installed = list_installed_ollama_models()
+    if (should_probe or is_remote) and discovered_installed is None:
+        discovered_installed = list_installed_ollama_models(
+            api_url=resolved_url,
+            timeout=1.5 if is_remote and not should_probe else 2.0,
+        )
 
     tier_selection = _select_tier(
         detected_memory,
         effective_headroom,
         family=resolved_family,
         installed_models=discovered_installed,
+        remote_ollama=is_remote,
     )
 
     override_clean = (override_model or "").strip()
@@ -875,7 +1004,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--probe-installed",
         action="store_true",
-        help="Query local Ollama /api/tags and prefer the best fitting already-installed model.",
+        help="Query Ollama /api/tags and prefer the best fitting already-installed model.",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default=None,
+        help="Ollama HTTP API base URL (overrides OLLAMA_API_URL / OLLAMA_HOST).",
     )
     parser.add_argument(
         "--memory-gb",
@@ -917,6 +1051,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         override_model=override_model,
         family=args.family,
         probe_installed=args.probe_installed,
+        ollama_url=args.ollama_url,
     )
 
     if args.write_config and selection.supported:

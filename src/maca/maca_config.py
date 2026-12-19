@@ -2,6 +2,7 @@ import math
 import os
 from typing import Any, Optional, Tuple
 
+from maca.container_env import resolve_ollama_api_url
 from maca.local_model_selector import (
     OS_HEADROOM_GB,
     LocalModelSelection,
@@ -42,7 +43,7 @@ def get_google_search_cx() -> str:
     return os.environ.get("GOOGLE_SEARCH_CX", "").strip()
 
 
-def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
+def _resolve_ollama_settings(ollama_url: Optional[str] = None) -> Tuple[str, int, str, bool]:
     """Resolve local Ollama model and runtime settings.
 
     Precedence:
@@ -67,7 +68,11 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     def _get_selection() -> LocalModelSelection:
         nonlocal selection
         if selection is None:
-            selection = select_local_model(headroom_gb=headroom_gb, family=preferred_family)
+            selection = select_local_model(
+                headroom_gb=headroom_gb,
+                family=preferred_family,
+                ollama_url=ollama_url,
+            )
         return selection
 
     model = (
@@ -107,14 +112,15 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     return model, num_ctx, kv_cache_type, flash_attention
 
 
-OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://localhost:11434")
+_PERSISTED_LOCAL_MODEL_CONFIG = load_local_model_config()
+OLLAMA_API_URL = resolve_ollama_api_url(persisted=_PERSISTED_LOCAL_MODEL_CONFIG)
 LOCAL_MODEL_FAMILY = (
     os.environ.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
-    or load_local_model_config().get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
+    or _PERSISTED_LOCAL_MODEL_CONFIG.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
     or "auto"
 )
 OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KV_CACHE_TYPE, OLLAMA_FLASH_ATTENTION = (
-    _resolve_ollama_settings()
+    _resolve_ollama_settings(ollama_url=OLLAMA_API_URL)
 )
 
 OLLAMA_THINK: Optional[ThinkingLevel] = parse_thinking_level(os.environ.get("OLLAMA_THINK"))

@@ -484,14 +484,27 @@ def run_maca_ollama_e2e(
     return task_dir, greet_path
 
 
+def _default_ollama_url() -> str:
+    try:
+        from maca.container_env import resolve_ollama_api_url
+
+        return resolve_ollama_api_url(probe_container_hosts=True)
+    except Exception:
+        return (
+            os.environ.get("OLLAMA_API_URL")
+            or os.environ.get("OLLAMA_HOST")
+            or "http://localhost:11434"
+        )
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Gate on live Ollama readiness and run real MACA E2E code generation validation."
     )
     parser.add_argument(
         "--ollama-url",
-        default=os.environ.get("OLLAMA_API_URL", "http://localhost:11434"),
-        help="Ollama HTTP API base URL (default: $OLLAMA_API_URL or http://localhost:11434).",
+        default=_default_ollama_url(),
+        help="Ollama HTTP API base URL (default: $OLLAMA_API_URL, $OLLAMA_HOST, container host, or http://localhost:11434).",
     )
     parser.add_argument(
         "--model",

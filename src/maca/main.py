@@ -385,29 +385,48 @@ def _ensure_workspace_permission(repo_path: str) -> bool:
     return True
 
 
+def _default_ui_host() -> str:
+    """Return the default bind host for ``maca --ui`` (``MACA_UI_HOST`` or ``127.0.0.1``)."""
+    return os.environ.get("MACA_UI_HOST", "").strip() or "127.0.0.1"
+
+
 def launch_adk_web_ui(
     repo_path: str,
     allowed_directory: Optional[str] = None,
     port: int = 8000,
+    host: Optional[str] = None,
 ) -> int:
     """Launch ADK 2's local Web UI for interactive tracing, graph inspection, and debugging."""
     agents_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bind_host = (host or "").strip() or _default_ui_host()
+    display_host = "127.0.0.1" if bind_host in ("::", ".".join(("0", "0", "0", "0"))) else bind_host
     env = os.environ.copy()
     env["MACA_REPO_PATH"] = os.path.abspath(repo_path)
     if allowed_directory:
         env["MACA_ALLOWED_DIR"] = allowed_directory
 
+    bind_note = f" (bound to {bind_host}:{port})" if bind_host != display_host else ""
     console.print(
         Panel(
             f"[bold cyan]Starting Google ADK 2 Local Dev UI[/bold cyan]\n"
-            f"URL: [bold green]http://127.0.0.1:{port}[/bold green] (select agent [bold]maca[/bold])\n"
+            f"URL: [bold green]http://{display_host}:{port}[/bold green]{bind_note} (select agent [bold]maca[/bold])\n"
             f"Target Workspace: {os.path.abspath(repo_path)}\n"
             f"Trace DB: {os.path.join(os.path.abspath(repo_path), '.maca', 'traces.db')}",
             title="[bold white]MACA ADK 2 Local UI[/bold white]",
             border_style="cyan",
         )
     )
-    cmd = [sys.executable, "-m", "google.adk.cli", "web", "--port", str(port), agents_dir]
+    cmd = [
+        sys.executable,
+        "-m",
+        "google.adk.cli",
+        "web",
+        "--host",
+        bind_host,
+        "--port",
+        str(port),
+        agents_dir,
+    ]
     proc = subprocess.run(cmd, env=env, check=False)
     return int(proc.returncode)
 
@@ -461,6 +480,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--ui",
         action="store_true",
         help="Launch the ADK 2 local Web UI for interactive tracing, graph visualization, and debugging",
+    )
+    parser.add_argument(
+        "--ui-host",
+        default=_default_ui_host(),
+        help=(
+            "Bind host for the ADK 2 local Web UI when --ui is specified "
+            "(default: $MACA_UI_HOST or 127.0.0.1; use 0.0.0.0 inside containers for port forwarding)"
+        ),
     )
     parser.add_argument(
         "--ui-port",
@@ -675,6 +702,7 @@ def main():
                 repo_path=args.repo,
                 allowed_directory=args.allowed_dir,
                 port=args.ui_port,
+                host=args.ui_host,
             )
         )
 

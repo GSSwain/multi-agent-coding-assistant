@@ -1,0 +1,55 @@
+{
+  "name": "MACA Development",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+  "runArgs": [
+    "--add-host=host.docker.internal:host-gateway"
+  ],
+  "mounts": [
+    "source=maca-user-state-${devcontainerId},target=/home/vscode/.maca,type=volume"
+  ],
+  "containerEnv": {
+    "OLLAMA_API_URL": "http://host.docker.internal:11434",
+    "MACA_UI_HOST": "0.0.0.0",
+    "UV_LINK_MODE": "copy",
+    "PYTHONUTF8": "1"
+  },
+  "remoteEnv": {
+    "GEMINI_API_KEY": "${localEnv:GEMINI_API_KEY}",
+    "CLAUDE_API_KEY": "${localEnv:CLAUDE_API_KEY}",
+    "GOOGLE_SEARCH_API_KEY": "${localEnv:GOOGLE_SEARCH_API_KEY}",
+    "GOOGLE_SEARCH_CX": "${localEnv:GOOGLE_SEARCH_CX}",
+    "OLLAMA_MODEL": "${localEnv:OLLAMA_MODEL}"
+  },
+  "forwardPorts": [
+    8000
+  ],
+  "portsAttributes": {
+    "8000": {
+      "label": "MACA ADK Web UI",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "ms-python.mypy-type-checker"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "${containerWorkspaceFolder}/.venv/bin/python",
+        "python.terminal.activateEnvironment": true,
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+          }
+        }
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}

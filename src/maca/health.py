@@ -5,6 +5,12 @@ import urllib.request
 from typing import Any, Callable, Dict, Type
 
 from maca import maca_config as config
+from maca.container_env import (
+    CONTAINER_OLLAMA_CANDIDATES,
+    is_remote_ollama_url,
+    is_running_in_container,
+    normalize_ollama_url,
+)
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
 
@@ -65,13 +71,32 @@ class BackendHealthService:
     def _detect_ollama(gemma_url: str, gemma_model: str) -> str:
         from maca.models.local_gemma import open_ollama_url
 
+        base_url = normalize_ollama_url(gemma_url).rstrip("/")
         try:
-            req = urllib.request.Request(f"{gemma_url}/api/tags", method="GET")
+            req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
             with open_ollama_url(req, timeout=2) as res:
                 if res.status in (200, 204):
                     return f"ONLINE (Ollama HTTP - {gemma_model})"
         except Exception:
             pass
+
+        # When targeting a non-loopback host/sidecar Ollama server, do not fall back to
+        # local process inspection inside the container.
+        if is_remote_ollama_url(base_url):
+            return f"OFFLINE (Ollama Unreachable at {base_url})"
+
+        # Inside a container, fall back to host gateway aliases if loopback failed.
+        if is_running_in_container():
+            for candidate in CONTAINER_OLLAMA_CANDIDATES:
+                cand_base = normalize_ollama_url(candidate).rstrip("/")
+                try:
+                    req = urllib.request.Request(f"{cand_base}/api/tags", method="GET")
+                    with open_ollama_url(req, timeout=1.5) as res:
+                        if res.status in (200, 204):
+                            config.OLLAMA_API_URL = cand_base
+                            return f"ONLINE (Ollama HTTP - {gemma_model} @ {cand_base})"
+                except Exception:
+                    pass
 
         ollama_exe = shutil.which("ollama") or "ollama"
         try:
