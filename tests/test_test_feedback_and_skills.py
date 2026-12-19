@@ -420,6 +420,34 @@ class TestModularTechSkills(unittest.TestCase):
             assert failure is not None
             self.assertIn("[Rustup Toolchain Hint]", failure.stderr)
 
+    def test_extract_concise_failure_output_preserves_rust_test_panics_over_cargo_noise(self):
+        from maca.test_runner import extract_concise_failure_output
+
+        rust_stdout = (
+            "running 2 tests\n"
+            "test test_health ... ok\n"
+            "test test_create_task ... FAILED\n\n"
+            "failures:\n\n"
+            "---- test_create_task stdout ----\n"
+            "thread 'test_create_task' panicked at tests/integration_tests.rs:42:9:\n"
+            "assertion `left == right` failed\n"
+            "  left: 400\n"
+            " right: 201\n\n"
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+        noisy_stderr = (
+            "\n".join(f"   Compiling dep_{i} v1.0.{i}" for i in range(120))
+            + "\n"
+            + "\n".join(f"warning: unused import `Foo{i}` in src/main.rs:{i}" for i in range(60))
+            + "\nerror: test failed, to rerun pass `--test integration_tests`\n"
+        )
+        concise = extract_concise_failure_output(rust_stdout, noisy_stderr, max_chars=1500)
+        self.assertNotIn("Compiling dep_50", concise)
+        self.assertIn("test_create_task", concise)
+        self.assertIn("panicked at tests/integration_tests.rs:42:9", concise)
+        self.assertIn("left: 400", concise)
+        self.assertIn("right: 201", concise)
+
     def test_all_agents_inject_anti_hallucination_and_ask_for_help_policy(self):
         from maca.agents.base import ANTI_HALLUCINATION_DIRECTIVE, apply_grounding_policy
         from maca.agents.clarifier import ClarifierAgent

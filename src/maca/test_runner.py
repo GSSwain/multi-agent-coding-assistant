@@ -393,6 +393,12 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "[error] re-run maven using the -x",
         "[error] for more information about the errors",
         "[error] [help ",
+        "compiling ",
+        "downloading ",
+        "downloaded ",
+        "updating ",
+        "locking ",
+        "fetching ",
     )
     kept: List[str] = []
     for line in non_xml_raw.splitlines():
@@ -425,6 +431,13 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "org.springframework.dao.",
         "assertionerror:",
         "--- fail:",
+        "---- ",
+        "panicked at",
+        "assertion ",
+        "left:",
+        "right:",
+        "test result: failed",
+        "failures:",
     )
     excerpts: List[str] = []
     seen_excerpts: set[str] = set()
@@ -435,7 +448,7 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
             if compact_line not in seen_excerpts:
                 seen_excerpts.add(compact_line)
                 excerpts.append(compact_line)
-                if len(excerpts) >= 12:
+                if len(excerpts) >= 24:
                     break
     if excerpts:
         prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
