@@ -1,15 +1,40 @@
 import json
-import os
-import ssl
 import urllib.error
 import urllib.request
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from maca import maca_config as config
 from maca.model_knowledge import resolve_model_knowledge_cutoff
+from maca.models.http_utils import create_ssl_context
 from maca.models.usage import ModelUsage, estimate_usage
 from maca.schemas import to_gemini_response_schema
+
+
+def _parse_gemini_response(
+    res: dict[str, Any], prompt: str, system_instruction: str
+) -> Tuple[str, ModelUsage]:
+    text = "Error: Empty response from Gemini."
+    candidates = res.get("candidates", [])
+    if candidates:
+        parts = candidates[0].get("content", {}).get("parts", [])
+        if parts:
+            text = str(parts[0].get("text", ""))
+    usage_meta = res.get("usageMetadata")
+    if isinstance(usage_meta, dict) and any(
+        isinstance(usage_meta.get(k), int)
+        for k in ("promptTokenCount", "candidatesTokenCount", "totalTokenCount")
+    ):
+        usage = ModelUsage(
+            input_tokens=int(usage_meta.get("promptTokenCount") or 0),
+            output_tokens=int(usage_meta.get("candidatesTokenCount") or 0),
+            thinking_tokens=int(usage_meta.get("thoughtsTokenCount") or 0),
+            total_tokens=int(usage_meta.get("totalTokenCount") or 0),
+            usage_source="provider",
+        )
+    else:
+        usage = estimate_usage(prompt, system_instruction, text)
+    return text, usage
 
 
 class GeminiClient:
@@ -43,9 +68,7 @@ class GeminiClient:
             raise ValueError("GEMINI_API_KEY is not set.")
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-
         payload: dict[str, Any] = {"contents": [{"parts": [{"text": prompt}]}]}
-
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
@@ -58,17 +81,7 @@ class GeminiClient:
             generation_config["responseSchema"] = gemini_schema
         payload["generationConfig"] = generation_config
 
-        # Respect custom CA bundles (SSL_CERT_FILE / REQUESTS_CA_BUNDLE) before certifi
-        cafile = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
-        if cafile and os.path.isfile(cafile):
-            ssl_context = ssl.create_default_context(cafile=cafile)
-        else:
-            try:
-                import certifi
-
-                ssl_context = ssl.create_default_context(cafile=certifi.where())
-            except ImportError:
-                ssl_context = ssl.create_default_context()
+        ssl_context = create_ssl_context()
 
         def _post_gemini(body: dict[str, Any]) -> str:
             req = urllib.request.Request(
@@ -79,45 +92,11 @@ class GeminiClient:
             )
             with urllib.request.urlopen(req, timeout=self.timeout, context=ssl_context) as response:
                 res = json.loads(response.read().decode("utf-8"))
-                text = "Error: Empty response from Gemini."
-                candidates = res.get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts:
-                        text = str(parts[0].get("text", ""))
-                usage_meta = res.get("usageMetadata")
-                if isinstance(usage_meta, dict) and any(
-                    isinstance(usage_meta.get(k), int)
-                    for k in ("promptTokenCount", "candidatesTokenCount", "totalTokenCount")
-                ):
-                    self.last_usage = ModelUsage(
-                        input_tokens=int(usage_meta.get("promptTokenCount") or 0),
-                        output_tokens=int(usage_meta.get("candidatesTokenCount") or 0),
-                        thinking_tokens=int(usage_meta.get("thoughtsTokenCount") or 0),
-                        total_tokens=int(usage_meta.get("totalTokenCount") or 0),
-                        usage_source="provider",
-                    )
-                else:
-                    self.last_usage = estimate_usage(prompt, system_instruction, text)
-                return text
+            text, self.last_usage = _parse_gemini_response(res, prompt, system_instruction)
+            return text
 
         try:
-            try:
-                return _post_gemini(payload)
-            except urllib.error.HTTPError as e:
-                if e.code != 400 or "generationConfig" not in payload:
-                    raise
-                gen_cfg = payload["generationConfig"]
-                if "responseSchema" in gen_cfg or "responseMimeType" in gen_cfg:
-                    gen_cfg.pop("responseMimeType", None)
-                    gen_cfg.pop("responseSchema", None)
-                    try:
-                        return _post_gemini(payload)
-                    except urllib.error.HTTPError as retry_err:
-                        if retry_err.code != 400:
-                            raise
-                payload.pop("generationConfig", None)
-                return _post_gemini(payload)
+            return self._post_with_400_fallback(_post_gemini, payload)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")
             self.last_usage = estimate_usage(prompt, system_instruction, "")
@@ -125,3 +104,22 @@ class GeminiClient:
         except Exception as e:
             self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Gemini API request failed: {e}")
+
+    @staticmethod
+    def _post_with_400_fallback(post_fn: Any, payload: dict[str, Any]) -> str:
+        try:
+            return str(post_fn(payload))
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or "generationConfig" not in payload:
+                raise
+        gen_cfg = payload["generationConfig"]
+        if "responseSchema" in gen_cfg or "responseMimeType" in gen_cfg:
+            gen_cfg.pop("responseMimeType", None)
+            gen_cfg.pop("responseSchema", None)
+            try:
+                return str(post_fn(payload))
+            except urllib.error.HTTPError as retry_err:
+                if retry_err.code != 400:
+                    raise
+        payload.pop("generationConfig", None)
+        return str(post_fn(payload))

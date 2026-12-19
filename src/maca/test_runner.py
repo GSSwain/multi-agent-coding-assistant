@@ -90,6 +90,10 @@ _GO_PKG_OK_RE = re.compile(r"^ok\s+\S+\s+", re.MULTILINE)
 _GO_PKG_FAIL_RE = re.compile(r"^FAIL\s+\S+\s+", re.MULTILINE)
 _GO_FAIL_LINE_RE = re.compile(r"^\s*\S+_test\.go:\d+:")
 _GO_TEST_FUNC_RE = re.compile(r"^\s*func\s+(?:Test|Benchmark|Example|Fuzz)\w*\s*\(", re.MULTILINE)
+_CARGO_TEST_SUMMARY_RE = re.compile(
+    r"test result:\s*(?:ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed;\s*(\d+)\s+ignored;",
+    re.IGNORECASE,
+)
 _JUNIT_TESTSUITE_RE = re.compile(r"<testsuite\b([^>]+)>", re.IGNORECASE)
 _XML_ATTR_RE = re.compile(r"\b(tests|failures|errors|skipped)\s*=\s*['\"](\d+)['\"]", re.IGNORECASE)
 _JUNIT_TESTCASE_RE = re.compile(
@@ -106,6 +110,12 @@ _GRADLE_JUNIT_PLATFORM_HINT = (
     'Add `testRuntimeOnly("org.junit.platform:junit-platform-launcher")` (Kotlin DSL) or '
     "`testRuntimeOnly 'org.junit.platform:junit-platform-launcher'` (Groovy DSL) to "
     "dependencies alongside `useJUnitPlatform()`."
+)
+_RUSTUP_TOOLCHAIN_HINT = (
+    "[Rustup Toolchain Hint] `cargo` failed while syncing a toolchain or component declared in "
+    "`rust-toolchain.toml`. Remove `rust-toolchain.toml` so Cargo uses the installed local "
+    'toolchain (prefer `rust-version` in `Cargo.toml`), or set `channel = "stable"` with only '
+    "valid rustup components (e.g. `rustfmt`, `clippy`)."
 )
 
 _SPEC_TEST_CMD_RE = re.compile(
@@ -296,6 +306,13 @@ def _run_isolated_command(
     if cmd and os.path.basename(str(cmd[0])).lower() in ("uv", "uv.exe"):
         env.pop("VIRTUAL_ENV", None)
 
+    ca_bundle = (
+        env.get("SSL_CERT_FILE") or env.get("CURL_CA_BUNDLE") or env.get("REQUESTS_CA_BUNDLE") or ""
+    ).strip()
+    if ca_bundle and os.path.isfile(ca_bundle):
+        env.setdefault("CARGO_HTTP_CAINFO", ca_bundle)
+        env.setdefault("RUSTUP_USE_CURL", "1")
+
     extra_paths = [str(cwd)]
     src_dir = cwd / "src"
     if src_dir.is_dir():
@@ -376,6 +393,12 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "[error] re-run maven using the -x",
         "[error] for more information about the errors",
         "[error] [help ",
+        "compiling ",
+        "downloading ",
+        "downloaded ",
+        "updating ",
+        "locking ",
+        "fetching ",
     )
     kept: List[str] = []
     for line in non_xml_raw.splitlines():
@@ -408,6 +431,13 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         "org.springframework.dao.",
         "assertionerror:",
         "--- fail:",
+        "---- ",
+        "panicked at",
+        "assertion ",
+        "left:",
+        "right:",
+        "test result: failed",
+        "failures:",
     )
     excerpts: List[str] = []
     seen_excerpts: set[str] = set()
@@ -418,7 +448,7 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
             if compact_line not in seen_excerpts:
                 seen_excerpts.add(compact_line)
                 excerpts.append(compact_line)
-                if len(excerpts) >= 12:
+                if len(excerpts) >= 24:
                     break
     if excerpts:
         prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
@@ -622,6 +652,13 @@ def _parse_test_counts(output: str) -> Tuple[int, int, int, int]:
             int(m_err.group(1)) if m_err else 0,
             int(m_skip.group(1)) if m_skip else 0,
         )
+
+    cargo_matches = _CARGO_TEST_SUMMARY_RE.findall(output)
+    if cargo_matches:
+        passed = sum(int(p) for p, _, _ in cargo_matches)
+        failed = sum(int(f) for _, f, _ in cargo_matches)
+        skipped = sum(int(s) for _, _, s in cargo_matches)
+        return passed + failed + skipped, failed, 0, skipped
 
     m_p = _PYTEST_PASSED_RE.search(output)
     m_f = _PYTEST_FAILED_RE.search(output)
@@ -1090,6 +1127,23 @@ def _run_language_build_gate(
             )
             if b_rc == 0 and not b_to:
                 return build_cmd_str, None
+            diag_err = b_err
+            if tool == "cargo" and (sandbox / "rust-toolchain.toml").is_file():
+                combined_err = f"{b_out}\n{b_err}".lower()
+                if any(
+                    marker in combined_err
+                    for marker in (
+                        "syncing channel updates",
+                        "rust-toolchain",
+                        "does not contain component",
+                        "unknown component",
+                    )
+                ):
+                    diag_err = (
+                        f"{b_err}\n\n{_RUSTUP_TOOLCHAIN_HINT}".strip()
+                        if b_err
+                        else _RUSTUP_TOOLCHAIN_HINT
+                    )
             return build_cmd_str, BuildTestResult(
                 compiled=False,
                 built=False,
@@ -1098,10 +1152,10 @@ def _run_language_build_gate(
                 build_command=build_cmd_str,
                 exit_code=b_rc,
                 stdout=b_out,
-                stderr=b_err,
+                stderr=diag_err,
                 timed_out=b_to,
                 duration_seconds=time.monotonic() - t0,
-                summary=f"{label} failed (exit {b_rc}): {(b_err or b_out).strip()[:300]}",
+                summary=f"{label} failed (exit {b_rc}): {(diag_err or b_out).strip()[:300]}",
             )
 
     if (sandbox / "pyproject.toml").is_file():
@@ -1274,49 +1328,63 @@ def _classify_test_outcome(
 ) -> BuildTestResult:
     """Translate a completed ``_TestExecutionOutcome`` into a ``BuildTestResult``."""
     elapsed = time.monotonic() - t0
-    if outcome.timed_out:
+
+    def _result(
+        *,
+        tests_passed: bool,
+        summary: str,
+        compiled: bool = True,
+        built: bool = True,
+        compile_command: str = compile_cmd_str,
+        exit_code: int = outcome.rc,
+        tests_run: int = outcome.tests_run,
+        failures: int = outcome.failures,
+        errors: int = outcome.errors,
+        skipped: int = outcome.skipped,
+        stderr: str = outcome.stderr,
+        timed_out: bool = False,
+    ) -> BuildTestResult:
         return BuildTestResult(
-            compiled=True,
-            built=True,
-            tests_passed=False,
-            compile_command=compile_cmd_str,
+            compiled=compiled,
+            built=built,
+            tests_passed=tests_passed,
+            compile_command=compile_command,
             build_command=build_cmd_str,
             test_command=outcome.test_cmd_str,
-            exit_code=outcome.rc,
-            tests_run=outcome.tests_run,
-            failures=outcome.failures,
-            errors=outcome.errors,
-            skipped=outcome.skipped,
+            exit_code=exit_code,
+            tests_run=tests_run,
+            failures=failures,
+            errors=errors,
+            skipped=skipped,
             stdout=outcome.stdout,
-            stderr=outcome.stderr,
-            timed_out=True,
+            stderr=stderr,
+            timed_out=timed_out,
             duration_seconds=elapsed,
+            summary=summary,
+        )
+
+    if outcome.timed_out:
+        return _result(
+            tests_passed=False,
+            timed_out=True,
             summary=f"Test execution timed out after {timeout_seconds:.0f}s.",
         )
 
     if outcome.rc != 0 and _is_jvm_compile_failure(combined):
-        return BuildTestResult(
+        return _result(
             compiled=False,
             built=False,
             tests_passed=False,
             compile_command=outcome.test_cmd_str,
-            build_command=build_cmd_str,
-            test_command=outcome.test_cmd_str,
-            exit_code=outcome.rc,
             tests_run=0,
             failures=0,
             errors=0,
             skipped=0,
-            stdout=outcome.stdout,
-            stderr=outcome.stderr,
-            duration_seconds=elapsed,
             summary=f"Compilation failed ({outcome.test_cmd_str}, exit={outcome.rc}).",
         )
 
-    has_jvm_build = (
-        (sandbox / "pom.xml").is_file()
-        or (sandbox / "build.gradle").is_file()
-        or (sandbox / "build.gradle.kts").is_file()
+    has_jvm_build = any(
+        (sandbox / name).is_file() for name in ("pom.xml", "build.gradle", "build.gradle.kts")
     )
     if (
         require_tests_run
@@ -1324,34 +1392,25 @@ def _classify_test_outcome(
         and (py_files or has_jvm_build)
         and outcome.rc in (0, 5)
     ):
-        return BuildTestResult(
-            compiled=True,
-            built=True,
+        return _result(
             tests_passed=False,
-            compile_command=compile_cmd_str,
-            build_command=build_cmd_str,
-            test_command=outcome.test_cmd_str,
             exit_code=outcome.rc or 1,
             tests_run=0,
-            stdout=outcome.stdout,
+            failures=0,
+            errors=0,
+            skipped=0,
             stderr=outcome.stderr or "No tests were discovered or executed.",
-            duration_seconds=elapsed,
             summary="0 tests discovered/executed; automated tests are mandatory.",
         )
 
     if not require_tests_run and outcome.tests_run == 0 and outcome.rc == 5:
-        return BuildTestResult(
-            compiled=True,
-            built=True,
+        return _result(
             tests_passed=True,
-            compile_command=compile_cmd_str,
-            build_command=build_cmd_str,
-            test_command=outcome.test_cmd_str,
             exit_code=0,
             tests_run=0,
-            stdout=outcome.stdout,
-            stderr=outcome.stderr,
-            duration_seconds=elapsed,
+            failures=0,
+            errors=0,
+            skipped=0,
             summary="Compile/build passed (0 tests collected; none required at this step).",
         )
 
@@ -1360,42 +1419,18 @@ def _classify_test_outcome(
         enriched_err = (
             f"{xml_failures}\n\n{outcome.stderr}".strip() if xml_failures else outcome.stderr
         )
-        return BuildTestResult(
-            compiled=True,
-            built=True,
+        return _result(
             tests_passed=False,
-            compile_command=compile_cmd_str,
-            build_command=build_cmd_str,
-            test_command=outcome.test_cmd_str,
-            exit_code=outcome.rc,
-            tests_run=outcome.tests_run,
-            failures=outcome.failures,
-            errors=outcome.errors,
-            skipped=outcome.skipped,
-            stdout=outcome.stdout,
             stderr=enriched_err,
-            duration_seconds=elapsed,
             summary=(
                 f"Tests failed (exit={outcome.rc}, run={outcome.tests_run}, "
                 f"failures={outcome.failures}, errors={outcome.errors})."
             ),
         )
 
-    return BuildTestResult(
-        compiled=True,
-        built=True,
+    return _result(
         tests_passed=True,
-        compile_command=compile_cmd_str,
-        build_command=build_cmd_str,
-        test_command=outcome.test_cmd_str,
         exit_code=0,
-        tests_run=outcome.tests_run,
-        failures=outcome.failures,
-        errors=outcome.errors,
-        skipped=outcome.skipped,
-        stdout=outcome.stdout,
-        stderr=outcome.stderr,
-        duration_seconds=elapsed,
         summary=f"All {outcome.tests_run} test(s) passed (skipped={outcome.skipped}).",
     )
 

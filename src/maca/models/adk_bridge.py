@@ -96,32 +96,33 @@ def invoke_client_generate(
     return str(client.generate(prompt, system_instruction))
 
 
+def _collect_text_parts(value: Any) -> list[str]:
+    """Flatten string, Content-like ``.parts``, or list items into non-empty text fragments."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if hasattr(value, "parts") and value.parts:
+        return [str(part.text) for part in value.parts if getattr(part, "text", None)]
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            text = item if isinstance(item, str) else getattr(item, "text", None)
+            if text:
+                parts.append(str(text))
+        return parts
+    return []
+
+
 def _extract_request_texts(llm_request: LlmRequest) -> Tuple[str, str]:
     """Extract ``(user_prompt, system_instruction)`` from an ADK ``LlmRequest``."""
-    sys_parts: list[str] = []
-    if llm_request.config and llm_request.config.system_instruction:
-        raw_sys = llm_request.config.system_instruction
-        if isinstance(raw_sys, str):
-            sys_parts.append(raw_sys)
-        elif hasattr(raw_sys, "parts") and raw_sys.parts:
-            for part in raw_sys.parts:
-                if getattr(part, "text", None):
-                    sys_parts.append(str(part.text))
-        elif isinstance(raw_sys, list):
-            for item in raw_sys:
-                if isinstance(item, str):
-                    sys_parts.append(item)
-                else:
-                    item_text = getattr(item, "text", None)
-                    if item_text:
-                        sys_parts.append(str(item_text))
+    raw_sys = llm_request.config.system_instruction if llm_request.config else None
+    sys_parts = _collect_text_parts(raw_sys)
 
     user_parts: list[str] = []
     for content in llm_request.contents or []:
         if getattr(content, "role", None) in (None, "user"):
-            for part in getattr(content, "parts", None) or []:
-                if getattr(part, "text", None):
-                    user_parts.append(str(part.text))
+            user_parts.extend(_collect_text_parts(content))
 
     return "\n\n".join(user_parts).strip(), "\n\n".join(sys_parts).strip()
 

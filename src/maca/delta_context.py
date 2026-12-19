@@ -2,6 +2,7 @@ import ast
 import difflib
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Set, Tuple
 
 _TOP_LEVEL_SYMBOL_RE = re.compile(
@@ -86,6 +87,145 @@ def _extract_top_level_symbols(content: str) -> List[str]:
     return polyglot
 
 
+@dataclass
+class _ImportTargets:
+    """Normalized 1-hop import match targets collected across mentioned files."""
+
+    jvm_suffixes: Set[str] = field(default_factory=set)
+    jvm_pkg_prefixes: Set[str] = field(default_factory=set)
+    py_module_suffixes: Set[str] = field(default_factory=set)
+    py_conftest_targets: Set[str] = field(default_factory=set)
+    js_rel_targets: Set[str] = field(default_factory=set)
+    go_sibling_dirs: Set[Tuple[str, str]] = field(default_factory=set)
+
+
+def _collect_go_targets(src_dir: str, content: str, targets: _ImportTargets) -> None:
+    pkg_match = _GO_PACKAGE_RE.search(content)
+    pkg_name = pkg_match.group(1) if pkg_match else ""
+    if pkg_name.endswith("_test"):
+        pkg_name = pkg_name[:-5]
+    targets.go_sibling_dirs.add((src_dir, pkg_name))
+
+
+def _collect_jvm_targets(
+    norm_src: str, src_base: str, content: str, targets: _ImportTargets
+) -> None:
+    if norm_src.endswith((".java", ".kt")):
+        # Test files in the same Java/Kotlin package do not need explicit import statements
+        # to reference production classes in that package (e.g., TaskControllerTest -> TaskController).
+        pkg_match = _JAVA_PACKAGE_RE.search(content)
+        is_jvm_test = any(
+            seg in norm_src.lower() for seg in ("src/test/", "test.java", "tests.java", "it.java")
+        )
+        if pkg_match and is_jvm_test:
+            pkg_rel = pkg_match.group(1).replace(".", "/") + "/"
+            targets.jvm_pkg_prefixes.add(pkg_rel)
+            stem = os.path.splitext(src_base)[0]
+            for suffix in ("IntegrationTest", "Tests", "Test", "ITCase", "IT"):
+                if stem.endswith(suffix) and len(stem) > len(suffix):
+                    prod_stem = stem[: -len(suffix)]
+                    targets.jvm_suffixes.add(f"{pkg_rel}{prod_stem}.java")
+                    targets.jvm_suffixes.add(f"{pkg_rel}{prod_stem}.kt")
+                    break
+
+    for imp in _JAVA_IMPORT_RE.findall(content):
+        if imp.endswith(".*"):
+            targets.jvm_pkg_prefixes.add(imp[:-2].replace(".", "/") + "/")
+            continue
+        parts = imp.split(".")
+        # Handle both `import a.b.Type` and `import static a.b.Type.MEMBER`
+        for cut in (len(parts), len(parts) - 1):
+            if cut >= 2 and parts[cut - 1][:1].isupper():
+                rel = "/".join(parts[:cut])
+                targets.jvm_suffixes.add(f"{rel}.java")
+                targets.jvm_suffixes.add(f"{rel}.kt")
+
+
+def _collect_python_targets(
+    norm_src: str, src_dir: str, src_base: str, content: str, targets: _ImportTargets
+) -> None:
+    is_py_test = (
+        src_base.startswith("test_")
+        or src_base.endswith("_test.py")
+        or norm_src.startswith("tests/")
+        or "/tests/" in norm_src
+    )
+    if is_py_test:
+        # Pytest auto-discovers conftest.py in the test dir and ancestor dirs without explicit imports
+        cur_dir = src_dir
+        while True:
+            targets.py_conftest_targets.add(f"{cur_dir}/conftest.py" if cur_dir else "conftest.py")
+            if not cur_dir:
+                break
+            cur_dir = os.path.dirname(cur_dir)
+
+    if src_base.startswith("test_") and len(src_base) > len("test_.py"):
+        targets.py_module_suffixes.add(src_base[len("test_") :])
+    elif src_base.endswith("_test.py") and len(src_base) > len("_test.py"):
+        targets.py_module_suffixes.add(f"{src_base[: -len('_test.py')]}.py")
+
+    for from_mod, _names, raw_imports in _PY_IMPORT_RE.findall(content):
+        mods: List[str] = []
+        if from_mod:
+            mods.append(from_mod.strip())
+        if raw_imports:
+            for item in raw_imports.split(","):
+                mod = item.strip().split(" as ")[0].strip()
+                if mod:
+                    mods.append(mod)
+        for mod in mods:
+            if mod.startswith("."):
+                stripped = mod.lstrip(".")
+                if not stripped:
+                    continue
+                rel_mod = stripped.replace(".", "/")
+                base = f"{src_dir}/{rel_mod}" if src_dir else rel_mod
+            else:
+                base = mod.replace(".", "/")
+            targets.py_module_suffixes.add(f"{base}.py")
+            targets.py_module_suffixes.add(f"{base}/__init__.py")
+
+
+def _collect_js_targets(src_dir: str, content: str, targets: _ImportTargets) -> None:
+    for spec in _JS_IMPORT_RE.findall(content):
+        if not spec.startswith("."):
+            continue
+        joined = _normalize_path(os.path.normpath(os.path.join(src_dir, spec)).replace("\\", "/"))
+        for ext in ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"):
+            targets.js_rel_targets.add(f"{joined}{ext}")
+
+
+def _matches_suffix(norm_fp: str, suffixes: Set[str]) -> bool:
+    return any(norm_fp == suffix or norm_fp.endswith(f"/{suffix}") for suffix in suffixes)
+
+
+def _matches_import_targets(
+    orig_fp: str,
+    norm_fp: str,
+    merged: Dict[str, str],
+    targets: _ImportTargets,
+) -> bool:
+    if targets.go_sibling_dirs and norm_fp.endswith(".go"):
+        cand_dir = os.path.dirname(norm_fp)
+        cand_pkg_m = _GO_PACKAGE_RE.search(merged.get(orig_fp, ""))
+        cand_pkg = cand_pkg_m.group(1) if cand_pkg_m else ""
+        if any(
+            cand_dir == target_dir and (not target_pkg or not cand_pkg or cand_pkg == target_pkg)
+            for target_dir, target_pkg in targets.go_sibling_dirs
+        ):
+            return True
+    if _matches_suffix(norm_fp, targets.jvm_suffixes):
+        return True
+    if any(
+        f"/{pkg_prefix}" in f"/{norm_fp}" and "/" not in norm_fp.split(pkg_prefix, 1)[-1]
+        for pkg_prefix in targets.jvm_pkg_prefixes
+    ):
+        return True
+    if norm_fp in targets.py_conftest_targets or norm_fp in targets.js_rel_targets:
+        return True
+    return _matches_suffix(norm_fp, targets.py_module_suffixes)
+
+
 def _extract_imported_dependencies(
     mentioned_files: Set[str],
     merged: Dict[str, str],
@@ -97,18 +237,11 @@ def _extract_imported_dependencies(
     if not mentioned_files or not merged or max_extra <= 0:
         return set()
 
-    norm_map: List[Tuple[str, str]] = [(fp, _normalize_path(fp)) for fp in merged]
-    jvm_suffixes: Set[str] = set()
-    jvm_pkg_prefixes: Set[str] = set()
-    py_module_suffixes: Set[str] = set()
-    py_conftest_targets: Set[str] = set()
-    js_rel_targets: Set[str] = set()
-    go_sibling_dirs: Set[Tuple[str, str]] = set()
-
+    targets = _ImportTargets()
     for fqn in _QUALIFIED_JVM_TYPE_RE.findall(feedback or ""):
         rel = fqn.replace(".", "/")
-        jvm_suffixes.add(f"{rel}.java")
-        jvm_suffixes.add(f"{rel}.kt")
+        targets.jvm_suffixes.add(f"{rel}.java")
+        targets.jvm_suffixes.add(f"{rel}.kt")
 
     for src_path in mentioned_files:
         content = merged.get(src_path, "")
@@ -119,129 +252,17 @@ def _extract_imported_dependencies(
         src_base = os.path.basename(norm_src)
 
         if norm_src.endswith(".go"):
-            pkg_match = _GO_PACKAGE_RE.search(content)
-            pkg_name = pkg_match.group(1) if pkg_match else ""
-            if pkg_name.endswith("_test"):
-                pkg_name = pkg_name[:-5]
-            go_sibling_dirs.add((src_dir, pkg_name))
-
-        if norm_src.endswith((".java", ".kt")):
-            # Test files in the same Java/Kotlin package do not need explicit import statements
-            # to reference production classes in that package (e.g., TaskControllerTest -> TaskController).
-            pkg_match = _JAVA_PACKAGE_RE.search(content)
-            if pkg_match and any(
-                seg in norm_src.lower()
-                for seg in ("src/test/", "test.java", "tests.java", "it.java")
-            ):
-                pkg_rel = pkg_match.group(1).replace(".", "/") + "/"
-                jvm_pkg_prefixes.add(pkg_rel)
-                stem = os.path.splitext(src_base)[0]
-                for suffix in ("IntegrationTest", "Tests", "Test", "ITCase", "IT"):
-                    if stem.endswith(suffix) and len(stem) > len(suffix):
-                        prod_stem = stem[: -len(suffix)]
-                        jvm_suffixes.add(f"{pkg_rel}{prod_stem}.java")
-                        jvm_suffixes.add(f"{pkg_rel}{prod_stem}.kt")
-                        break
-
-        for imp in _JAVA_IMPORT_RE.findall(content):
-            if imp.endswith(".*"):
-                pkg_rel = imp[:-2].replace(".", "/") + "/"
-                jvm_pkg_prefixes.add(pkg_rel)
-            else:
-                parts = imp.split(".")
-                # Handle both `import a.b.Type` and `import static a.b.Type.MEMBER`
-                for cut in (len(parts), len(parts) - 1):
-                    if cut >= 2 and parts[cut - 1][:1].isupper():
-                        rel = "/".join(parts[:cut])
-                        jvm_suffixes.add(f"{rel}.java")
-                        jvm_suffixes.add(f"{rel}.kt")
-
+            _collect_go_targets(src_dir, content, targets)
+        _collect_jvm_targets(norm_src, src_base, content, targets)
         if norm_src.endswith(".py"):
-            is_py_test = (
-                src_base.startswith("test_")
-                or src_base.endswith("_test.py")
-                or norm_src.startswith("tests/")
-                or "/tests/" in norm_src
-            )
-            if is_py_test:
-                # Pytest auto-discovers conftest.py in the test dir and ancestor dirs without explicit imports
-                cur_dir = src_dir
-                while True:
-                    py_conftest_targets.add(f"{cur_dir}/conftest.py" if cur_dir else "conftest.py")
-                    if not cur_dir:
-                        break
-                    cur_dir = os.path.dirname(cur_dir)
-            if src_base.startswith("test_") and len(src_base) > len("test_.py"):
-                py_module_suffixes.add(src_base[len("test_") :])
-            elif src_base.endswith("_test.py") and len(src_base) > len("_test.py"):
-                py_module_suffixes.add(f"{src_base[: -len('_test.py')]}.py")
-            for from_mod, _names, raw_imports in _PY_IMPORT_RE.findall(content):
-                mods: List[str] = []
-                if from_mod:
-                    mods.append(from_mod.strip())
-                if raw_imports:
-                    for item in raw_imports.split(","):
-                        mod = item.strip().split(" as ")[0].strip()
-                        if mod:
-                            mods.append(mod)
-                for mod in mods:
-                    if mod.startswith("."):
-                        stripped = mod.lstrip(".")
-                        if stripped:
-                            rel_mod = stripped.replace(".", "/")
-                            base = f"{src_dir}/{rel_mod}" if src_dir else rel_mod
-                            py_module_suffixes.add(f"{base}.py")
-                            py_module_suffixes.add(f"{base}/__init__.py")
-                    else:
-                        rel_mod = mod.replace(".", "/")
-                        py_module_suffixes.add(f"{rel_mod}.py")
-                        py_module_suffixes.add(f"{rel_mod}/__init__.py")
-
-        for spec in _JS_IMPORT_RE.findall(content):
-            if spec.startswith("."):
-                joined = os.path.normpath(os.path.join(src_dir, spec)).replace("\\", "/")
-                joined = _normalize_path(joined)
-                for ext in ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"):
-                    js_rel_targets.add(f"{joined}{ext}")
+            _collect_python_targets(norm_src, src_dir, src_base, content, targets)
+        _collect_js_targets(src_dir, content, targets)
 
     deps: Set[str] = set()
-    for orig_fp, norm_fp in norm_map:
+    for orig_fp in merged:
         if orig_fp in mentioned_files:
             continue
-        matched = False
-        if go_sibling_dirs and norm_fp.endswith(".go"):
-            cand_dir = os.path.dirname(norm_fp)
-            cand_pkg_m = _GO_PACKAGE_RE.search(merged.get(orig_fp, ""))
-            cand_pkg = cand_pkg_m.group(1) if cand_pkg_m else ""
-            for target_dir, target_pkg in go_sibling_dirs:
-                if cand_dir == target_dir and (
-                    not target_pkg or not cand_pkg or cand_pkg == target_pkg
-                ):
-                    matched = True
-                    break
-        if not matched:
-            for suffix in jvm_suffixes:
-                if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
-                    matched = True
-                    break
-        if not matched and jvm_pkg_prefixes:
-            for pkg_prefix in jvm_pkg_prefixes:
-                if (
-                    f"/{pkg_prefix}" in f"/{norm_fp}"
-                    and "/" not in norm_fp.split(pkg_prefix, 1)[-1]
-                ):
-                    matched = True
-                    break
-        if not matched and norm_fp in py_conftest_targets:
-            matched = True
-        if not matched and py_module_suffixes:
-            for suffix in py_module_suffixes:
-                if norm_fp == suffix or norm_fp.endswith(f"/{suffix}"):
-                    matched = True
-                    break
-        if not matched and norm_fp in js_rel_targets:
-            matched = True
-        if matched:
+        if _matches_import_targets(orig_fp, _normalize_path(orig_fp), merged, targets):
             deps.add(orig_fp)
             if len(deps) >= max_extra:
                 break

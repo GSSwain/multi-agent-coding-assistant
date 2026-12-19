@@ -142,6 +142,72 @@ class CodeCompletionVerifierAgent(BaseAgent):
             deleted_files=deleted_files,
         )
 
+    def _run_llm_verification(
+        self,
+        task_description: str,
+        spec: str,
+        generated_files: Dict[str, str],
+        build_summary: str,
+    ) -> Tuple[bool, str]:
+        try:
+            ver_in = VerificationInput(
+                task_description=task_description,
+                spec=spec,
+                generated_files=generated_files,
+                build_summary=build_summary,
+            )
+            rendered_prompt = self._build_prompt(
+                task_description,
+                spec,
+                generated_files,
+                build_summary=build_summary,
+            )
+            parsed_out, raw_resp = self._generate_structured(
+                input_schema=VerificationInput,
+                output_schema=VerificationOutput,
+                input_data=ver_in,
+                system_instruction=self._build_system_instruction(
+                    task_description=task_description,
+                    generated_files=generated_files,
+                ),
+                rendered_prompt=rendered_prompt,
+                phase="verify",
+            )
+            if parsed_out is None:
+                text = raw_resp.strip()
+                return text.upper().startswith("YES"), text
+            if parsed_out.done:
+                return True, "YES - All specification steps implemented."
+            if parsed_out.missing:
+                bullets = "\n".join(f"- {item}" for item in parsed_out.missing)
+                return False, f"NO\n{bullets}"
+            return False, "NO - Incomplete implementation."
+        except Exception as e:
+            return True, f"Error validating completion: {e}"
+
+    def _write_verifier_todo(
+        self,
+        task_name: str,
+        is_done: bool,
+        response: str,
+        build_result: Optional[BuildTestResult],
+    ) -> None:
+        box = "x" if is_done else " "
+        build_line = ""
+        if build_result is not None:
+            build_box = "x" if build_result.passed else " "
+            build_line = (
+                f"- [{build_box}] Compile, build, and unit tests verified "
+                f"({build_result.summary})\n"
+            )
+        todo_text = (
+            f"# Todo Progress for task: {task_name} (code_completion_verifier)\n"
+            f"{build_line}"
+            f"- [{box}] All specification steps implemented\n"
+            f"Validation Feedback: {response[:200]}\n"
+        )
+        write_todo_file(self.repo_path, task_name, "code_completion_verifier", todo_text)
+
     def validate(
         self,
         task_description: str,
@@ -156,7 +222,6 @@ class CodeCompletionVerifierAgent(BaseAgent):
         """Validate that generated files compile, pass existing tests, and satisfy the spec."""
         self._record_agent_run()
         build_result: Optional[BuildTestResult] = None
-        # 1. Deterministic compile/build + unit-test gate first (fast, zero LLM cost)
         if run_build_check and generated_files:
             build_result = self.verify_build_and_tests(
                 spec,
@@ -164,6 +229,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 tech_context=tech_context,
                 deleted_files=deleted_files,
             )
+
         if build_result is not None and not build_result.passed:
             err_output = extract_concise_failure_output(
                 build_result.stdout, build_result.stderr, max_chars=2500
@@ -178,8 +244,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 f"NO - {failure_kind} ({build_result.summary}). "
                 f"Fix all compiler/build/test errors before proceeding:\n{err_output}"
             )
-        elif run_build_check and find_unannotated_test_files(generated_files):
-            stripped = find_unannotated_test_files(generated_files)
+        elif run_build_check and (stripped := find_unannotated_test_files(generated_files)):
             is_done = False
             response = (
                 "NO - Test file(s) are missing executable test annotations (@Test / def test_): "
@@ -187,61 +252,12 @@ class CodeCompletionVerifierAgent(BaseAgent):
                 + ". Restore executable test annotations and fix the underlying bug instead of disabling tests."
             )
         else:
-            try:
-                passed_summary = build_result.summary if build_result is not None else ""
-                ver_in = VerificationInput(
-                    task_description=task_description,
-                    spec=spec,
-                    generated_files=generated_files,
-                    build_summary=passed_summary,
-                )
-                rendered_prompt = self._build_prompt(
-                    task_description,
-                    spec,
-                    generated_files,
-                    build_summary=passed_summary,
-                )
-                parsed_out, raw_resp = self._generate_structured(
-                    input_schema=VerificationInput,
-                    output_schema=VerificationOutput,
-                    input_data=ver_in,
-                    system_instruction=self._build_system_instruction(
-                        task_description=task_description,
-                        generated_files=generated_files,
-                    ),
-                    rendered_prompt=rendered_prompt,
-                    phase="verify",
-                )
-                if parsed_out is not None:
-                    is_done = bool(parsed_out.done)
-                    if is_done:
-                        response = "YES - All specification steps implemented."
-                    elif parsed_out.missing:
-                        bullets = "\n".join(f"- {item}" for item in parsed_out.missing)
-                        response = f"NO\n{bullets}"
-                    else:
-                        response = "NO - Incomplete implementation."
-                else:
-                    response = raw_resp.strip()
-                    is_done = response.upper().startswith("YES")
-            except Exception as e:
-                is_done, response = True, f"Error validating completion: {e}"
+            passed_summary = build_result.summary if build_result is not None else ""
+            is_done, response = self._run_llm_verification(
+                task_description, spec, generated_files, passed_summary
+            )
 
         if task_name:
-            box = "x" if is_done else " "
-            build_line = ""
-            if build_result is not None:
-                build_box = "x" if build_result.passed else " "
-                build_line = (
-                    f"- [{build_box}] Compile, build, and unit tests verified "
-                    f"({build_result.summary})\n"
-                )
-            todo_text = (
-                f"# Todo Progress for task: {task_name} (code_completion_verifier)\n"
-                f"{build_line}"
-                f"- [{box}] All specification steps implemented\n"
-                f"Validation Feedback: {response[:200]}\n"
-            )
-            write_todo_file(self.repo_path, task_name, "code_completion_verifier", todo_text)
+            self._write_verifier_todo(task_name, is_done, response, build_result)
 
         return is_done, response

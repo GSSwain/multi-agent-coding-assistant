@@ -153,76 +153,23 @@ class QAStage:
 
         # Step 1: Audit test-spec scope when Coder already provided unit tests,
         # or author/revise automated tests when missing or requested by diagnosis.
-        if (
-            attempt == 1
-            and not qa_feedback
-            and not force_generate_tests
-            and existing_tests
-            and not _is_mock(qa_client)
-            and not _is_mock(qa_agent)
-        ):
-            with console.status(
-                "[bold cyan]QA Engineer is auditing test scope completeness against specification...",
-                spinner="dots",
-            ):
-                added_tests, code_revision, _ = qa_agent.audit_test_coverage(
-                    task_description=effective_task,
-                    spec=spec,
-                    source_files=source_files,
-                    existing_tests=existing_tests,
-                    task_name=task_context.task_name,
-                    attempt=attempt,
-                )
-            if added_tests:
-                updated_files.update(added_tests)
-                generated_files.update(added_tests)
-                self.orch.workspace.flush_to_staging(task_context.task_name, added_tests)
-            if code_revision and allow_code_revision_before_run:
-                diagnosis = {
-                    "target": "CODER",
-                    "root_cause": "QA Engineer identified test scope or testability gaps.",
-                    "fix_instructions": code_revision,
-                }
-                self._write_qa_todo(
-                    task_context.task_name,
-                    tests_written=True,
-                    tests_passed=False,
-                    note=f"Requested Coder test/scope updates: {code_revision[:120]}",
-                )
-                return "fix_code", None, diagnosis, updated_files
-        elif force_generate_tests or not existing_tests or bool(qa_feedback):
-            with console.status(
-                f"[bold cyan]QA Engineer is writing automated tests (Attempt {attempt})...",
-                spinner="dots",
-            ):
-                new_tests, code_revision, _ = qa_agent.generate_tests(
-                    task_description=effective_task,
-                    spec=spec,
-                    source_files=source_files,
-                    existing_tests=existing_tests,
-                    failure_feedback=qa_feedback,
-                    task_name=task_context.task_name,
-                    attempt=attempt,
-                )
-
-            if new_tests:
-                updated_files.update(new_tests)
-                generated_files.update(new_tests)
-                self.orch.workspace.flush_to_staging(task_context.task_name, new_tests)
-
-            if code_revision and allow_code_revision_before_run:
-                diagnosis = {
-                    "target": "CODER",
-                    "root_cause": "QA Engineer flagged source code as not test-friendly.",
-                    "fix_instructions": code_revision,
-                }
-                self._write_qa_todo(
-                    task_context.task_name,
-                    tests_written=bool(existing_tests or new_tests),
-                    tests_passed=False,
-                    note=f"Requested Coder testability revision: {code_revision[:120]}",
-                )
-                return "fix_code", None, diagnosis, updated_files
+        pre_run_diagnosis = self._prepare_qa_tests(
+            qa_agent=qa_agent,
+            qa_client=qa_client,
+            effective_task=effective_task,
+            spec=spec,
+            source_files=source_files,
+            existing_tests=existing_tests,
+            generated_files=generated_files,
+            updated_files=updated_files,
+            task_name=task_context.task_name,
+            attempt=attempt,
+            qa_feedback=qa_feedback,
+            force_generate_tests=force_generate_tests,
+            allow_code_revision_before_run=allow_code_revision_before_run,
+        )
+        if pre_run_diagnosis is not None:
+            return "fix_code", None, pre_run_diagnosis, updated_files
 
         # Step 2: Run isolated compile, build, and automated tests in a separate process
         with console.status(
@@ -310,6 +257,84 @@ class QAStage:
         target = str(diagnosis.get("target") or "CODER").upper()
         verdict = "fix_tests" if target == "QA" else "fix_code"
         return verdict, result, diagnosis, updated_files
+
+    def _prepare_qa_tests(
+        self,
+        *,
+        qa_agent: Any,
+        qa_client: Any,
+        effective_task: str,
+        spec: str,
+        source_files: Dict[str, str],
+        existing_tests: Dict[str, str],
+        generated_files: Dict[str, str],
+        updated_files: Dict[str, str],
+        task_name: str,
+        attempt: int,
+        qa_feedback: str,
+        force_generate_tests: bool,
+        allow_code_revision_before_run: bool,
+    ) -> Optional[Dict[str, str]]:
+        """Audit or generate tests before execution; returns a CODER diagnosis if revision is needed."""
+        should_audit = (
+            attempt == 1
+            and not qa_feedback
+            and not force_generate_tests
+            and bool(existing_tests)
+            and not _is_mock(qa_client)
+            and not _is_mock(qa_agent)
+        )
+        should_generate = force_generate_tests or not existing_tests or bool(qa_feedback)
+        if not should_audit and not should_generate:
+            return None
+
+        if should_audit:
+            status_msg = "[bold cyan]QA Engineer is auditing test scope completeness against specification..."
+            root_cause = "QA Engineer identified test scope or testability gaps."
+            note_prefix = "Requested Coder test/scope updates"
+            with console.status(status_msg, spinner="dots"):
+                authored_tests, code_revision, _ = qa_agent.audit_test_coverage(
+                    task_description=effective_task,
+                    spec=spec,
+                    source_files=source_files,
+                    existing_tests=existing_tests,
+                    task_name=task_name,
+                    attempt=attempt,
+                )
+        else:
+            status_msg = f"[bold cyan]QA Engineer is writing automated tests (Attempt {attempt})..."
+            root_cause = "QA Engineer flagged source code as not test-friendly."
+            note_prefix = "Requested Coder testability revision"
+            with console.status(status_msg, spinner="dots"):
+                authored_tests, code_revision, _ = qa_agent.generate_tests(
+                    task_description=effective_task,
+                    spec=spec,
+                    source_files=source_files,
+                    existing_tests=existing_tests,
+                    failure_feedback=qa_feedback,
+                    task_name=task_name,
+                    attempt=attempt,
+                )
+
+        if authored_tests:
+            updated_files.update(authored_tests)
+            generated_files.update(authored_tests)
+            self.orch.workspace.flush_to_staging(task_name, authored_tests)
+
+        if not (code_revision and allow_code_revision_before_run):
+            return None
+
+        self._write_qa_todo(
+            task_name,
+            tests_written=True if should_audit else bool(existing_tests or authored_tests),
+            tests_passed=False,
+            note=f"{note_prefix}: {code_revision[:120]}",
+        )
+        return {
+            "target": "CODER",
+            "root_cause": root_cause,
+            "fix_instructions": code_revision,
+        }
 
     def _write_qa_todo(
         self,

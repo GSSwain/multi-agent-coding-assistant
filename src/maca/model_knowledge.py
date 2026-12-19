@@ -356,10 +356,11 @@ def get_build_system_requirements(
     if any(kw in combined for kw in ("rust", "cargo", "axum", "actix", "rocket", "tokio")):
         return {
             "build_system": "Cargo",
-            "required_files": ["Cargo.toml", "rust-toolchain.toml", ".gitignore"],
+            "required_files": ["Cargo.toml", ".gitignore"],
             "build_commands": ["cargo build", "cargo test"],
             "requirements": [
-                "Generate root `Cargo.toml` with package metadata, resolved Rust edition, and dependencies, plus `rust-toolchain.toml` pinning the stable channel/version.",
+                "Generate root `Cargo.toml` with package metadata, resolved Rust edition (and optional `rust-version` MSRV), and verified crate dependencies.",
+                'Do NOT generate `rust-toolchain.toml` unless explicitly requested; if requested, use `channel = "stable"` and only valid rustup components (e.g. `rustfmt`, `clippy`) — never invent component names like `rust-std-lib`.',
                 "Ensure `cargo build` and `cargo test` succeed cleanly from the workspace root.",
             ],
         }

@@ -163,18 +163,37 @@ _TECH_CATALOG: Dict[str, Tuple[Optional[Tuple[str, str]], str, str]] = {
     ),
     # Rust ecosystem
     "rust": (("endoflife", "rust"), "Rust Official Documentation", "https://doc.rust-lang.org/"),
-    "axum": (("crates", "axum"), "Axum Official Docs", "https://crates.io/crates/axum"),
+    "axum": (("crates", "axum"), "Axum Official Docs", "https://docs.rs/axum"),
     "actix": (
         ("crates", "actix-web"),
         "Actix Web Official Docs",
-        "https://crates.io/crates/actix-web",
+        "https://actix.rs/docs/",
     ),
     "actix-web": (
         ("crates", "actix-web"),
         "Actix Web Official Docs",
-        "https://crates.io/crates/actix-web",
+        "https://actix.rs/docs/",
     ),
-    "rocket": (("crates", "rocket"), "Rocket Official Docs", "https://crates.io/crates/rocket"),
+    "rocket": (("crates", "rocket"), "Rocket Official Docs", "https://rocket.rs/guide/"),
+    "tokio": (("crates", "tokio"), "Tokio Official Docs", "https://tokio.rs/"),
+    "serde": (("crates", "serde"), "Serde Official Docs", "https://serde.rs/"),
+    "serde_json": (
+        ("crates", "serde_json"),
+        "serde_json Official Docs",
+        "https://docs.rs/serde_json",
+    ),
+    "tower": (("crates", "tower"), "Tower Official Docs", "https://docs.rs/tower"),
+    "tower-http": (
+        ("crates", "tower-http"),
+        "tower-http Official Docs",
+        "https://docs.rs/tower-http",
+    ),
+    "uuid": (("crates", "uuid"), "uuid Official Docs", "https://docs.rs/uuid"),
+    "thiserror": (("crates", "thiserror"), "thiserror Official Docs", "https://docs.rs/thiserror"),
+    "tracing": (("crates", "tracing"), "tracing Official Docs", "https://docs.rs/tracing"),
+    "sqlx": (("crates", "sqlx"), "SQLx Official Docs", "https://docs.rs/sqlx"),
+    "reqwest": (("crates", "reqwest"), "reqwest Official Docs", "https://docs.rs/reqwest"),
+    "clap": (("crates", "clap"), "clap Official Docs", "https://docs.rs/clap"),
     # .NET / C# ecosystem
     "dotnet": (("endoflife", "dotnet"), ".NET Official Docs", "https://dotnet.microsoft.com/"),
     ".net": (("endoflife", "dotnet"), ".NET Official Docs", "https://dotnet.microsoft.com/"),
@@ -345,6 +364,17 @@ _ECOSYSTEM_BY_TECH: Dict[str, str] = {
     "axum": "rust",
     "actix-web": "rust",
     "rocket": "rust",
+    "tokio": "rust",
+    "serde": "rust",
+    "serde_json": "rust",
+    "tower": "rust",
+    "tower-http": "rust",
+    "uuid": "rust",
+    "thiserror": "rust",
+    "tracing": "rust",
+    "sqlx": "rust",
+    "reqwest": "rust",
+    "clap": "rust",
     "dotnet": "dotnet",
     "ruby": "ruby",
     "rails": "ruby",
@@ -1060,7 +1090,9 @@ def _lookup_registry_version(
 
 def _identify_technologies(query: str, tech_stack: Dict[str, str]) -> List[str]:
     """Identify technology keys mentioned in ``query`` or ``tech_stack``."""
-    haystack = (query + " " + " ".join(f"{k} {v}" for k, v in tech_stack.items())).lower()
+    # Ignore generic layout boilerplate like "(e.g. pom.xml, build.gradle.kts, gradlew, ...)"
+    cleaned_query = re.sub(r"(?im)^.*project root layout:.*$", "", query or "")
+    haystack = (cleaned_query + " " + " ".join(f"{k} {v}" for k, v in tech_stack.items())).lower()
     matched: List[str] = []
     seen_canonical: set = set()
     for tech_key in _TECH_CATALOG:

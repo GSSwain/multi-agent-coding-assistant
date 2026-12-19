@@ -149,6 +149,39 @@ def resolve_thinking_timeout(
     return default_timeout
 
 
+_PHASE_THINK_OVERRIDES: dict[str, ThinkingLevel] = {
+    "classify": False,
+    "intent": False,
+    "clarify": False,
+    "qa_test_plan": False,
+    "qa_test_gen": False,
+    "qa_test_fix": "medium",
+    "qa_diagnose": "high",
+    "fix": "high",
+    "qa_fix": "high",
+    "review_revision": "high",
+}
+
+
+def _select_base_thinking_level(role: str, phase_norm: str, comp_norm: str) -> ThinkingLevel:
+    """Resolve the attempt-1 baseline thinking level from normalized role, phase, and complexity."""
+    if phase_norm in _PHASE_THINK_OVERRIDES:
+        return _PHASE_THINK_OVERRIDES[phase_norm]
+    if role in _NO_THINK_AGENTS:
+        return False
+    if role in _MEDIUM_THINK_AGENTS:
+        return "medium"
+    if role in _CODER_AGENTS or "coder" in role:
+        if comp_norm in {"COMPLEX", "VERY_COMPLEX"}:
+            return "high"
+        # SIMPLE and MEDIUM spec sub-tasks follow explicit interface contracts
+        # already reasoned through by Planner & SpecWriter (think="medium").
+        if comp_norm in {"SIMPLE", "MEDIUM"}:
+            return False
+        return False if role == "simplecoder" else "medium"
+    return False
+
+
 def resolve_thinking_level(
     agent_name: str,
     *,
@@ -188,31 +221,5 @@ def resolve_thinking_level(
     role = (agent_name or "").strip().lower()
     phase_norm = (phase or "").strip().lower()
     comp_norm = (complexity or "").strip().upper().replace("-", "_").replace(" ", "_")
-
-    base_level: ThinkingLevel
-    # Phase-specific overrides for multi-phase agents (e.g., QAEngineer, Coders)
-    if phase_norm in {"classify", "intent", "clarify", "qa_test_plan", "qa_test_gen"}:
-        base_level = False
-    elif phase_norm in {"qa_test_fix"}:
-        base_level = "medium"
-    elif phase_norm in {"qa_diagnose", "fix", "qa_fix", "review_revision"}:
-        base_level = "high"
-    elif role in _NO_THINK_AGENTS:
-        base_level = False
-    elif role in _MEDIUM_THINK_AGENTS:
-        base_level = "medium"
-    elif role in _CODER_AGENTS or "coder" in role:
-        if comp_norm in {"COMPLEX", "VERY_COMPLEX"}:
-            base_level = "high"
-        # SIMPLE and MEDIUM spec sub-tasks follow explicit interface contracts
-        # already reasoned through by Planner & SpecWriter (think="medium").
-        elif comp_norm in {"SIMPLE", "MEDIUM"}:
-            base_level = False
-        else:
-            base_level = False if role == "simplecoder" else "medium"
-    elif role == "qaengineer" or "qa" in role:
-        base_level = False
-    else:
-        base_level = False
-
+    base_level = _select_base_thinking_level(role, phase_norm, comp_norm)
     return escalate_thinking_level(base_level, attempt=max(1, int(attempt)))

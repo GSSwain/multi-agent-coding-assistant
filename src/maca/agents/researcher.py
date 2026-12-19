@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar, cast
 
 from maca import maca_config as config
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.agents.research_registry import (
     _BOOTSTRAP_COMPANIONS,
     _ECOSYSTEM_BY_TECH,
@@ -218,7 +218,7 @@ class ResearcherAgent(BaseAgent):
                 self.web_tool.interactive = prev_interactive
 
     def _build_system_instruction(self, *args: Any, **kwargs: Any) -> str:
-        return (
+        return apply_grounding_policy(
             "You are a Technical Researcher Agent in MACA. Other agents consult you directly "
             "point-to-point to verify technology versions, APIs, idioms, and best practices.\n\n"
             "STRICT RULES:\n"
@@ -293,7 +293,7 @@ class ResearcherAgent(BaseAgent):
         excerpt_block = (
             f"\n\nOfficial Documentation Excerpt:\n{doc_excerpt[:2500]}" if doc_excerpt else ""
         )
-        system_instruction = (
+        system_instruction = apply_grounding_policy(
             "You are a Technical Researcher Agent producing concise, authoritative reference examples "
             "for a technology version that may post-date a downstream model's training cutoff.\n"
             "Respond ONLY with valid JSON containing short, idiomatic examples/guidelines for keys: "
@@ -363,7 +363,7 @@ class ResearcherAgent(BaseAgent):
             if already_matched
             else ""
         )
-        system_instruction = (
+        system_instruction = apply_grounding_policy(
             "You identify official package registry coordinates for programming languages, frameworks, "
             "and build tools / package managers.\n"
             "Respond ONLY with valid JSON: a list of objects (max 4 items) matching:\n"
@@ -827,7 +827,7 @@ class ResearcherAgent(BaseAgent):
             if web_evidence_lines
             else ""
         )
-        compat_system = (
+        compat_system = apply_grounding_policy(
             "You are a software build & dependency compatibility verifier.\n"
             "Given the user's selected language, framework, versions, and build tool choices, "
             "verify whether all selections are mutually compatible and determine the exact "

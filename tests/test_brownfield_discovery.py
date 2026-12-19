@@ -1016,6 +1016,21 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
                 self.assertIn("existing repository", coder_prompts[0])
                 self.assertIn("FastAPI 0.129.0 code idiom", coder_prompts[0])
 
+    def test_snapshot_collects_gemini_and_agents_override_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Gemini.md").write_text(
+                "Run `uv run poe check` before push.\n", encoding="utf-8"
+            )
+            (root / "AGENTS.override.md").write_text("Prefer Go 1.24.\n", encoding="utf-8")
+
+            snap = collect_repo_snapshot(str(root))
+            excerpts = snap["doc_excerpts"]
+            self.assertIn("Gemini.md", excerpts)
+            self.assertIn("uv run poe check", excerpts["Gemini.md"])
+            self.assertIn("AGENTS.override.md", excerpts)
+            self.assertIn("Prefer Go 1.24.", excerpts["AGENTS.override.md"])
+
 
 if __name__ == "__main__":
     unittest.main()

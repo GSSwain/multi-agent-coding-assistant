@@ -90,6 +90,27 @@ def create_session_service(
     return SqliteSessionService(db_path=db_path)
 
 
+def _extract_event_text(event: Any) -> Optional[str]:
+    """Return text output carried by an ADK runner event, or None if absent."""
+    if event.output is not None and isinstance(event.output, str):
+        return str(event.output)
+    if event.content and event.content.parts:
+        text_parts = [str(p.text) for p in event.content.parts if getattr(p, "text", None)]
+        if text_parts:
+            return "\n".join(text_parts)
+    return None
+
+
+def _find_pending_hitl_call(event: Any) -> Optional[types.FunctionCall]:
+    """Return the first pending long-running HITL function call in an event, if any."""
+    if not event.long_running_tool_ids:
+        return None
+    for fc in event.get_function_calls():
+        if fc.id in event.long_running_tool_ids and isinstance(fc, types.FunctionCall):
+            return fc
+    return None
+
+
 class MacaAdkRunner:
     """Executes MACA's ADK 2 Workflow via Runner with console/programmatic HITL resumption."""
 
@@ -186,21 +207,14 @@ class MacaAdkRunner:
                     events_count += 1
                     if event.invocation_id:
                         invocation_id = event.invocation_id
-                    if event.output is not None and isinstance(event.output, str):
-                        final_response = event.output
-                    elif event.content and event.content.parts:
-                        text_parts = [
-                            str(p.text) for p in event.content.parts if getattr(p, "text", None)
-                        ]
-                        if text_parts:
-                            final_response = "\n".join(text_parts)
+                    event_text = _extract_event_text(event)
+                    if event_text is not None:
+                        final_response = event_text
 
-                    if event.long_running_tool_ids:
-                        for fc in event.get_function_calls():
-                            if fc.id in event.long_running_tool_ids:
-                                pending_fc = fc
-                                pending_inv_id = event.invocation_id
-                                break
+                    hitl_call = _find_pending_hitl_call(event)
+                    if hitl_call is not None:
+                        pending_fc = hitl_call
+                        pending_inv_id = event.invocation_id
 
                 if pending_fc is None:
                     break

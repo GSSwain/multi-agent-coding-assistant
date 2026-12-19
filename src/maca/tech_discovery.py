@@ -4,7 +4,8 @@ Discovery is model-driven by default (``TechDiscoveryAgent``):
 1. Collects a lightweight, bounded, sandbox-contained snapshot of the workspace:
    file extensions and counts, top-level files/directories, nested build/config
    paths, and bounded excerpts of project guidance docs (``AGENTS.md``,
-   ``CLAUDE.md``, ``README.md``, ``CONTRIBUTING.md``).
+   ``AGENTS.override.md``, ``CLAUDE.md``, ``GEMINI.md``, ``README.md``,
+   ``CONTRIBUTING.md``).
 2. Prompts the active model to identify the **primary** language, frameworks,
    build/dependency system, test/lint tooling, conventions, and run commands.
    In Turn 1 the agent may request up to 4 workspace files (e.g. dependency
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from maca import maca_config as config
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.knowledge_store import normalize_tech_key
 
 REPO_TECH_FILENAME = "repo-tech.md"
@@ -46,7 +47,14 @@ _MAX_TOTAL_DOC_CHARS = 6000
 _MAX_SCAN_DEPTH = 2
 _MAX_SCAN_FILES = 400
 
-_GUIDANCE_DOC_NAMES = ("AGENTS.md", "CLAUDE.md", "README.md", "CONTRIBUTING.md")
+_GUIDANCE_DOC_NAMES = (
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "README.md",
+    "CONTRIBUTING.md",
+)
 
 _IGNORED_DIRS: Set[str] = {
     ".git",
@@ -347,6 +355,23 @@ def is_workspace_empty(repo_path: str, allowed_directory: Optional[str] = None) 
     return True
 
 
+def _read_guidance_excerpts(scan_root: Path, doc_candidates: Dict[str, str]) -> Dict[str, str]:
+    doc_excerpts: Dict[str, str] = {}
+    total_doc_chars = 0
+    for doc_label in _GUIDANCE_DOC_NAMES:
+        actual_name = doc_candidates.get(doc_label)
+        if not actual_name or total_doc_chars >= _MAX_TOTAL_DOC_CHARS:
+            continue
+        text = _safe_read_file(scan_root, actual_name, max_bytes=_MAX_DOC_EXCERPT_CHARS * 2)
+        if not text or not text.strip():
+            continue
+        remaining = _MAX_TOTAL_DOC_CHARS - total_doc_chars
+        excerpt = text.strip()[: min(_MAX_DOC_EXCERPT_CHARS, remaining)]
+        doc_excerpts[actual_name] = excerpt
+        total_doc_chars += len(excerpt)
+    return doc_excerpts
+
+
 def collect_repo_snapshot(
     repo_path: str, allowed_directory: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -363,6 +388,7 @@ def collect_repo_snapshot(
 
     top_level_entries: List[str] = []
     doc_candidates: Dict[str, str] = {}
+    guidance_by_lower = {name.lower(): name for name in _GUIDANCE_DOC_NAMES}
     try:
         for entry in sorted(scan_root.iterdir(), key=lambda p: p.name.lower()):
             if entry.name in _IGNORED_DIRS or not _is_contained(scan_root, entry):
@@ -372,9 +398,9 @@ def collect_repo_snapshot(
                     top_level_entries.append(f"{entry.name}/")
             elif entry.is_file():
                 top_level_entries.append(entry.name)
-                for doc_name in _GUIDANCE_DOC_NAMES:
-                    if entry.name.lower() == doc_name.lower() and doc_name not in doc_candidates:
-                        doc_candidates[doc_name] = entry.name
+                doc_label = guidance_by_lower.get(entry.name.lower())
+                if doc_label and doc_label not in doc_candidates:
+                    doc_candidates[doc_label] = entry.name
     except OSError:
         pass
 
@@ -413,27 +439,13 @@ def collect_repo_snapshot(
         if total_files > _MAX_SCAN_FILES:
             break
 
-    doc_excerpts: Dict[str, str] = {}
-    total_doc_chars = 0
-    for doc_label in _GUIDANCE_DOC_NAMES:
-        actual_name = doc_candidates.get(doc_label)
-        if not actual_name or total_doc_chars >= _MAX_TOTAL_DOC_CHARS:
-            continue
-        text = _safe_read_file(scan_root, actual_name, max_bytes=_MAX_DOC_EXCERPT_CHARS * 2)
-        if not text or not text.strip():
-            continue
-        remaining = _MAX_TOTAL_DOC_CHARS - total_doc_chars
-        excerpt = text.strip()[: min(_MAX_DOC_EXCERPT_CHARS, remaining)]
-        doc_excerpts[actual_name] = excerpt
-        total_doc_chars += len(excerpt)
-
     top_exts = dict(sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15])
     return {
         "is_empty": total_files == 0,
         "file_type_counts": top_exts,
         "top_level_entries": top_level_entries[:40],
         "config_files": config_files,
-        "doc_excerpts": doc_excerpts,
+        "doc_excerpts": _read_guidance_excerpts(scan_root, doc_candidates),
     }
 
 
@@ -442,54 +454,28 @@ def collect_repo_snapshot(
 # ---------------------------------------------------------------------------
 
 
-def _normalize_agent_tech_context(
-    raw: Dict[str, Any],
-    *,
-    inspected_files: List[str],
-    doc_files: List[str],
-) -> Optional[Dict[str, Any]]:
-    """Normalize LLM JSON output into the canonical ``TaskContext.tech_context`` schema."""
-    language = str(raw.get("language") or "").strip()
-    raw_langs = raw.get("languages")
-    languages: List[str] = []
-    if language:
-        _append_unique(languages, language)
-    if isinstance(raw_langs, list):
-        for item in raw_langs:
+def _merge_primary_and_list(primary: Any, raw_items: Any) -> Tuple[str, List[str]]:
+    first = str(primary or "").strip()
+    items: List[str] = []
+    if first:
+        _append_unique(items, first)
+    if isinstance(raw_items, list):
+        for item in raw_items:
             if isinstance(item, str):
-                _append_unique(languages, item)
-    if not language and languages:
-        language = languages[0]
+                _append_unique(items, item)
+    if not first and items:
+        first = items[0]
+    return first, items
 
-    framework = str(raw.get("framework") or "").strip()
-    raw_fws = raw.get("frameworks")
-    frameworks: List[str] = []
-    if framework:
-        _append_unique(frameworks, framework)
-    if isinstance(raw_fws, list):
-        for item in raw_fws:
-            if isinstance(item, str):
-                _append_unique(frameworks, item)
-    if not framework and frameworks:
-        framework = frameworks[0]
 
-    if not language and not framework and not raw.get("build_tool"):
-        return None
-
-    def _str_list(key: str, cap: int) -> List[str]:
-        val = raw.get(key)
-        if not isinstance(val, list):
-            return []
-        out: List[str] = []
-        for item in val:
-            if isinstance(item, str):
-                _append_unique(out, item)
-                if len(out) >= cap:
-                    break
-        return out
-
+def _normalize_agent_versions(
+    raw_versions: Any,
+    language: str,
+    lang_ver: str,
+    framework: str,
+    fw_ver: str,
+) -> Dict[str, Dict[str, str]]:
     versions: Dict[str, Dict[str, str]] = {}
-    raw_versions = raw.get("versions")
     if isinstance(raw_versions, dict):
         for k, v in list(raw_versions.items())[:12]:
             slug = normalize_tech_key(str(k))
@@ -514,18 +500,44 @@ def _normalize_agent_tech_context(
                 ver_s = _extract_concrete_version(v)
                 versions[slug] = {"version": ver_s or v.strip(), "declared": v.strip()}
 
+    for name, ver in ((language, lang_ver), (framework, fw_ver)):
+        slug = normalize_tech_key(name) if name else ""
+        if slug and ver and slug not in versions:
+            versions[slug] = {
+                "version": _extract_concrete_version(ver) or ver,
+                "declared": ver,
+            }
+    return versions
+
+
+def _normalize_agent_tech_context(
+    raw: Dict[str, Any],
+    *,
+    inspected_files: List[str],
+    doc_files: List[str],
+) -> Optional[Dict[str, Any]]:
+    """Normalize LLM JSON output into the canonical ``TaskContext.tech_context`` schema."""
+    language, languages = _merge_primary_and_list(raw.get("language"), raw.get("languages"))
+    framework, frameworks = _merge_primary_and_list(raw.get("framework"), raw.get("frameworks"))
+
+    if not language and not framework and not raw.get("build_tool"):
+        return None
+
+    def _str_list(key: str, cap: int) -> List[str]:
+        val = raw.get(key)
+        if not isinstance(val, list):
+            return []
+        out: List[str] = []
+        for item in val:
+            if isinstance(item, str):
+                _append_unique(out, item)
+                if len(out) >= cap:
+                    break
+        return out
+
     lang_ver = str(raw.get("language_version") or "").strip()
     fw_ver = str(raw.get("framework_version") or "").strip()
-    if language and lang_ver and normalize_tech_key(language) not in versions:
-        versions[normalize_tech_key(language)] = {
-            "version": _extract_concrete_version(lang_ver) or lang_ver,
-            "declared": lang_ver,
-        }
-    if framework and fw_ver and normalize_tech_key(framework) not in versions:
-        versions[normalize_tech_key(framework)] = {
-            "version": _extract_concrete_version(fw_ver) or fw_ver,
-            "declared": fw_ver,
-        }
+    versions = _normalize_agent_versions(raw.get("versions"), language, lang_ver, framework, fw_ver)
 
     test_frameworks = _str_list("test_frameworks", 4)
     test_framework = str(raw.get("test_framework") or "").strip()
@@ -595,17 +607,17 @@ class TechDiscoveryAgent(BaseAgent):
             if allow_file_request
             else "Return ONLY the final discovery JSON object (do NOT return need_files):\n"
         )
-        return (
+        return apply_grounding_policy(
             "You are MACA's Repository Tech Discovery Agent.\n"
             "Analyze the workspace snapshot (file extensions & counts, build/config files, "
-            "and project documentation such as AGENTS.md, CLAUDE.md, README.md) to determine "
+            "and project documentation such as AGENTS.md, CLAUDE.md, GEMINI.md, README.md) to determine "
             "the repository's PRIMARY technology stack and frameworks.\n\n"
             "RULES:\n"
             "1. Focus on the PRIMARY language and PRIMARY application framework(s) — ignore minor "
             "helper scripts or low-level transitive utility libraries.\n"
             "2. Strict Version Fidelity: report ONLY versions actually declared/pinned in the "
             "repository's files — NEVER guess or upgrade to newer versions.\n"
-            "3. Extract build/run/test commands when documented in AGENTS.md/CLAUDE.md/README.md.\n"
+            "3. Extract build/run/test commands when documented in AGENTS.md/CLAUDE.md/GEMINI.md/README.md.\n"
             "4. Respond strictly with valid JSON — no prose outside JSON.\n\n"
             f"{need_files_rule}"
             "{\n"
@@ -1368,6 +1380,15 @@ def discover_brownfield_tech_stack(
     return _fallback_static_discovery(scan_root, snapshot)
 
 
+_FLAT_TECH_SLUG_ALIASES: Dict[str, str] = {
+    "nodejs": "node",
+    "spring-boot": "spring_boot",
+    "next.js": "next",
+    "nextjs": "next",
+    "angular": "@angular/core",
+}
+
+
 def to_flat_tech_stack(tech_context: Dict[str, Any]) -> Dict[str, str]:
     """Convert a unified ``tech_context`` dict into a flat ``key -> version/label`` dict."""
     if not tech_context:
@@ -1392,18 +1413,9 @@ def to_flat_tech_stack(tech_context: Dict[str, Any]) -> Dict[str, str]:
             if not isinstance(meta, dict):
                 continue
             val = str(meta.get("declared") or meta.get("version") or "").strip()
-            if not val:
-                continue
-            if slug == "nodejs":
-                flat["node"] = val
-            elif slug == "spring-boot":
-                flat["spring_boot"] = val
-            elif slug in ("next.js", "nextjs"):
-                flat["next"] = val
-            elif slug == "angular":
-                flat["@angular/core"] = val
-            else:
-                flat[slug] = val
+            if val:
+                key = str(slug)
+                flat[_FLAT_TECH_SLUG_ALIASES.get(key, key)] = val
 
     if "go.mod" in manifests and "go" not in flat:
         flat["go"] = "detected"
