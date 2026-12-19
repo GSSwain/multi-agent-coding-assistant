@@ -318,7 +318,9 @@ def classify_and_route_node(ctx: Context):
         else:
             with (
                 tc.track_stage("stage_0_intake"),
-                tc.track_attempt("intake", 1, workflow_stage="stage_0_intake") as intake_att,
+                tc.track_attempt(
+                    "intake", 1, workflow_stage="stage_0_intake", agent="ComplexityEvaluator"
+                ) as intake_att,
                 bind_task_context(tc),
             ):
                 complexity = rt.planning_stage.classify_task(task_description, tc)
@@ -385,7 +387,9 @@ def clarify_node(ctx: Context):
         model_name, client = _ensure_model_client(ctx, rt)
         with (
             tc.track_stage("stage_1_planning"),
-            tc.track_attempt("clarify", 1, workflow_stage="stage_1_planning") as clarify_att,
+            tc.track_attempt(
+                "clarify", 1, workflow_stage="stage_1_planning", agent="Clarifier"
+            ) as clarify_att,
             bind_task_context(tc),
         ):
             bootstrap_config = rt.planning_stage.clarify_task(
@@ -443,7 +447,9 @@ def plan_node(ctx: Context):
                 tc.plan = plan
                 repo_files = [] if tc.bootstrap_config else rt.orchestrator.workspace.list_files()
             else:
-                with tc.track_attempt("plan", 1, workflow_stage="stage_1_planning") as plan_att:
+                with tc.track_attempt(
+                    "plan", 1, workflow_stage="stage_1_planning", agent="Planner"
+                ) as plan_att:
                     plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
                     plan_att.status = "completed"
                 _update_store(
@@ -518,7 +524,9 @@ def spec_node(ctx: Context):
 
         with (
             tc.track_stage("stage_1_planning"),
-            tc.track_attempt("spec", 1, workflow_stage="stage_1_planning") as spec_att,
+            tc.track_attempt(
+                "spec", 1, workflow_stage="stage_1_planning", agent="SpecWriter"
+            ) as spec_att,
             bind_task_context(tc),
         ):
             spec, written_rel_path = rt.planning_stage.generate_spec(
@@ -735,7 +743,9 @@ def _run_initial_coder_pass(
     coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
     rt.orchestrator.display.show_step_header(f"Step 2: {coder_label} Agent starting...")
     with (
-        tc.track_attempt("coding", 1, workflow_stage="stage_2_coding_qa") as coding_att,
+        tc.track_attempt(
+            "coding", 1, workflow_stage="stage_2_coding_qa", agent=coder_label
+        ) as coding_att,
         console.status(
             f"[bold yellow]{coder_label} Agent is implementing the solution...",
             spinner="dots",
@@ -816,7 +826,10 @@ def coder_node(ctx: Context):
                 compact_nudge_spec = spec[:3000] if len(spec) > 3000 else spec
                 nudge_attempt = max(1, int(ctx.state.get("verify_attempt", 1)))
                 with tc.track_attempt(
-                    "coder_nudge", nudge_attempt, workflow_stage="stage_2_coding_qa"
+                    "coder_nudge",
+                    nudge_attempt,
+                    workflow_stage="stage_2_coding_qa",
+                    agent="SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder",
                 ) as nudge_tracker:
                     file_blocks = rt.coding_stage.nudge_coder(
                         coder_type=coder_type,
@@ -890,7 +903,10 @@ def verify_completion_node(ctx: Context):
         with (
             tc.track_stage("stage_2_coding_qa"),
             tc.track_attempt(
-                "verify_completion", attempt + 1, workflow_stage="stage_2_coding_qa"
+                "verify_completion",
+                attempt + 1,
+                workflow_stage="stage_2_coding_qa",
+                agent="CodeCompletionVerifier",
             ) as verify_tracker,
             bind_task_context(tc),
         ):
@@ -1162,7 +1178,7 @@ def qa_test_node(ctx: Context):
         with (
             tc.track_stage("stage_2_coding_qa"),
             tc.track_attempt(
-                "qa_gate", qa_attempt + 1, workflow_stage="stage_2_coding_qa"
+                "qa_gate", qa_attempt + 1, workflow_stage="stage_2_coding_qa", agent="QAEngineer"
             ) as qa_tracker,
             bind_task_context(tc),
         ):
@@ -1340,7 +1356,10 @@ def coder_qa_fix_node(ctx: Context):
         with (
             tc.track_stage("stage_2_coding_qa"),
             tc.track_attempt(
-                "coder_qa_fix", qa_fix_attempt, workflow_stage="stage_2_coding_qa"
+                "coder_qa_fix",
+                qa_fix_attempt,
+                workflow_stage="stage_2_coding_qa",
+                agent="SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder",
             ) as fix_tracker,
             bind_task_context(tc),
         ):
@@ -1423,7 +1442,7 @@ def reviewer_node(ctx: Context):
         with (
             tc.track_stage("stage_3_review"),
             tc.track_attempt(
-                "review", r_attempt + 1, workflow_stage="stage_3_review"
+                "review", r_attempt + 1, workflow_stage="stage_3_review", agent="Reviewer"
             ) as rev_tracker,
             bind_task_context(tc),
         ):
@@ -1517,7 +1536,10 @@ def coder_revision_node(ctx: Context):
         with (
             tc.track_stage("stage_3_review"),
             tc.track_attempt(
-                "coder_revision", rev_attempt, workflow_stage="stage_3_review"
+                "coder_revision",
+                rev_attempt,
+                workflow_stage="stage_3_review",
+                agent="SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder",
             ) as rev_fix_tracker,
             bind_task_context(tc),
         ):

@@ -587,7 +587,10 @@ class CodingStage:
 
             with (
                 task_context.track_attempt(
-                    f"subtask_{subtask.id}", 1, workflow_stage="stage_2_coding_qa"
+                    f"subtask_{subtask.id}",
+                    1,
+                    workflow_stage="stage_2_coding_qa",
+                    agent="SimpleCoder" if sub_coder_type == "SIMPLE" else "SpecCoder",
                 ) as sub_tracker,
                 console.status(
                     f"[bold yellow]Executing {subtask.id} ({subtask.complexity} -> {sub_model_name})...",

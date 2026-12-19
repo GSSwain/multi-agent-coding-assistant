@@ -292,7 +292,20 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                     usage_source="provider",
                 )
             with tc.track_stage("stage_3_review"):
-                with tc.track_attempt("review", 1) as rev_att:
+                with tc.track_attempt("review", 1, agent="Reviewer") as rev_att:
+                    with tc.track_attempt("research (review)", agent="Researcher") as res_att:
+                        tc.record_agent_run("Researcher")
+                        tc.record_model_call(
+                            agent="Researcher",
+                            model="gemma4:12b-it-q4_K_M",
+                            provider="LocalGemmaClient",
+                            duration_seconds=2.0,
+                            input_tokens=300,
+                            output_tokens=100,
+                            total_tokens=400,
+                            usage_source="provider",
+                        )
+                        res_att.status = "completed"
                     tc.record_agent_run("Reviewer")
                     tc.record_model_call(
                         agent="Reviewer",
@@ -316,15 +329,22 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                 task_description=tc.task,
             )
             saved = json.loads(Path(meta_path).read_text(encoding="utf-8"))
-            self.assertEqual(saved["execution_stats"]["total_tokens"], 1680)
-            self.assertEqual(saved["execution_stats"]["total_model_calls"], 2)
-            self.assertEqual(saved["execution_stats"]["total_agent_runs"], 4)
+            self.assertEqual(saved["execution_stats"]["total_tokens"], 2080)
+            self.assertEqual(saved["execution_stats"]["total_model_calls"], 3)
+            self.assertEqual(saved["execution_stats"]["total_agent_runs"], 5)
             verifier_stats = saved["execution_stats"]["agent_summary"]["CodeCompletionVerifier"]
             self.assertEqual(verifier_stats["runs"], 2)
             self.assertEqual(verifier_stats["llm_calls"], 0)
             self.assertIn("stage_1_planning", saved["execution_stats"]["stage_summary"])
             self.assertIn("stage_3_review", saved["execution_stats"]["stage_summary"])
-            self.assertEqual(len(saved["attempt_history"]), 1)
+            # Nested research attempt and parent review attempt are non-overlapping
+            self.assertEqual(len(saved["attempt_history"]), 2)
+            self.assertEqual(saved["attempt_history"][0]["stage"], "research (review)")
+            self.assertEqual(saved["attempt_history"][0]["total_tokens"], 400)
+            self.assertEqual(saved["attempt_history"][0]["agents"], ["Researcher"])
+            self.assertEqual(saved["attempt_history"][1]["stage"], "review")
+            self.assertEqual(saved["attempt_history"][1]["total_tokens"], 1100)
+            self.assertEqual(saved["attempt_history"][1]["agents"], ["Reviewer"])
 
             progress_md = (Path(meta_path).parent / "progress.md").read_text(encoding="utf-8")
             self.assertIn("## Execution Summary", progress_md)
@@ -332,13 +352,14 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             self.assertIn("### Per-Agent Breakdown", progress_md)
             self.assertIn("### Per-Attempt Timing", progress_md)
             self.assertIn("| Agent | Runs | LLM Calls |", progress_md)
-            self.assertIn("| Stage | Attempt | Status | LLM Calls |", progress_md)
+            self.assertIn("| Stage | Attempt | Agent | Status | LLM Calls |", progress_md)
+            self.assertIn("research (review)", progress_md)
             self.assertIn("| CodeCompletionVerifier | 2 | 0 |", progress_md)
             self.assertIn("Stage 1: Planning & Specification", progress_md)
             self.assertIn("Planner", progress_md)
             self.assertIn("Reviewer", progress_md)
             self.assertIn("**Grand Total**", progress_md)
-            self.assertGreaterEqual(progress_md.count("| **Grand Total** |"), 2)
+            self.assertGreaterEqual(progress_md.count("| **Grand Total** |"), 3)
 
             buf = io.StringIO()
             display = OrchestratorDisplay(console_instance=Console(file=buf, force_terminal=False))
@@ -351,7 +372,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             self.assertIn("GRAND TOTAL", rendered)
             self.assertIn("Planner", rendered)
             self.assertIn("Reviewer", rendered)
-            self.assertIn("1,680", rendered)
+            self.assertIn("2,080", rendered)
 
     def test_record_usage_on_current_span_attaches_otel_attributes(self):
         exporter = InMemorySpanExporter()

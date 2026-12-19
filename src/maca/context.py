@@ -134,6 +134,9 @@ class TaskContext:
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     )
+    _active_attempt_stack: List[Dict[str, Any]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     @property
     def abs_allowed_directory(self) -> str:
@@ -306,6 +309,7 @@ class TaskContext:
         total_tokens: int = 0,
         status: str = "completed",
         workflow_stage: Optional[str] = None,
+        agents: Optional[List[str]] = None,
         details: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Record structured per-attempt duration, token spend, and outcome."""
@@ -327,6 +331,7 @@ class TaskContext:
             "stage": stage_key,
             "workflow_stage": wf_stage,
             "attempt": int(attempt),
+            "agents": list(agents or []),
             "started_at": started_at,
             "ended_at": ended_at,
             "duration_seconds": round(float(duration_seconds), 3),
@@ -350,16 +355,40 @@ class TaskContext:
     def track_attempt(
         self,
         stage_key: str,
-        attempt: int,
+        attempt: Optional[int] = None,
         *,
         workflow_stage: Optional[str] = None,
+        agent: Optional[str] = None,
     ) -> Iterator[AttemptTracker]:
-        """Context manager capturing wall/model/tool duration and tokens for a single attempt."""
-        tracker = AttemptTracker(stage_key=stage_key, attempt=int(attempt))
-        start_idx = len(self.model_calls)
+        """Context manager capturing wall/model/tool duration and tokens for a single attempt.
+
+        Nested ``track_attempt`` calls (for example, a ``Researcher`` consultation inside
+        ``coding`` or ``review``) are automatically subtracted from their enclosing parent
+        attempt so call counts, tokens, and durations remain 100% additive with zero
+        double-counting.
+        """
+        eff_attempt = (
+            int(attempt)
+            if attempt is not None
+            else (
+                sum(
+                    1
+                    for a in self.attempt_history
+                    if isinstance(a, dict) and a.get("stage") == stage_key
+                )
+                + 1
+            )
+        )
+        tracker = AttemptTracker(stage_key=stage_key, attempt=eff_attempt)
+        frame: Dict[str, Any] = {
+            "start_idx": len(self.model_calls),
+            "child_call_indices": set(),
+            "child_duration": 0.0,
+        }
+        self._active_attempt_stack.append(frame)
         started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         t0 = time.monotonic()
-        self.record_attempt(stage_key, attempt)
+        self.record_attempt(stage_key, eff_attempt)
         try:
             yield tracker
         except Exception as exc:
@@ -369,28 +398,49 @@ class TaskContext:
         finally:
             elapsed = time.monotonic() - t0
             ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            slice_calls = self.model_calls[start_idx:]
-            model_dur = sum(
-                float(c.get("duration_seconds") or 0.0) for c in slice_calls if isinstance(c, dict)
-            )
-            in_tok = sum(
-                int(c.get("input_tokens") or 0) for c in slice_calls if isinstance(c, dict)
-            )
-            out_tok = sum(
-                int(c.get("output_tokens") or 0) for c in slice_calls if isinstance(c, dict)
-            )
-            think_tok = sum(
-                int(c.get("thinking_tokens") or 0) for c in slice_calls if isinstance(c, dict)
-            )
-            tot_tok = sum(
-                int(c.get("total_tokens") or 0) for c in slice_calls if isinstance(c, dict)
-            )
+            if self._active_attempt_stack and self._active_attempt_stack[-1] is frame:
+                self._active_attempt_stack.pop()
+            elif frame in self._active_attempt_stack:
+                self._active_attempt_stack.remove(frame)
+
+            child_indices: set[int] = frame["child_call_indices"]
+            own_indices = [
+                idx
+                for idx in range(int(frame["start_idx"]), len(self.model_calls))
+                if idx not in child_indices
+            ]
+            slice_calls = [
+                self.model_calls[idx]
+                for idx in own_indices
+                if isinstance(self.model_calls[idx], dict)
+            ]
+            own_duration = max(0.0, elapsed - float(frame["child_duration"]))
+
+            if self._active_attempt_stack:
+                parent_frame = self._active_attempt_stack[-1]
+                parent_frame["child_call_indices"].update(own_indices)
+                parent_frame["child_call_indices"].update(child_indices)
+                parent_frame["child_duration"] = float(parent_frame["child_duration"]) + elapsed
+
+            model_dur = sum(float(c.get("duration_seconds") or 0.0) for c in slice_calls)
+            in_tok = sum(int(c.get("input_tokens") or 0) for c in slice_calls)
+            out_tok = sum(int(c.get("output_tokens") or 0) for c in slice_calls)
+            think_tok = sum(int(c.get("thinking_tokens") or 0) for c in slice_calls)
+            tot_tok = sum(int(c.get("total_tokens") or 0) for c in slice_calls)
+            agents_seen: List[str] = []
+            for c in slice_calls:
+                ag_name = str(c.get("agent") or "").strip()
+                if ag_name and ag_name not in agents_seen:
+                    agents_seen.append(ag_name)
+            if not agents_seen and agent:
+                agents_seen.append(str(agent))
+
             self.record_attempt_timing(
                 stage_key=stage_key,
-                attempt=attempt,
+                attempt=eff_attempt,
                 started_at=started_at,
                 ended_at=ended_at,
-                duration_seconds=elapsed,
+                duration_seconds=own_duration,
                 model_duration_seconds=model_dur,
                 tool_duration_seconds=tracker.tool_duration_seconds,
                 model_calls=len(slice_calls),
@@ -400,6 +450,7 @@ class TaskContext:
                 total_tokens=tot_tok,
                 status=tracker.status,
                 workflow_stage=workflow_stage,
+                agents=agents_seen,
                 details=tracker.details,
             )
 

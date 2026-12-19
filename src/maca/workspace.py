@@ -789,20 +789,43 @@ class WorkspaceManager:
                 [
                     "",
                     "### Per-Attempt Timing",
-                    "| Stage | Attempt | Status | LLM Calls | Duration | Model Time | Tool/Test Time | Tokens |",
-                    "| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
+                    "| Stage | Attempt | Agent | Status | LLM Calls | Duration | Model Time | Tool/Test Time | Tokens |",
+                    "| :--- | ---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
+            att_calls_total = 0
+            att_dur_total = 0.0
+            att_model_total = 0.0
+            att_tool_total = 0.0
+            att_tok_total = 0
             for att in attempt_history:
                 if not isinstance(att, dict):
                     continue
-                lines.append(
-                    f"| {att.get('stage', '')} | {int(att.get('attempt') or 1)} | "
-                    f"`{att.get('status', '')}` | {int(att.get('model_calls') or 0)} | "
-                    f"{float(att.get('duration_seconds') or 0.0):.2f}s | "
-                    f"{float(att.get('model_duration_seconds') or 0.0):.2f}s | "
-                    f"{float(att.get('tool_duration_seconds') or 0.0):.2f}s | "
-                    f"{int(att.get('total_tokens') or 0):,} |"
+                att_agents = att.get("agents")
+                agent_col = (
+                    ", ".join(str(a) for a in att_agents if a)
+                    if isinstance(att_agents, list) and att_agents
+                    else "-"
                 )
+                a_calls = int(att.get("model_calls") or 0)
+                a_dur = float(att.get("duration_seconds") or 0.0)
+                a_mod = float(att.get("model_duration_seconds") or 0.0)
+                a_tool = float(att.get("tool_duration_seconds") or 0.0)
+                a_tok = int(att.get("total_tokens") or 0)
+                att_calls_total += a_calls
+                att_dur_total += a_dur
+                att_model_total += a_mod
+                att_tool_total += a_tool
+                att_tok_total += a_tok
+                lines.append(
+                    f"| {att.get('stage', '')} | {int(att.get('attempt') or 1)} | {agent_col} | "
+                    f"`{att.get('status', '')}` | {a_calls} | "
+                    f"{a_dur:.2f}s | {a_mod:.2f}s | {a_tool:.2f}s | {a_tok:,} |"
+                )
+            lines.append(
+                f"| **Grand Total** | - | - | - | **{att_calls_total}** | "
+                f"**{att_dur_total:.2f}s** | **{att_model_total:.2f}s** | "
+                f"**{att_tool_total:.2f}s** | **{att_tok_total:,}** |"
+            )
 
         return lines
