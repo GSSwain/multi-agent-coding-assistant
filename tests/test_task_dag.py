@@ -413,13 +413,13 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertIn("Sub-Task T3", observed_calls[2]["prompt"])
 
         # Local-first routing: all DAG sub-tasks use SpecCoder (spec already exists);
-        # T1 & T3 (SIMPLE) stay local on GEMMA (LOCAL), T2 (COMPLEX) escalates to CLAUDE (REMOTE)
+        # T1 & T3 (SIMPLE) stay local on LOCAL (<model>), T2 (COMPLEX) escalates to CLAUDE (REMOTE)
         self.assertEqual(observed_calls[0]["coder_type"], "SPEC")
-        self.assertEqual(observed_calls[0]["model_name"], "GEMMA (LOCAL)")
+        self.assertTrue(observed_calls[0]["model_name"].startswith("LOCAL"))
         self.assertEqual(observed_calls[1]["coder_type"], "SPEC")
         self.assertEqual(observed_calls[1]["model_name"], "CLAUDE (REMOTE)")
         self.assertEqual(observed_calls[2]["coder_type"], "SPEC")
-        self.assertEqual(observed_calls[2]["model_name"], "GEMMA (LOCAL)")
+        self.assertTrue(observed_calls[2]["model_name"].startswith("LOCAL"))
 
         # Upstream generated files flow into downstream sub-tasks
         self.assertEqual(observed_calls[0]["seen_files"], ["README.md"])
@@ -446,7 +446,7 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         )
         self.assertIn("Sub-Tasks (DAG):", progress_md)
         self.assertIn("T1", progress_md)
-        self.assertIn("GEMMA (LOCAL)", progress_md)
+        self.assertIn("LOCAL", progress_md)
         self.assertIn("CLAUDE (REMOTE)", progress_md)
 
         task_json = json.loads(
@@ -525,11 +525,11 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertTrue(tasks)
         execs = tasks[0].get("subtask_executions") or []
         self.assertGreaterEqual(len(execs), 2)
-        # Because user edited T2 from MEDIUM -> SIMPLE, EVERY sub-task stayed on local Gemma via SpecCoder!
+        # Because user edited T2 from MEDIUM -> SIMPLE, EVERY sub-task stayed local via SpecCoder!
         for rec in execs:
             self.assertEqual(rec["complexity"], "SIMPLE")
             self.assertEqual(rec["coder_type"], "SPEC")
-            self.assertEqual(rec["model_name"], "GEMMA (LOCAL)")
+            self.assertTrue(rec["model_name"].startswith("LOCAL"))
             self.assertEqual(rec["status"], "completed")
 
     def test_legacy_untagged_spec_falls_back_to_single_pass(self):

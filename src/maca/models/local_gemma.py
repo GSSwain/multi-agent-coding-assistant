@@ -11,6 +11,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
+from maca.local_model_selector import LocalModelProfile, resolve_local_model_profile
 from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
 from maca.models.usage import ModelUsage, estimate_usage
 from maca.schemas import to_ollama_format_schema
@@ -267,10 +268,14 @@ def _parse_ollama_show_context_window(payload: Any) -> Optional[int]:
     return min(candidates)
 
 
-class LocalGemmaClient:
-    def __init__(self):
+class LocalOllamaClient:
+    """Profile-aware local LLM client backed by Ollama (Gemma, Qwen, Phi, and other open models)."""
+
+    def __init__(self, model: Optional[str] = None):
         self.url = config.OLLAMA_API_URL
-        self.model = config.OLLAMA_MODEL
+        self.model = (model if model is not None else config.OLLAMA_MODEL).strip()
+        self.profile: LocalModelProfile = resolve_local_model_profile(self.model)
+        self.family: str = self.profile.family
         self.last_usage: Optional[ModelUsage] = None
 
     @classmethod
@@ -454,15 +459,23 @@ class LocalGemmaClient:
         self.last_usage = None
         if not str(self.model or "").strip():
             raise RuntimeError(
-                "Insufficient system memory (<6 GB) to run a local Gemma 4 model. "
+                "Insufficient system memory (<6 GB) to run a local LLM. "
                 "Please use a machine with at least 8 GB RAM (or set OLLAMA_MODEL explicitly)."
             )
 
+        # Refresh profile in case self.model was mutated after __init__
+        profile = resolve_local_model_profile(self.model)
+        self.profile = profile
+        self.family = profile.family
+
         full_prompt = f"{system_instruction}\n\nTask: {prompt}" if system_instruction else prompt
         global_think = parse_thinking_level(getattr(config, "OLLAMA_THINK", None))
-        effective_think: Optional[ThinkingLevel] = (
-            global_think if global_think is not None else parse_thinking_level(think)
-        )
+        if global_think is not None:
+            effective_think: Optional[ThinkingLevel] = global_think
+        elif profile.supports_think:
+            effective_think = parse_thinking_level(think)
+        else:
+            effective_think = None
         explicit_timeout = getattr(config, "OLLAMA_TIMEOUT_EXPLICIT", None)
         timeout_seconds = resolve_thinking_timeout(
             effective_think,
@@ -530,3 +543,8 @@ class LocalGemmaClient:
             )
             logger.error(down_msg)
             raise RuntimeError(down_msg) from e
+
+
+# Backwards-compatible aliases
+LocalLLMClient = LocalOllamaClient
+LocalGemmaClient = LocalOllamaClient

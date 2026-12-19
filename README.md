@@ -120,7 +120,7 @@ The setup scripts report the CI-pinned Ollama version and the detected local ver
 | `6 GB` to `< 8 GB` | `gemma4:e2b-it-q4_K_M` | `16384` | E2B edge (16K context) |
 | `< 6 GB` | *(not supported)* | — | Refuses local run; recommends a machine with >= 8 GB RAM |
 
-Override via flags (`./local/scripts/setup_gemma.sh --model gemma4:12b-it-q4_K_M --headroom-gb 12` or `.\local\scripts\setup_gemma.ps1 -Model "gemma4:12b-it-q4_K_M" -HeadroomGb 12`), env vars (`OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --model gemma4:12b-it-q4_K_M --write-config`.
+Override via flags (`./local/scripts/setup_gemma.sh --model gemma4:12b-it-q4_K_M --headroom-gb 12` or `.\local\scripts\setup_gemma.ps1 -Model "gemma4:12b-it-q4_K_M" -HeadroomGb 12`), env vars (`OLLAMA_MODEL`, `MACA_LOCAL_MODEL_FAMILY`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --family qwen --write-config` (supports `auto`, `gemma`, `qwen`, `phi`, plus `--probe-installed` to pick the best already-pulled local model).
 
 ### 4. Configure API Keys & Runtime Settings
 
@@ -183,7 +183,9 @@ uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama 
 ```sh
 uv run maca                                                     # Interactive REPL
 uv run maca "write a hello world script in output.py"           # Single task
-uv run maca --model gemini "implement a custom tokenizer"       # Override model (gemma|gemini|claude)
+uv run maca --model local "implement a custom tokenizer"        # Auto-select latest best local Ollama model
+uv run maca --model qwen4:35b-a3b "implement a custom tokenizer" # Select any specific Ollama <model>:<tag> (or family: gemma|qwen|phi)
+uv run maca --model gemini "implement a custom tokenizer"       # Override model (local|gemma|qwen|phi|gemini|claude|<model>:<tag>)
 uv run maca continue                                            # Browse all previous conversations (10 per page) & resume
 uv run maca continue <task_id>                                  # Resume a specific conversation directly by ID
 uv run maca --resume <task_id>                                  # Resume a specific conversation directly by ID flag

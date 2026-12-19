@@ -17,6 +17,7 @@ from google.adk.evaluation.eval_set import EvalSet
 from maca import maca_config as config
 from maca.agents.reviewer import ReviewerAgent
 from maca.intent import INTENT_CONTINUE, IntentClassifier
+from maca.local_model_selector import is_valid_model_override
 from maca.models.adk_bridge import run_adk_structured_agent
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
@@ -314,14 +315,15 @@ def _check_subtask_dag(
         simple_recs = [e for e in executions if str(e.get("complexity") or "").upper() == "SIMPLE"]
         if simple_recs and all(
             str(e.get("coder_type") or "").upper() == "SPEC"
-            and "GEMMA" in str(e.get("model_name") or "").upper()
+            and (
+                "LOCAL" in str(e.get("model_name") or "").upper()
+                or "GEMMA" in str(e.get("model_name") or "").upper()
+            )
             for e in simple_recs
         ):
             passed += 1
         else:
-            issues.append(
-                f"Expected SIMPLE spec sub-tasks to use local GEMMA SpecCoder: {simple_recs}"
-            )
+            issues.append(f"Expected SIMPLE spec sub-tasks to use local SpecCoder: {simple_recs}")
 
     if expected_dag.get("require_escalated_subtask"):
         checks += 1
@@ -752,10 +754,10 @@ def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
     *,
-    model_override: Optional[str] = "gemma",
+    model_override: Optional[str] = "local",
     case_ids: Optional[List[str]] = None,
 ) -> EvalSuiteSummary:
-    """Execute ADK 2 EvalSet cases against a real model (local Gemma by default)."""
+    """Execute ADK 2 EvalSet cases against a real model (local Ollama model by default)."""
     eval_set = load_eval_set(evalset_path)
     eval_cfg = load_eval_config(config_path)
     thresholds: Dict[str, float] = {
@@ -764,7 +766,7 @@ def run_eval_suite(
         if isinstance(v, (int, float))
     }
 
-    effective_model = model_override or "gemma"
+    effective_model = model_override or "local"
     selected_ids = {cid.strip() for cid in (case_ids or []) if cid and cid.strip()}
     cases_to_run = (
         [c for c in eval_set.eval_cases if c.eval_id in selected_ids]
@@ -959,6 +961,16 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     )
 
 
+def _parse_eval_model_arg(value: str) -> str:
+    cleaned = (value or "").strip()
+    if is_valid_model_override(cleaned):
+        return cleaned.lower() if ":" not in cleaned else cleaned
+    raise argparse.ArgumentTypeError(
+        f"Invalid model '{value}'. Choose local, gemma, qwen, phi, gemini, claude, "
+        "or an explicit Ollama model tag (e.g. qwen4:35b-a3b)."
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run MACA ADK 2 output quality eval suite.")
     parser.add_argument(
@@ -969,9 +981,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--model",
-        default="gemma",
-        choices=["gemma", "gemini", "claude"],
-        help="Model backend to evaluate (default: gemma)",
+        default="local",
+        type=_parse_eval_model_arg,
+        help="Model backend to evaluate (default: local; supports local|gemma|qwen|phi|gemini|claude or any Ollama <model>:<tag>)",
     )
     parser.add_argument(
         "--cases",
