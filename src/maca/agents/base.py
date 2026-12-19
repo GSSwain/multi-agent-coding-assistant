@@ -13,12 +13,14 @@ from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_ag
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
+from maca.models.usage import ModelUsage, extract_client_usage
 from maca.research_trace import (
     A2AResearchTrace,
     evaluate_research_fruitfulness,
     update_research_trace_outcome,
 )
 from maca.tech_skills import has_detected_skill, render_skill_instructions
+from maca.telemetry import record_usage_on_current_span
 from maca.thinking_policy import ThinkingLevel, resolve_thinking_level
 from maca.token_budget import TokenBudgetResult, enforce_token_budget
 from maca.workspace import WorkspaceManager
@@ -285,6 +287,12 @@ class BaseAgent(abc.ABC):
             return config.resolve_llm_temperature(temperature, max_value=2.0)
         return config.resolve_llm_temperature(temperature)
 
+    def _record_agent_run(self) -> None:
+        """Record one invocation of this agent on the active TaskContext (even if 0 LLM calls)."""
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_agent_run(self.name)
+
     def _record_model_call(
         self,
         *,
@@ -294,20 +302,40 @@ class BaseAgent(abc.ABC):
         complexity: Optional[str],
         phase: Optional[str],
         max_context_tokens: int,
+        usage: Optional[ModelUsage] = None,
         status: str,
         error: str = "",
     ) -> None:
-        """Record model-call telemetry on the active TaskContext when one is present."""
-        active_tc = get_active_task_context()
-        if active_tc is None:
-            return
-
+        """Record model-call telemetry on the active TaskContext and OpenTelemetry span."""
         client_model = str(
             getattr(self.model_client, "model", None)
             or getattr(self.model_client, "model_name", None)
             or type(self.model_client).__name__
         )
         budget = self.last_budget_result
+        in_est = budget.estimated_input_tokens if budget is not None else None
+        in_tok = usage.input_tokens if usage is not None else (in_est or 0)
+        out_tok = usage.output_tokens if usage is not None else 0
+        think_tok = usage.thinking_tokens if usage is not None else 0
+        tot_tok = usage.total_tokens if usage is not None else (in_tok + out_tok + think_tok)
+        usage_src = usage.usage_source if usage is not None else "estimated"
+        retries = list(usage.retries) if usage is not None and usage.retries else None
+
+        record_usage_on_current_span(
+            agent=self.name,
+            model=client_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            thinking_tokens=think_tok,
+            total_tokens=tot_tok,
+            usage_source=usage_src,
+            duration_seconds=duration_seconds,
+        )
+
+        active_tc = get_active_task_context()
+        if active_tc is None:
+            return
+
         active_tc.record_model_call(
             agent=self.name,
             model=client_model,
@@ -319,7 +347,13 @@ class BaseAgent(abc.ABC):
             temperature=temperature,
             complexity=complexity,
             phase=phase,
-            input_tokens_est=budget.estimated_input_tokens if budget is not None else None,
+            input_tokens_est=in_est,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            thinking_tokens=think_tok,
+            total_tokens=tot_tok,
+            usage_source=usage_src,
+            internal_retries=retries,
             context_budget_tokens=max_context_tokens or None,
             trimmed=bool(budget.trimmed) if budget is not None else False,
             status=status,
@@ -356,6 +390,12 @@ class BaseAgent(abc.ABC):
         try:
             result = invoke(final_prompt, final_system, resolved_think)
         except Exception as e:
+            err_usage = extract_client_usage(
+                self.model_client,
+                prompt=final_prompt,
+                system_instruction=final_system,
+                response_text="",
+            )
             self._record_model_call(
                 duration_seconds=time.monotonic() - t0,
                 resolved_think=resolved_think,
@@ -363,11 +403,23 @@ class BaseAgent(abc.ABC):
                 complexity=complexity,
                 phase=phase,
                 max_context_tokens=max_context_tokens,
+                usage=err_usage,
                 status="error",
                 error=str(e),
             )
             raise RuntimeError(f"Agent {self.name} failed during generation: {e}") from e
 
+        raw_out_text = (
+            result[1]
+            if isinstance(result, tuple) and len(result) >= 2 and isinstance(result[1], str)
+            else (result if isinstance(result, str) else str(result))
+        )
+        usage = extract_client_usage(
+            self.model_client,
+            prompt=final_prompt,
+            system_instruction=final_system,
+            response_text=raw_out_text,
+        )
         self._record_model_call(
             duration_seconds=time.monotonic() - t0,
             resolved_think=resolved_think,
@@ -375,6 +427,7 @@ class BaseAgent(abc.ABC):
             complexity=complexity,
             phase=phase,
             max_context_tokens=max_context_tokens,
+            usage=usage,
             status="ok",
         )
         return result

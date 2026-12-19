@@ -585,9 +585,17 @@ class CodingStage:
                 and (is_test_subtask or not is_test_file_path(fp))
             }
 
-            with console.status(
-                f"[bold yellow]Executing {subtask.id} ({subtask.complexity} -> {sub_model_name})...",
-                spinner="dots",
+            with (
+                task_context.track_attempt(
+                    f"subtask_{subtask.id}",
+                    1,
+                    workflow_stage="stage_2_coding_qa",
+                    agent="SimpleCoder" if sub_coder_type == "SIMPLE" else "SpecCoder",
+                ) as sub_tracker,
+                console.status(
+                    f"[bold yellow]Executing {subtask.id} ({subtask.complexity} -> {sub_model_name})...",
+                    spinner="dots",
+                ),
             ):
                 # Consult Researcher once on T1 and reuse findings across T2..TN to avoid redundant lookups
                 sub_files, _, sub_response = self.run_coder_step(
@@ -602,6 +610,13 @@ class CodingStage:
                     skip_research=(idx > 1),
                     complexity=subtask.complexity,
                 )
+                sub_tracker.status = "completed"
+                sub_tracker.details = {
+                    "subtask_id": subtask.id,
+                    "complexity": subtask.complexity,
+                    "model_name": sub_model_name,
+                    "files_count": len(sub_files),
+                }
 
             last_response = sub_response
             sub_deleted = self.apply_deletions_from_response(

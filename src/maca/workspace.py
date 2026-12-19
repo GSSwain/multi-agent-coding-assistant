@@ -650,6 +650,8 @@ class WorkspaceManager:
                 task_data["execution_stats"] = ctx_payload["execution_stats"]
             if isinstance(ctx_payload.get("model_calls"), list):
                 task_data["model_calls"] = ctx_payload["model_calls"]
+            if isinstance(ctx_payload.get("attempt_history"), list):
+                task_data["attempt_history"] = ctx_payload["attempt_history"]
 
         # Write JSON meta file
         with open(meta_file, "w", encoding="utf-8") as f:
@@ -684,7 +686,146 @@ class WorkspaceManager:
                             f"    - `{st_id}` (`{st_comp}` -> `{st_model}`): `{st_status}` — {st_title}"
                         )
 
+        exec_stats = task_data.get("execution_stats")
+        if isinstance(exec_stats, dict) and (
+            exec_stats.get("total_model_calls")
+            or exec_stats.get("stage_summary")
+            or exec_stats.get("attempt_history")
+        ):
+            md_lines.extend(self._format_execution_summary_markdown(exec_stats))
+
         with open(progress_md_file, "w", encoding="utf-8") as f:
             f.write("\n".join(md_lines) + "\n")
 
         return meta_file
+
+    @staticmethod
+    def _format_execution_summary_markdown(exec_stats: Dict[str, Any]) -> List[str]:
+        """Render concise stage, agent, and attempt token/timing tables for ``progress.md``."""
+        lines: List[str] = ["", "## Execution Summary"]
+        total_calls = int(exec_stats.get("total_model_calls") or 0)
+        total_runs = int(exec_stats.get("total_agent_runs") or 0)
+        wall_dur = float(
+            exec_stats.get("total_wall_duration_seconds")
+            or exec_stats.get("total_model_duration_seconds")
+            or 0.0
+        )
+        model_dur = float(exec_stats.get("total_model_duration_seconds") or 0.0)
+        tot_in = int(exec_stats.get("total_input_tokens") or 0)
+        tot_out = int(exec_stats.get("total_output_tokens") or 0)
+        tot_think = int(exec_stats.get("total_thinking_tokens") or 0)
+        tot_all = int(exec_stats.get("total_tokens") or 0)
+        runs_part = f" (`{total_runs}` agent run(s))" if total_runs else ""
+        lines.append(
+            f"- **Grand Total:** `{total_calls}` LLM call(s){runs_part} | Wall: `{wall_dur:.2f}s` "
+            f"(Model: `{model_dur:.2f}s`) | Tokens: `{tot_all:,}` "
+            f"(in=`{tot_in:,}`, out=`{tot_out:,}`, thinking=`{tot_think:,}`)"
+        )
+
+        stage_summary = exec_stats.get("stage_summary")
+        if isinstance(stage_summary, dict) and stage_summary:
+            lines.extend(
+                [
+                    "",
+                    "### Stage Summary",
+                    "| Stage | Wall Time | LLM Calls | Attempts | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            total_attempts = 0
+            for s_info in stage_summary.values():
+                if not isinstance(s_info, dict):
+                    continue
+                label = str(s_info.get("label") or s_info.get("stage") or "unknown")
+                s_wall = float(s_info.get("wall_duration_seconds") or 0.0)
+                s_calls = int(s_info.get("model_calls") or 0)
+                s_att = len(s_info.get("attempts") or [])
+                total_attempts += s_att
+                s_in = int(s_info.get("input_tokens") or 0)
+                s_out = int(s_info.get("output_tokens") or 0)
+                s_think = int(s_info.get("thinking_tokens") or 0)
+                s_tot = int(s_info.get("total_tokens") or 0)
+                lines.append(
+                    f"| {label} | {s_wall:.2f}s | {s_calls} | {s_att} | {s_in:,} | {s_out:,} | {s_think:,} | {s_tot:,} |"
+                )
+            lines.append(
+                f"| **Grand Total** | **{wall_dur:.2f}s** | **{total_calls}** | **{total_attempts}** | "
+                f"**{tot_in:,}** | **{tot_out:,}** | **{tot_think:,}** | **{tot_all:,}** |"
+            )
+
+        agent_summary = exec_stats.get("agent_summary") or exec_stats.get("tokens_by_agent")
+        if isinstance(agent_summary, dict) and agent_summary:
+            lines.extend(
+                [
+                    "",
+                    "### Per-Agent Breakdown",
+                    "| Agent | Runs | LLM Calls | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens | Duration |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            sum_runs = 0
+            for ag_name, ag_info in agent_summary.items():
+                if not isinstance(ag_info, dict):
+                    continue
+                ag_llm = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+                ag_runs = int(ag_info.get("runs") or ag_llm)
+                sum_runs += ag_runs
+                lines.append(
+                    f"| {ag_name} | {ag_runs} | {ag_llm} | "
+                    f"{int(ag_info.get('input_tokens') or 0):,} | "
+                    f"{int(ag_info.get('output_tokens') or 0):,} | "
+                    f"{int(ag_info.get('thinking_tokens') or 0):,} | "
+                    f"{int(ag_info.get('total_tokens') or 0):,} | "
+                    f"{float(ag_info.get('duration_seconds') or 0.0):.2f}s |"
+                )
+            lines.append(
+                f"| **Grand Total** | **{total_runs or sum_runs}** | **{total_calls}** | **{tot_in:,}** | **{tot_out:,}** | "
+                f"**{tot_think:,}** | **{tot_all:,}** | **{model_dur:.2f}s** |"
+            )
+
+        attempt_history = exec_stats.get("attempt_history")
+        if isinstance(attempt_history, list) and attempt_history:
+            lines.extend(
+                [
+                    "",
+                    "### Per-Attempt Timing",
+                    "| Stage | Attempt | Agent | Status | LLM Calls | Duration | Model Time | Tool/Test Time | Tokens |",
+                    "| :--- | ---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            att_calls_total = 0
+            att_dur_total = 0.0
+            att_model_total = 0.0
+            att_tool_total = 0.0
+            att_tok_total = 0
+            for att in attempt_history:
+                if not isinstance(att, dict):
+                    continue
+                att_agents = att.get("agents")
+                agent_col = (
+                    ", ".join(str(a) for a in att_agents if a)
+                    if isinstance(att_agents, list) and att_agents
+                    else "-"
+                )
+                a_calls = int(att.get("model_calls") or 0)
+                a_dur = float(att.get("duration_seconds") or 0.0)
+                a_mod = float(att.get("model_duration_seconds") or 0.0)
+                a_tool = float(att.get("tool_duration_seconds") or 0.0)
+                a_tok = int(att.get("total_tokens") or 0)
+                att_calls_total += a_calls
+                att_dur_total += a_dur
+                att_model_total += a_mod
+                att_tool_total += a_tool
+                att_tok_total += a_tok
+                lines.append(
+                    f"| {att.get('stage', '')} | {int(att.get('attempt') or 1)} | {agent_col} | "
+                    f"`{att.get('status', '')}` | {a_calls} | "
+                    f"{a_dur:.2f}s | {a_mod:.2f}s | {a_tool:.2f}s | {a_tok:,} |"
+                )
+            lines.append(
+                f"| **Grand Total** | - | - | - | **{att_calls_total}** | "
+                f"**{att_dur_total:.2f}s** | **{att_model_total:.2f}s** | "
+                f"**{att_tool_total:.2f}s** | **{att_tok_total:,}** |"
+            )
+
+        return lines

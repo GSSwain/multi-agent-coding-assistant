@@ -8,13 +8,14 @@ cached globally under ``~/.maca/knowledge/`` with a 24-hour lazy refresh TTL.
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar, cast
 
 from maca import maca_config as config
 from maca.agents.base import BaseAgent
@@ -37,6 +38,7 @@ from maca.agents.research_registry import (
     lookup_manifest_artifacts,
     search_authoritative_sources,
 )
+from maca.context import get_active_task_context
 from maca.knowledge_store import (
     KnowledgeEntry,
     is_knowledge_fresh,
@@ -152,6 +154,34 @@ def _normalize_build_slug(build_tool_raw: str) -> str:
     if "maven" in lowered:
         return "maven"
     return normalize_tech_key(build_tool_raw)
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _track_research(label: str) -> Callable[[_F], _F]:
+    """Record an agent run and nested non-overlapping attempt for Researcher entrypoints."""
+
+    def _decorator(fn: _F) -> _F:
+        @functools.wraps(fn)
+        def _wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            self._record_agent_run()
+            active_tc = get_active_task_context()
+            if active_tc is None:
+                return fn(self, *args, **kwargs)
+            eff_label = (
+                str(kwargs.get("stage") or "ad_hoc").strip() or "ad_hoc"
+                if label == "__stage__"
+                else label
+            )
+            with active_tc.track_attempt(f"research ({eff_label})", agent=self.name) as att:
+                result = fn(self, *args, **kwargs)
+                att.status = "completed"
+                return result
+
+        return cast(_F, _wrapper)
+
+    return _decorator
 
 
 class ResearcherAgent(BaseAgent):
@@ -564,6 +594,7 @@ class ResearcherAgent(BaseAgent):
                 pass
         return entry, False
 
+    @_track_research("bootstrap")
     def research_for_bootstrap(
         self,
         task_description: str,
@@ -826,6 +857,7 @@ class ResearcherAgent(BaseAgent):
         except Exception:
             return None
 
+    @_track_research("compat")
     def validate_bootstrap_compatibility(
         self,
         bootstrap_config: Dict[str, str],
@@ -938,6 +970,7 @@ class ResearcherAgent(BaseAgent):
                 "trace_id": trace.trace_id,
             }
 
+    @_track_research("examples")
     def get_version_examples(
         self,
         technologies: List[str],
@@ -1011,6 +1044,7 @@ class ResearcherAgent(BaseAgent):
 
             return {role: "\n".join(parts) for role, parts in merged_roles.items() if parts}
 
+    @_track_research("coverage")
     def evaluate_brownfield_coverage(
         self,
         tech_context: Dict[str, Any],
@@ -1179,6 +1213,7 @@ class ResearcherAgent(BaseAgent):
 
         return extract_manifest_files(raw_files)
 
+    @_track_research("__stage__")
     def research(
         self,
         query: str,

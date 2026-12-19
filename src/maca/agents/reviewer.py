@@ -159,6 +159,7 @@ class ReviewerAgent(BaseAgent):
         task_name: Optional[str] = None,
         qa_report: Optional[Dict[str, Any]] = None,
     ) -> str:
+        self._record_agent_run()
         research_trace = self.consult_researcher(
             query=f"Verify official standards, APIs, and best practices for reviewing: {task_description}",
             stage="review",

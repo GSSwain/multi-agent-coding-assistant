@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
+from maca.models.usage import extract_client_usage
 from maca.schemas import parse_json_model
 from maca.thinking_policy import ThinkingLevel
 
@@ -164,11 +165,24 @@ class MacaAdkLlm(BaseLlm):
             temperature=effective_temp,
         )
         self.last_raw_response = raw_text
+        usage = extract_client_usage(
+            self.client,
+            prompt=effective_prompt,
+            system_instruction=effective_system,
+            response_text=raw_text,
+            consume=False,
+        )
         yield LlmResponse(
             content=types.Content(
                 role="model",
                 parts=[types.Part.from_text(text=raw_text)],
-            )
+            ),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=usage.input_tokens,
+                candidates_token_count=usage.output_tokens,
+                thoughts_token_count=usage.thinking_tokens or None,
+                total_token_count=usage.total_tokens,
+            ),
         )
 
 

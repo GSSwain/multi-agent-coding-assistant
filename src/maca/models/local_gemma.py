@@ -6,18 +6,20 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 from maca.model_knowledge import parse_iso_date, resolve_model_knowledge_cutoff
+from maca.models.usage import ModelUsage, estimate_usage
 from maca.schemas import to_ollama_format_schema
 from maca.thinking_policy import (
     ThinkingLevel,
     parse_thinking_level,
     resolve_thinking_timeout,
 )
+from maca.token_budget import estimate_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,7 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 class _GenerateRequestState:
     think: Optional[ThinkingLevel]
     timeout: float
+    retries: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _is_timeout_error(err: Exception, *, check_message: bool = False) -> bool:
@@ -91,8 +94,71 @@ def open_ollama_url(req: urllib.request.Request, timeout: float) -> Any:
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
-    """Read Ollama ``/api/generate`` NDJSON stream (or single JSON body) with a wall-clock deadline."""
+def _extract_ollama_usage(
+    last_metrics: Dict[str, Any],
+    thinking_parts: List[str],
+    *,
+    full_prompt: str,
+    response_text: str,
+    retries: Optional[List[Dict[str, Any]]] = None,
+) -> ModelUsage:
+    """Build normalized ``ModelUsage`` from Ollama final chunk metrics (with estimate fallback)."""
+    raw_in = last_metrics.get("prompt_eval_count")
+    raw_out = last_metrics.get("eval_count")
+    has_provider_in = isinstance(raw_in, int) and not isinstance(raw_in, bool) and raw_in >= 0
+    has_provider_out = isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out >= 0
+    thinking_text = "".join(thinking_parts)
+    thinking_tok = estimate_tokens(thinking_text) if thinking_text else 0
+
+    if has_provider_in or has_provider_out:
+        in_tok = (
+            raw_in
+            if isinstance(raw_in, int) and not isinstance(raw_in, bool) and raw_in >= 0
+            else estimate_tokens(full_prompt)
+        )
+        out_tok = (
+            raw_out
+            if isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out >= 0
+            else estimate_tokens(response_text)
+        )
+        # Ollama's eval_count covers generated output + thinking tokens when thinking is enabled.
+        # Keep thinking_tokens informative without double-counting into total_tokens.
+        total_tok = in_tok + out_tok
+        return ModelUsage(
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            thinking_tokens=min(thinking_tok, out_tok)
+            if thinking_tok and out_tok
+            else thinking_tok,
+            total_tokens=total_tok,
+            usage_source="provider",
+            retries=list(retries or []),
+        )
+    return estimate_usage(full_prompt, "", response_text, retries=retries)
+
+
+def _read_ollama_generate_response_with_metrics(
+    response: Any, *, deadline: float
+) -> Tuple[str, Dict[str, Any], List[str]]:
+    """Read Ollama ``/api/generate`` NDJSON stream (or single JSON body) and capture token metrics."""
+    last_metrics: Dict[str, Any] = {}
+    thinking_parts: List[str] = []
+
+    def _consume_chunk(chunk: Dict[str, Any], parts: List[str]) -> bool:
+        if chunk.get("error"):
+            raise RuntimeError(f"Ollama error: {chunk['error']}")
+        piece = chunk.get("response", "")
+        if piece:
+            parts.append(str(piece))
+        think_piece = chunk.get("thinking", "")
+        if think_piece:
+            thinking_parts.append(str(think_piece))
+        if "prompt_eval_count" in chunk or "eval_count" in chunk:
+            last_metrics.update(
+                {k: chunk[k] for k in ("prompt_eval_count", "eval_count") if k in chunk}
+            )
+        return bool(chunk.get("done"))
+
     if not hasattr(response, "readline"):
         raw = response.read()
         text = (
@@ -107,12 +173,8 @@ def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
                 continue
             chunk = json.loads(stripped)
             if isinstance(chunk, dict):
-                if chunk.get("error"):
-                    raise RuntimeError(f"Ollama error: {chunk['error']}")
-                piece = chunk.get("response", "")
-                if piece:
-                    parts.append(str(piece))
-        return "".join(parts)
+                _consume_chunk(chunk, parts)
+        return "".join(parts), last_metrics, thinking_parts
 
     parts = []
     # Bound each streaming socket read by remaining wall-clock time so a slow-drip
@@ -142,14 +204,15 @@ def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
         chunk = json.loads(line)
         if not isinstance(chunk, dict):
             continue
-        if chunk.get("error"):
-            raise RuntimeError(f"Ollama error: {chunk['error']}")
-        piece = chunk.get("response", "")
-        if piece:
-            parts.append(str(piece))
-        if chunk.get("done"):
+        if _consume_chunk(chunk, parts):
             break
-    return "".join(parts)
+    return "".join(parts), last_metrics, thinking_parts
+
+
+def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
+    """Read Ollama ``/api/generate`` NDJSON stream (or single JSON body) with a wall-clock deadline."""
+    text, _, _ = _read_ollama_generate_response_with_metrics(response, deadline=deadline)
+    return text
 
 
 def _strip_ollama_cli_thinking(raw_output: str) -> str:
@@ -214,6 +277,7 @@ class LocalGemmaClient:
     def __init__(self):
         self.url = config.OLLAMA_API_URL
         self.model = config.OLLAMA_MODEL
+        self.last_usage: Optional[ModelUsage] = None
 
     @classmethod
     def clear_context_window_cache(cls) -> None:
@@ -307,7 +371,9 @@ class LocalGemmaClient:
         payload["options"] = options
         return payload
 
-    def _post_generate(self, body: Dict[str, Any], req_timeout: float) -> str:
+    def _post_generate_with_metrics(
+        self, body: Dict[str, Any], req_timeout: float
+    ) -> Tuple[str, Dict[str, Any], List[str]]:
         deadline = time.monotonic() + req_timeout
         request = urllib.request.Request(
             f"{self.url}/api/generate",
@@ -316,42 +382,77 @@ class LocalGemmaClient:
             method="POST",
         )
         with open_ollama_url(request, timeout=req_timeout) as response:
-            return _read_ollama_generate_response(response, deadline=deadline)
+            return _read_ollama_generate_response_with_metrics(response, deadline=deadline)
+
+    def _post_generate(self, body: Dict[str, Any], req_timeout: float) -> str:
+        text, _, _ = self._post_generate_with_metrics(body, req_timeout)
+        return text
 
     def _post_with_400_fallback(
         self, payload: Dict[str, Any], req_timeout: float, state: _GenerateRequestState
-    ) -> str:
+    ) -> Tuple[str, Dict[str, Any], List[str]]:
         """POST ``payload`` and progressively relax ``think`` / ``format`` on HTTP 400."""
+        t0 = time.monotonic()
         try:
-            return self._post_generate(payload, req_timeout)
+            return self._post_generate_with_metrics(payload, req_timeout)
         except urllib.error.HTTPError as http_err:
             if http_err.code != 400 or ("think" not in payload and "format" not in payload):
                 raise
+            first_elapsed = round(time.monotonic() - t0, 3)
 
         # Fallback 1: downgrade string levels ("low"/"medium"/"high") to boolean True
         if isinstance(payload.get("think"), str):
+            prev_think = payload["think"]
+            state.retries.append(
+                {
+                    "reason": "http_400_downgrade_think_bool",
+                    "from_think": prev_think,
+                    "to_think": True,
+                    "duration_seconds": first_elapsed,
+                }
+            )
             payload["think"] = True
             state.think = True
+            t1 = time.monotonic()
             try:
-                return self._post_generate(payload, req_timeout)
+                return self._post_generate_with_metrics(payload, req_timeout)
             except urllib.error.HTTPError as bool_err:
                 if bool_err.code != 400:
                     raise
+                first_elapsed = round(time.monotonic() - t1, 3)
 
         # Fallback 2: drop `think` if present (preserving `format` first)
         if "think" in payload:
-            payload.pop("think", None)
+            prev_think = payload.pop("think", None)
+            state.retries.append(
+                {
+                    "reason": "http_400_drop_think",
+                    "from_think": prev_think,
+                    "to_think": None,
+                    "duration_seconds": first_elapsed,
+                }
+            )
             state.think = None
+            t2 = time.monotonic()
             try:
-                return self._post_generate(payload, req_timeout)
+                return self._post_generate_with_metrics(payload, req_timeout)
             except urllib.error.HTTPError as no_think_err:
                 if no_think_err.code != 400 or "format" not in payload:
                     raise
+                first_elapsed = round(time.monotonic() - t2, 3)
 
         # Fallback 3: drop `format` for older Ollama servers / unsupported schemas
         if "format" in payload:
             payload.pop("format", None)
-            return self._post_generate(payload, req_timeout)
+            state.retries.append(
+                {
+                    "reason": "http_400_drop_format",
+                    "from_think": state.think,
+                    "to_think": state.think,
+                    "duration_seconds": first_elapsed,
+                }
+            )
+            return self._post_generate_with_metrics(payload, req_timeout)
 
         raise RuntimeError("Ollama returned HTTP 400 after exhausting compatibility fallbacks")
 
@@ -365,8 +466,11 @@ class LocalGemmaClient:
         response_format: Optional[Any] = None,
         temperature: Optional[float] = None,
     ):
+        self.last_usage = None
         if config.MOCK_GEMMA_FALLBACK:
-            return self._generate_mock(prompt, system_instruction)
+            mock_text = self._generate_mock(prompt, system_instruction)
+            self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
+            return mock_text
 
         if not str(self.model or "").strip():
             raise RuntimeError(
@@ -391,9 +495,12 @@ class LocalGemmaClient:
         )
 
         # Streaming NDJSON so closing on timeout cancels Ollama immediately
+        t_attempt = time.monotonic()
         try:
             try:
-                return self._post_with_400_fallback(payload, timeout_seconds, state)
+                text, metrics, thinking_parts = self._post_with_400_fallback(
+                    payload, timeout_seconds, state
+                )
             except (TimeoutError, urllib.error.URLError) as err:
                 # Runaway thinking-token guard: if a thinking-ON call times out (and user didn't
                 # force a global OLLAMA_THINK override), retry once with think=False.
@@ -405,14 +512,37 @@ class LocalGemmaClient:
                 )
                 if not can_retry_no_think:
                     raise
+                state.retries.append(
+                    {
+                        "reason": "thinking_timeout_fallback",
+                        "from_think": payload.get("think"),
+                        "to_think": False,
+                        "duration_seconds": round(time.monotonic() - t_attempt, 3),
+                    }
+                )
                 payload["think"] = False
                 state.think = False
                 state.timeout = _compute_no_think_retry_timeout(full_prompt, explicit_timeout)
-                return self._post_generate(payload, state.timeout)
+                text, metrics, thinking_parts = self._post_generate_with_metrics(
+                    payload, state.timeout
+                )
+            self.last_usage = _extract_ollama_usage(
+                metrics,
+                thinking_parts,
+                full_prompt=full_prompt,
+                response_text=text,
+                retries=state.retries,
+            )
+            return text
         except Exception as e:
             if config.MOCK_GEMMA_FALLBACK:
-                return self._generate_mock(prompt, system_instruction)
+                mock_text = self._generate_mock(prompt, system_instruction)
+                self.last_usage = estimate_usage(
+                    prompt, system_instruction, mock_text, retries=state.retries
+                )
+                return mock_text
 
+            self.last_usage = estimate_usage(prompt, system_instruction, "", retries=state.retries)
             if _is_timeout_error(e, check_message=True):
                 timeout_msg = (
                     f"Ollama HTTP request timed out after {state.timeout:.0f}s "

@@ -188,6 +188,6 @@ uv run maca-eval                                                # Deterministic 
 uv run maca-eval --live --model gemma                           # Live output quality evals
 ```
 
-- **Tracing & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`).
+- **Tracing, Usage & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans (including token usage attributes) record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`). Per-agent token counts, per-attempt timings, and stage-level execution summaries are persisted in `.maca/<task>/task.json` & `.maca/<task>/progress.md` and printed in the CLI at task completion or failure.
 - **Permissions:** Workspace write approvals persist in `~/.maca/permissions.json` (`MACA_PERMISSIONS_FILE`). Allowlisted official docs and package registries are accessed automatically over HTTPS without prompting.
 - **Continuation window:** `maca continue` lists recent tasks within `MACA_CONTINUE_WINDOW_MINUTES` (default `5`) and reuses saved complexity, `plan.md`, and `spec.md`.

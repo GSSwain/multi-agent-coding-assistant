@@ -135,3 +135,35 @@ def trace_node_span(
                 else:
                     span.set_attribute(key, str(value))
         yield span
+
+
+def record_usage_on_current_span(
+    *,
+    agent: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    thinking_tokens: int = 0,
+    total_tokens: int = 0,
+    usage_source: str = "estimated",
+    duration_seconds: Optional[float] = None,
+) -> None:
+    """Attach token usage attributes onto the currently active OpenTelemetry span (no-op if inactive)."""
+    span = trace.get_current_span()
+    if span is None or not span.is_recording():
+        return
+    try:
+        span.set_attribute("maca.last_agent", str(agent))
+        span.set_attribute("gen_ai.request.model", str(model))
+        span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
+        span.set_attribute("gen_ai.usage.output_tokens", int(output_tokens))
+        span.set_attribute("maca.usage.thinking_tokens", int(thinking_tokens))
+        span.set_attribute(
+            "maca.usage.total_tokens",
+            int(total_tokens or (input_tokens + output_tokens + thinking_tokens)),
+        )
+        span.set_attribute("maca.usage.source", str(usage_source))
+        if duration_seconds is not None:
+            span.set_attribute("maca.model.duration_seconds", round(float(duration_seconds), 3))
+    except Exception:
+        pass

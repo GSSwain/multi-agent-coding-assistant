@@ -157,6 +157,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
         run_build_check: bool = True,
     ) -> Tuple[bool, str]:
         """Validate that generated files compile, pass existing tests, and satisfy the spec."""
+        self._record_agent_run()
         build_result: Optional[BuildTestResult] = None
         if config.MOCK_GEMMA_FALLBACK and not getattr(self.model_client, "api_key", None):
             is_done, response = True, "Mock Coder finished."

@@ -10,11 +10,33 @@ from maca.todo import get_all_todo_statuses
 _ACTIVE_TASK_CONTEXT: contextvars.ContextVar[Optional["TaskContext"]] = contextvars.ContextVar(
     "maca_active_task_context", default=None
 )
+_ACTIVE_WORKFLOW_STAGE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "maca_active_workflow_stage", default=""
+)
+
+WORKFLOW_STAGE_ORDER: tuple[str, ...] = (
+    "stage_0_intake",
+    "stage_1_planning",
+    "stage_2_coding_qa",
+    "stage_3_review",
+)
+
+WORKFLOW_STAGE_LABELS: Dict[str, str] = {
+    "stage_0_intake": "Stage 0: Intake & Routing",
+    "stage_1_planning": "Stage 1: Planning & Specification",
+    "stage_2_coding_qa": "Stage 2: Coding, Verification & QA",
+    "stage_3_review": "Stage 3: Review & Promotion",
+}
 
 
 def get_active_task_context() -> Optional["TaskContext"]:
     """Return the currently bound ``TaskContext`` for automatic call traceability."""
     return _ACTIVE_TASK_CONTEXT.get()
+
+
+def get_active_workflow_stage() -> str:
+    """Return the currently bound canonical workflow stage key, if any."""
+    return _ACTIVE_WORKFLOW_STAGE.get()
 
 
 @contextlib.contextmanager
@@ -25,6 +47,60 @@ def bind_task_context(task_context: Optional["TaskContext"]) -> Iterator[Optiona
         yield task_context
     finally:
         _ACTIVE_TASK_CONTEXT.reset(token)
+
+
+@contextlib.contextmanager
+def bind_workflow_stage(stage_key: str) -> Iterator[str]:
+    """Bind a canonical workflow stage key (e.g., ``stage_1_planning``) for automatic call attribution."""
+    token = _ACTIVE_WORKFLOW_STAGE.set(stage_key)
+    try:
+        yield stage_key
+    finally:
+        _ACTIVE_WORKFLOW_STAGE.reset(token)
+
+
+def infer_workflow_stage(agent: str, phase: str = "") -> str:
+    """Infer canonical workflow stage key when not explicitly bound."""
+    ag = (agent or "").strip().lower()
+    ph = (phase or "").strip().lower()
+    if ag in ("complexityevaluator", "taskclassifier", "intentclassifier") or ph == "classify":
+        return "stage_0_intake"
+    if ag in ("clarifier", "techdiscovery", "planner", "specwriter", "spec") or ph in (
+        "bootstrap",
+        "plan",
+        "spec",
+        "qa_test_plan",
+    ):
+        return "stage_1_planning"
+    if ag in ("reviewer",) or ph == "review":
+        return "stage_3_review"
+    if ag in (
+        "speccoder",
+        "simplecoder",
+        "coder",
+        "codecompletionverifier",
+        "qaengineer",
+    ) or ph in (
+        "code",
+        "coding",
+        "fix",
+        "qa_test_gen",
+        "qa_test_fix",
+        "qa_diagnose",
+    ):
+        return "stage_2_coding_qa"
+    return "stage_1_planning"
+
+
+@dataclass
+class AttemptTracker:
+    """Mutable handle yielded by ``TaskContext.track_attempt`` to record outcome & tool timing."""
+
+    stage_key: str
+    attempt: int
+    status: str = "completed"
+    tool_duration_seconds: Optional[float] = None
+    details: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -50,10 +126,16 @@ class TaskContext:
     subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
     qa_report: Dict[str, Any] = field(default_factory=dict)
     model_calls: List[Dict[str, Any]] = field(default_factory=list)
+    agent_runs: Dict[str, int] = field(default_factory=dict)
+    attempt_history: List[Dict[str, Any]] = field(default_factory=list)
+    stage_timings: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     execution_stats: Dict[str, Any] = field(default_factory=dict)
     history_summary: str = ""
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    )
+    _active_attempt_stack: List[Dict[str, Any]] = field(
+        default_factory=list, init=False, repr=False
     )
 
     @property
@@ -118,6 +200,15 @@ class TaskContext:
         }
         self.updated_at = now
 
+    def record_agent_run(self, agent: str, count: int = 1) -> None:
+        """Increment how many times ``agent`` was invoked (even if it made 0 LLM calls)."""
+        agent_name = str(agent or "").strip()
+        if not agent_name or count <= 0:
+            return
+        self.agent_runs[agent_name] = int(self.agent_runs.get(agent_name) or 0) + int(count)
+        self.updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self._refresh_execution_stats()
+
     def record_model_call(
         self,
         *,
@@ -130,6 +221,13 @@ class TaskContext:
         complexity: Optional[str] = None,
         phase: Optional[str] = None,
         input_tokens_est: Optional[int] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        thinking_tokens: Optional[int] = None,
+        total_tokens: Optional[int] = None,
+        usage_source: str = "estimated",
+        internal_retries: Optional[List[Dict[str, Any]]] = None,
+        stage: Optional[str] = None,
         context_budget_tokens: Optional[int] = None,
         trimmed: bool = False,
         status: str = "ok",
@@ -142,10 +240,25 @@ class TaskContext:
             for entry in self.model_calls
             if isinstance(entry, dict) and entry.get("agent") == agent
         )
+        eff_in = (
+            max(0, int(input_tokens))
+            if input_tokens is not None
+            else (max(0, int(input_tokens_est)) if input_tokens_est is not None else 0)
+        )
+        eff_out = max(0, int(output_tokens)) if output_tokens is not None else 0
+        eff_think = max(0, int(thinking_tokens)) if thinking_tokens is not None else 0
+        eff_total = (
+            max(0, int(total_tokens))
+            if total_tokens is not None and int(total_tokens) > 0
+            else eff_in + eff_out + eff_think
+        )
+        eff_source = usage_source if usage_source in ("provider", "estimated") else "estimated"
+        eff_stage = stage or get_active_workflow_stage() or infer_workflow_stage(agent, phase or "")
         record: Dict[str, Any] = {
             "call_index": len(self.model_calls) + 1,
             "agent": agent,
             "agent_attempt": prior_same_agent + 1,
+            "stage": eff_stage,
             "phase": phase or "",
             "complexity": complexity or "",
             "provider": provider,
@@ -153,13 +266,20 @@ class TaskContext:
             "thinking_level": thinking_level,
             "temperature": temperature,
             "duration_seconds": round(float(duration_seconds), 3),
-            "input_tokens_est": input_tokens_est,
+            "input_tokens_est": input_tokens_est if input_tokens_est is not None else eff_in,
+            "input_tokens": eff_in,
+            "output_tokens": eff_out,
+            "thinking_tokens": eff_think,
+            "total_tokens": eff_total,
+            "usage_source": eff_source,
             "context_budget_tokens": context_budget_tokens,
             "trimmed": bool(trimmed),
             "status": status,
             "error": error[:300] if error else "",
             "timestamp": now,
         }
+        if internal_retries:
+            record["internal_retries"] = list(internal_retries)
         self.model_calls.append(record)
         self._refresh_execution_stats()
         self.updated_at = now
@@ -172,17 +292,243 @@ class TaskContext:
         self.execution_stats["attempts"] = attempts
         self.updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+    def record_attempt_timing(
+        self,
+        *,
+        stage_key: str,
+        attempt: int,
+        started_at: str,
+        ended_at: str,
+        duration_seconds: float,
+        model_duration_seconds: float = 0.0,
+        tool_duration_seconds: Optional[float] = None,
+        model_calls: int = 0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        thinking_tokens: int = 0,
+        total_tokens: int = 0,
+        status: str = "completed",
+        workflow_stage: Optional[str] = None,
+        agents: Optional[List[str]] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Record structured per-attempt duration, token spend, and outcome."""
+        wf_stage = (
+            workflow_stage
+            or get_active_workflow_stage()
+            or (
+                "stage_3_review"
+                if stage_key in ("review", "coder_revision")
+                else "stage_2_coding_qa"
+            )
+        )
+        eff_tool_dur = (
+            max(0.0, float(tool_duration_seconds))
+            if tool_duration_seconds is not None
+            else max(0.0, float(duration_seconds) - float(model_duration_seconds))
+        )
+        entry: Dict[str, Any] = {
+            "stage": stage_key,
+            "workflow_stage": wf_stage,
+            "attempt": int(attempt),
+            "agents": list(agents or []),
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "duration_seconds": round(float(duration_seconds), 3),
+            "model_duration_seconds": round(float(model_duration_seconds), 3),
+            "tool_duration_seconds": round(eff_tool_dur, 3),
+            "model_calls": int(model_calls),
+            "input_tokens": int(input_tokens),
+            "output_tokens": int(output_tokens),
+            "thinking_tokens": int(thinking_tokens),
+            "total_tokens": int(total_tokens or (input_tokens + output_tokens + thinking_tokens)),
+            "status": status,
+        }
+        if details:
+            entry["details"] = dict(details)
+        self.attempt_history.append(entry)
+        self.record_attempt(stage_key, attempt)
+        self._refresh_execution_stats()
+        return entry
+
+    @contextlib.contextmanager
+    def track_attempt(
+        self,
+        stage_key: str,
+        attempt: Optional[int] = None,
+        *,
+        workflow_stage: Optional[str] = None,
+        agent: Optional[str] = None,
+    ) -> Iterator[AttemptTracker]:
+        """Context manager capturing wall/model/tool duration and tokens for a single attempt.
+
+        Nested ``track_attempt`` calls (for example, a ``Researcher`` consultation inside
+        ``coding`` or ``review``) are automatically subtracted from their enclosing parent
+        attempt so call counts, tokens, and durations remain 100% additive with zero
+        double-counting.
+        """
+        eff_attempt = (
+            int(attempt)
+            if attempt is not None
+            else (
+                sum(
+                    1
+                    for a in self.attempt_history
+                    if isinstance(a, dict) and a.get("stage") == stage_key
+                )
+                + 1
+            )
+        )
+        tracker = AttemptTracker(stage_key=stage_key, attempt=eff_attempt)
+        frame: Dict[str, Any] = {
+            "start_idx": len(self.model_calls),
+            "child_call_indices": set(),
+            "child_duration": 0.0,
+        }
+        self._active_attempt_stack.append(frame)
+        started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        t0 = time.monotonic()
+        self.record_attempt(stage_key, eff_attempt)
+        try:
+            yield tracker
+        except Exception as exc:
+            tracker.status = "error"
+            tracker.details.setdefault("error", str(exc)[:200])
+            raise
+        finally:
+            elapsed = time.monotonic() - t0
+            ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            if self._active_attempt_stack and self._active_attempt_stack[-1] is frame:
+                self._active_attempt_stack.pop()
+            elif frame in self._active_attempt_stack:
+                self._active_attempt_stack.remove(frame)
+
+            child_indices: set[int] = frame["child_call_indices"]
+            own_indices = [
+                idx
+                for idx in range(int(frame["start_idx"]), len(self.model_calls))
+                if idx not in child_indices
+            ]
+            slice_calls = [
+                self.model_calls[idx]
+                for idx in own_indices
+                if isinstance(self.model_calls[idx], dict)
+            ]
+            own_duration = max(0.0, elapsed - float(frame["child_duration"]))
+
+            if self._active_attempt_stack:
+                parent_frame = self._active_attempt_stack[-1]
+                parent_frame["child_call_indices"].update(own_indices)
+                parent_frame["child_call_indices"].update(child_indices)
+                parent_frame["child_duration"] = float(parent_frame["child_duration"]) + elapsed
+
+            model_dur = sum(float(c.get("duration_seconds") or 0.0) for c in slice_calls)
+            in_tok = sum(int(c.get("input_tokens") or 0) for c in slice_calls)
+            out_tok = sum(int(c.get("output_tokens") or 0) for c in slice_calls)
+            think_tok = sum(int(c.get("thinking_tokens") or 0) for c in slice_calls)
+            tot_tok = sum(int(c.get("total_tokens") or 0) for c in slice_calls)
+            agents_seen: List[str] = []
+            for c in slice_calls:
+                ag_name = str(c.get("agent") or "").strip()
+                if ag_name and ag_name not in agents_seen:
+                    agents_seen.append(ag_name)
+            if not agents_seen and agent:
+                agents_seen.append(str(agent))
+
+            self.record_attempt_timing(
+                stage_key=stage_key,
+                attempt=eff_attempt,
+                started_at=started_at,
+                ended_at=ended_at,
+                duration_seconds=own_duration,
+                model_duration_seconds=model_dur,
+                tool_duration_seconds=tracker.tool_duration_seconds,
+                model_calls=len(slice_calls),
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                thinking_tokens=think_tok,
+                total_tokens=tot_tok,
+                status=tracker.status,
+                workflow_stage=workflow_stage,
+                agents=agents_seen,
+                details=tracker.details,
+            )
+
+    @contextlib.contextmanager
+    def track_stage(self, stage_key: str) -> Iterator[str]:
+        """Bind ``stage_key`` and accumulate wall-clock duration for stage-level rollups."""
+        started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        t0 = time.monotonic()
+        with bind_workflow_stage(stage_key):
+            try:
+                yield stage_key
+            finally:
+                elapsed = time.monotonic() - t0
+                ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                existing = dict(self.stage_timings.get(stage_key) or {})
+                existing.setdefault("started_at", started_at)
+                existing["ended_at"] = ended_at
+                existing["wall_duration_seconds"] = round(
+                    float(existing.get("wall_duration_seconds") or 0.0) + elapsed, 3
+                )
+                self.stage_timings[stage_key] = existing
+                self._refresh_execution_stats()
+
     def _refresh_execution_stats(self) -> None:
-        """Recompute summary execution stats from ``model_calls`` while preserving attempt counts."""
+        """Recompute summary execution stats (per-agent, per-attempt, and stage-level rollups)."""
         existing_attempts = dict(self.execution_stats.get("attempts") or {})
         total_duration = 0.0
+        total_in = 0
+        total_out = 0
+        total_think = 0
+        total_tok = 0
         models_used: List[str] = []
         calls_by_agent: Dict[str, int] = {}
         calls_by_thinking: Dict[str, int] = {}
+        agent_summary: Dict[str, Dict[str, Any]] = {}
+        stage_buckets: Dict[str, Dict[str, Any]] = {}
+
+        def _ensure_stage_bucket(sk: str) -> Dict[str, Any]:
+            if sk not in stage_buckets:
+                timing = self.stage_timings.get(sk) or {}
+                stage_buckets[sk] = {
+                    "stage": sk,
+                    "label": WORKFLOW_STAGE_LABELS.get(sk, sk),
+                    "started_at": timing.get("started_at", ""),
+                    "ended_at": timing.get("ended_at", ""),
+                    "wall_duration_seconds": round(
+                        float(timing.get("wall_duration_seconds") or 0.0), 3
+                    ),
+                    "model_duration_seconds": 0.0,
+                    "tool_duration_seconds": 0.0,
+                    "model_calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "total_tokens": 0,
+                    "agents": {},
+                    "attempts": [],
+                }
+            return stage_buckets[sk]
+
+        for sk in self.stage_timings:
+            _ensure_stage_bucket(sk)
+
         for entry in self.model_calls:
             if not isinstance(entry, dict):
                 continue
-            total_duration += float(entry.get("duration_seconds") or 0.0)
+            dur = float(entry.get("duration_seconds") or 0.0)
+            in_t = int(entry.get("input_tokens") or entry.get("input_tokens_est") or 0)
+            out_t = int(entry.get("output_tokens") or 0)
+            think_t = int(entry.get("thinking_tokens") or 0)
+            tot_t = int(entry.get("total_tokens") or (in_t + out_t + think_t))
+            src = str(entry.get("usage_source") or "estimated")
+            total_duration += dur
+            total_in += in_t
+            total_out += out_t
+            total_think += think_t
+            total_tok += tot_t
+
             model_name = str(entry.get("model") or "").strip()
             if model_name and model_name not in models_used:
                 models_used.append(model_name)
@@ -192,13 +538,150 @@ class TaskContext:
             think_key = "default" if think_val is None else str(think_val).lower()
             calls_by_thinking[think_key] = calls_by_thinking.get(think_key, 0) + 1
 
+            ag = agent_summary.setdefault(
+                agent_name,
+                {
+                    "runs": 0,
+                    "llm_calls": 0,
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "total_tokens": 0,
+                    "duration_seconds": 0.0,
+                    "models": [],
+                    "usage_sources": [],
+                },
+            )
+            ag["llm_calls"] += 1
+            ag["calls"] += 1
+            ag["input_tokens"] += in_t
+            ag["output_tokens"] += out_t
+            ag["thinking_tokens"] += think_t
+            ag["total_tokens"] += tot_t
+            ag["duration_seconds"] = round(float(ag["duration_seconds"]) + dur, 3)
+            if model_name and model_name not in ag["models"]:
+                ag["models"].append(model_name)
+            if src and src not in ag["usage_sources"]:
+                ag["usage_sources"].append(src)
+
+            sk = str(
+                entry.get("stage")
+                or infer_workflow_stage(agent_name, str(entry.get("phase") or ""))
+            )
+            sb = _ensure_stage_bucket(sk)
+            sb["model_calls"] += 1
+            sb["model_duration_seconds"] = round(float(sb["model_duration_seconds"]) + dur, 3)
+            sb["input_tokens"] += in_t
+            sb["output_tokens"] += out_t
+            sb["thinking_tokens"] += think_t
+            sb["total_tokens"] += tot_t
+            s_ag = sb["agents"].setdefault(
+                agent_name,
+                {
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "total_tokens": 0,
+                    "duration_seconds": 0.0,
+                },
+            )
+            s_ag["calls"] += 1
+            s_ag["input_tokens"] += in_t
+            s_ag["output_tokens"] += out_t
+            s_ag["thinking_tokens"] += think_t
+            s_ag["total_tokens"] += tot_t
+            s_ag["duration_seconds"] = round(float(s_ag["duration_seconds"]) + dur, 3)
+
+        # Merge recorded agent run counts (including agents that ran with 0 LLM calls)
+        for run_agent, run_count in self.agent_runs.items():
+            rc = int(run_count or 0)
+            if rc <= 0:
+                continue
+            ag = agent_summary.setdefault(
+                str(run_agent),
+                {
+                    "runs": 0,
+                    "llm_calls": 0,
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "total_tokens": 0,
+                    "duration_seconds": 0.0,
+                    "models": [],
+                    "usage_sources": [],
+                },
+            )
+            ag["runs"] = rc
+
+        for ag_info in agent_summary.values():
+            if int(ag_info.get("runs") or 0) <= 0:
+                ag_info["runs"] = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+
+        runs_by_agent = {k: int(v.get("runs") or 0) for k, v in agent_summary.items()}
+        total_agent_runs = sum(runs_by_agent.values())
+
+        for att in self.attempt_history:
+            if not isinstance(att, dict):
+                continue
+            sk = str(att.get("workflow_stage") or "stage_2_coding_qa")
+            sb = _ensure_stage_bucket(sk)
+            sb["attempts"].append(
+                {
+                    "stage": att.get("stage", ""),
+                    "attempt": att.get("attempt", 1),
+                    "duration_seconds": att.get("duration_seconds", 0.0),
+                    "model_duration_seconds": att.get("model_duration_seconds", 0.0),
+                    "tool_duration_seconds": att.get("tool_duration_seconds", 0.0),
+                    "total_tokens": att.get("total_tokens", 0),
+                    "status": att.get("status", ""),
+                }
+            )
+            sb["tool_duration_seconds"] = round(
+                float(sb["tool_duration_seconds"]) + float(att.get("tool_duration_seconds") or 0.0),
+                3,
+            )
+
+        ordered_stage_summary: Dict[str, Dict[str, Any]] = {}
+        for sk in list(WORKFLOW_STAGE_ORDER) + [
+            k for k in stage_buckets if k not in WORKFLOW_STAGE_ORDER
+        ]:
+            if sk not in stage_buckets:
+                continue
+            sb = stage_buckets[sk]
+            if sb["wall_duration_seconds"] <= 0.0 and sb["model_duration_seconds"] > 0.0:
+                sb["wall_duration_seconds"] = round(
+                    float(sb["model_duration_seconds"]) + float(sb["tool_duration_seconds"]), 3
+                )
+            ordered_stage_summary[sk] = sb
+
+        total_wall = round(
+            sum(
+                float(v.get("wall_duration_seconds") or 0.0) for v in ordered_stage_summary.values()
+            ),
+            3,
+        )
+
         self.execution_stats = {
             "total_model_calls": len(self.model_calls),
+            "total_agent_runs": total_agent_runs,
             "total_model_duration_seconds": round(total_duration, 3),
+            "total_wall_duration_seconds": total_wall or round(total_duration, 3),
+            "total_input_tokens": total_in,
+            "total_output_tokens": total_out,
+            "total_thinking_tokens": total_think,
+            "total_tokens": total_tok,
             "models_used": models_used,
             "calls_by_agent": calls_by_agent,
+            "runs_by_agent": runs_by_agent,
             "calls_by_thinking": calls_by_thinking,
+            "tokens_by_agent": agent_summary,
+            "agent_summary": agent_summary,
             "attempts": existing_attempts,
+            "attempt_history": list(self.attempt_history),
+            "stage_summary": ordered_stage_summary,
         }
 
     def refresh_todo_status(self) -> Dict[str, Any]:
@@ -226,6 +709,9 @@ class TaskContext:
             "subtask_executions": self.subtask_executions,
             "qa_report": self.qa_report,
             "model_calls": self.model_calls,
+            "agent_runs": self.agent_runs,
+            "attempt_history": self.attempt_history,
+            "stage_timings": self.stage_timings,
             "execution_stats": self.execution_stats,
             "history_summary": self.history_summary,
             "updated_at": self.updated_at,
@@ -272,6 +758,9 @@ class TaskContext:
             subtask_executions=list(data.get("subtask_executions") or []),
             qa_report=dict(data.get("qa_report") or {}),
             model_calls=list(data.get("model_calls") or []),
+            agent_runs=dict(data.get("agent_runs") or {}),
+            attempt_history=list(data.get("attempt_history") or []),
+            stage_timings=dict(data.get("stage_timings") or {}),
             execution_stats=dict(data.get("execution_stats") or {}),
             history_summary=str(data.get("history_summary") or ""),
             updated_at=data.get("updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),

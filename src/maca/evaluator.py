@@ -4,7 +4,9 @@ from maca import maca_config as config
 from maca.context import get_active_task_context
 from maca.models.adk_bridge import run_adk_structured_agent
 from maca.models.local_gemma import LocalGemmaClient
+from maca.models.usage import extract_client_usage
 from maca.schemas import TaskClassificationInput, TaskClassificationOutput
+from maca.telemetry import record_usage_on_current_span
 from maca.thinking_policy import resolve_thinking_level
 
 FRAMEWORK_KEYWORDS = [
@@ -50,6 +52,9 @@ class ComplexityEvaluator:
         self.gemma_client = LocalGemmaClient()
 
     def evaluate(self, prompt):
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_agent_run("ComplexityEvaluator")
         prompt_lower = prompt.lower()
         is_framework_task = any(kw in prompt_lower for kw in FRAMEWORK_KEYWORDS)
 
@@ -89,18 +94,43 @@ class ComplexityEvaluator:
                 rendered_prompt=gemma_prompt,
                 think=think_level,
             )
+            elapsed = time.monotonic() - t0
+            usage = extract_client_usage(
+                self.gemma_client,
+                prompt=gemma_prompt,
+                system_instruction=system_instruction,
+                response_text=raw_response,
+            )
+            model_name = str(getattr(self.gemma_client, "model", "gemma"))
+            record_usage_on_current_span(
+                agent="ComplexityEvaluator",
+                model=model_name,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                thinking_tokens=usage.thinking_tokens,
+                total_tokens=usage.total_tokens,
+                usage_source=usage.usage_source,
+                duration_seconds=elapsed,
+            )
             active_tc = get_active_task_context()
             if active_tc is not None:
                 active_tc.record_model_call(
                     agent="ComplexityEvaluator",
-                    model=str(getattr(self.gemma_client, "model", "gemma")),
+                    model=model_name,
                     provider=type(self.gemma_client).__name__,
-                    duration_seconds=time.monotonic() - t0,
+                    duration_seconds=elapsed,
                     thinking_level=think_level
                     if isinstance(self.gemma_client, LocalGemmaClient)
                     else None,
                     temperature=config.resolve_llm_temperature(),
                     phase="classify",
+                    input_tokens_est=usage.input_tokens,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    thinking_tokens=usage.thinking_tokens,
+                    total_tokens=usage.total_tokens,
+                    usage_source=usage.usage_source,
+                    internal_retries=list(usage.retries) if usage.retries else None,
                     status="ok",
                 )
 

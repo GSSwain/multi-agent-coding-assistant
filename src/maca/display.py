@@ -194,6 +194,101 @@ class OrchestratorDisplay:
             )
         )
 
+    def show_execution_summary(self, execution_stats: Optional[Dict[str, Any]]) -> None:
+        """Display a compact CLI summary of stage-level and per-agent token & timing metrics."""
+        if not isinstance(execution_stats, dict):
+            return
+        total_calls = int(execution_stats.get("total_model_calls") or 0)
+        stage_summary = execution_stats.get("stage_summary")
+        agent_summary = execution_stats.get("agent_summary") or execution_stats.get(
+            "tokens_by_agent"
+        )
+        if total_calls <= 0 and not stage_summary and not agent_summary:
+            return
+
+        tot_in = int(execution_stats.get("total_input_tokens") or 0)
+        tot_out = int(execution_stats.get("total_output_tokens") or 0)
+        tot_think = int(execution_stats.get("total_thinking_tokens") or 0)
+        tot_all = int(execution_stats.get("total_tokens") or 0)
+        tot_model_dur = float(execution_stats.get("total_model_duration_seconds") or 0.0)
+        tot_wall_dur = float(execution_stats.get("total_wall_duration_seconds") or tot_model_dur)
+        tot_runs = int(execution_stats.get("total_agent_runs") or 0)
+
+        if isinstance(stage_summary, dict) and stage_summary:
+            stage_table = Table(title="Stage Execution Summary")
+            stage_table.add_column("Stage", style="cyan")
+            stage_table.add_column("Wall Time", style="yellow")
+            stage_table.add_column("LLM Calls", style="white")
+            stage_table.add_column("Attempts", style="magenta")
+            stage_table.add_column("Tokens (In/Out/Think/Total)", style="green")
+            total_attempts = 0
+            for s_info in stage_summary.values():
+                if not isinstance(s_info, dict):
+                    continue
+                label = str(s_info.get("label") or s_info.get("stage") or "unknown")
+                wall_s = float(s_info.get("wall_duration_seconds") or 0.0)
+                calls = int(s_info.get("model_calls") or 0)
+                attempts = len(s_info.get("attempts") or [])
+                total_attempts += attempts
+                in_t = int(s_info.get("input_tokens") or 0)
+                out_t = int(s_info.get("output_tokens") or 0)
+                think_t = int(s_info.get("thinking_tokens") or 0)
+                tot_t = int(s_info.get("total_tokens") or 0)
+                stage_table.add_row(
+                    label,
+                    f"{wall_s:.2f}s",
+                    str(calls),
+                    str(attempts),
+                    f"{in_t:,} / {out_t:,} / {think_t:,} / {tot_t:,}",
+                )
+            stage_table.add_row(
+                "[bold]GRAND TOTAL[/bold]",
+                f"[bold]{tot_wall_dur:.2f}s[/bold]",
+                f"[bold]{total_calls}[/bold]",
+                f"[bold]{total_attempts}[/bold]",
+                f"[bold]{tot_in:,} / {tot_out:,} / {tot_think:,} / {tot_all:,}[/bold]",
+            )
+            self.console.print(stage_table)
+
+        if isinstance(agent_summary, dict) and agent_summary:
+            agent_table = Table(title="Agent Token & Timing Summary")
+            agent_table.add_column("Agent", style="cyan")
+            agent_table.add_column("Runs", style="blue")
+            agent_table.add_column("LLM Calls", style="white")
+            agent_table.add_column("Input", style="green")
+            agent_table.add_column("Output", style="green")
+            agent_table.add_column("Thinking", style="magenta")
+            agent_table.add_column("Total Tokens", style="bold green")
+            agent_table.add_column("Duration", style="yellow")
+            sum_runs = 0
+            for ag_name, ag_info in agent_summary.items():
+                if not isinstance(ag_info, dict):
+                    continue
+                llm_calls = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+                runs = int(ag_info.get("runs") or llm_calls)
+                sum_runs += runs
+                agent_table.add_row(
+                    str(ag_name),
+                    str(runs),
+                    str(llm_calls),
+                    f"{int(ag_info.get('input_tokens') or 0):,}",
+                    f"{int(ag_info.get('output_tokens') or 0):,}",
+                    f"{int(ag_info.get('thinking_tokens') or 0):,}",
+                    f"{int(ag_info.get('total_tokens') or 0):,}",
+                    f"{float(ag_info.get('duration_seconds') or 0.0):.2f}s",
+                )
+            agent_table.add_row(
+                "[bold]GRAND TOTAL[/bold]",
+                f"[bold]{tot_runs or sum_runs}[/bold]",
+                f"[bold]{total_calls}[/bold]",
+                f"[bold]{tot_in:,}[/bold]",
+                f"[bold]{tot_out:,}[/bold]",
+                f"[bold]{tot_think:,}[/bold]",
+                f"[bold]{tot_all:,}[/bold]",
+                f"[bold]{tot_model_dur:.2f}s[/bold]",
+            )
+            self.console.print(agent_table)
+
     def show_task_failed(self, reason: str) -> None:
         self.console.print(
             Panel(
