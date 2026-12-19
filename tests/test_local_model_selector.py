@@ -393,20 +393,19 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
             MODEL_PHI_14B,
             MODEL_PHI_MINI,
             MODEL_PHI_REASONING_14B,
+            MODEL_QWEN4_35B,
             MODEL_QWEN_7B,
             MODEL_QWEN_14B,
-            MODEL_QWEN_30B,
-            MODEL_QWEN_32B,
             select_local_model,
         )
 
         qwen_48 = select_local_model(total_memory_gb=48.0, family="qwen")
         self.assertEqual(qwen_48.family, "qwen")
-        self.assertEqual(qwen_48.model, MODEL_QWEN_30B)
+        self.assertEqual(qwen_48.model, MODEL_QWEN4_35B)
         self.assertEqual(qwen_48.num_ctx, 131072)
 
         qwen_32 = select_local_model(total_memory_gb=32.0, family="qwen")
-        self.assertEqual(qwen_32.model, MODEL_QWEN_32B)
+        self.assertEqual(qwen_32.model, MODEL_QWEN4_35B)
         self.assertEqual(qwen_32.num_ctx, 65536)
 
         qwen_16 = select_local_model(total_memory_gb=16.0, family="qwen")
@@ -452,11 +451,14 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         from maca.models.local_llm import LocalOllamaClient
 
         self.assertTrue(resolve_local_model_profile("gemma4:26b-a4b-it-q8_0").supports_think)
+        self.assertTrue(resolve_local_model_profile("qwen4:35b-a3b").supports_think)
+        self.assertTrue(resolve_local_model_profile("qwen3.6:35b-a3b").supports_think)
         self.assertTrue(resolve_local_model_profile("qwen3-coder:30b").supports_think)
         self.assertFalse(resolve_local_model_profile("qwen2.5-coder:14b").supports_think)
         self.assertTrue(resolve_local_model_profile("phi4-reasoning:14b").supports_think)
         self.assertFalse(resolve_local_model_profile("phi4:14b").supports_think)
 
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen4:35b-a3b"))
         self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen3-coder:30b"))
         self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen2.5-coder:14b"))
         self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-reasoning:14b"))
@@ -524,7 +526,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(rc, 0)
         data = json.loads(buf.getvalue())
         self.assertEqual(data["family"], "qwen")
-        self.assertEqual(data["model"], "qwen2.5-coder:32b")
+        self.assertEqual(data["model"], "qwen4:35b-a3b")
 
 
 if __name__ == "__main__":

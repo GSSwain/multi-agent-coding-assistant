@@ -36,7 +36,9 @@ MODEL_E2B: str = "gemma4:e2b-it-q4_K_M"
 MODEL_Q8_26B: str = "gemma4:26b-a4b-it-q8_0"
 MODEL_Q4_26B: str = MODEL_26B
 
-# Qwen Coder catalog tags
+# Qwen MoE & Coder catalog tags
+MODEL_QWEN4_35B: str = "qwen4:35b-a3b"
+MODEL_QWEN36_35B: str = "qwen3.6:35b-a3b"
 MODEL_QWEN_30B: str = "qwen3-coder:30b"
 MODEL_QWEN_32B: str = "qwen2.5-coder:32b"
 MODEL_QWEN_14B: str = "qwen2.5-coder:14b"
@@ -100,8 +102,14 @@ LOCAL_MODEL_PROFILES: Tuple[LocalModelProfile, ...] = (
     ),
     LocalModelProfile(
         family="qwen",
+        display_name="Alibaba Qwen 4",
+        tag_prefixes=("qwen4",),
+        supports_think=True,
+    ),
+    LocalModelProfile(
+        family="qwen",
         display_name="Alibaba Qwen 3",
-        tag_prefixes=("qwen3-coder", "qwen3"),
+        tag_prefixes=("qwen3.6", "qwen3.5", "qwen3-coder", "qwen3"),
         supports_think=True,
     ),
     LocalModelProfile(
@@ -211,20 +219,33 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             tier=">36GB",
             min_effective_gb=36.0,
             strict_greater=True,
-            model=MODEL_QWEN_30B,
+            model=MODEL_QWEN4_35B,
             num_ctx=131072,
-            quality_rank=98,
-            match_prefixes=("qwen3-coder:30b", "qwen3-coder:32b"),
+            quality_rank=99,
+            match_prefixes=(
+                "qwen4:35b",
+                "qwen4:latest",
+                "qwen3.6:35b",
+                "qwen3-coder:30b",
+                "qwen3-coder:32b",
+            ),
         ),
         LocalModelTier(
             family="qwen",
             tier="24-36GB",
             min_effective_gb=24.0,
             strict_greater=True,
-            model=MODEL_QWEN_32B,
+            model=MODEL_QWEN4_35B,
             num_ctx=65536,
-            quality_rank=88,
-            match_prefixes=("qwen2.5-coder:32b", "qwen3:30b", "qwen3:32b"),
+            quality_rank=91,
+            match_prefixes=(
+                "qwen4:35b",
+                "qwen3.6:35b",
+                "qwen3.5:35b",
+                "qwen2.5-coder:32b",
+                "qwen3:30b",
+                "qwen3:32b",
+            ),
         ),
         LocalModelTier(
             family="qwen",
