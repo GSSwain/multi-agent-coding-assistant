@@ -3,7 +3,7 @@ import contextvars
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from maca.todo import get_all_todo_statuses
 
@@ -474,45 +474,118 @@ class TaskContext:
                 self.stage_timings[stage_key] = existing
                 self._refresh_execution_stats()
 
+    @staticmethod
+    def _empty_agent_stats() -> Dict[str, Any]:
+        return {
+            "runs": 0,
+            "llm_calls": 0,
+            "calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+            "total_tokens": 0,
+            "duration_seconds": 0.0,
+            "models": [],
+            "usage_sources": [],
+        }
+
+    def _ensure_stage_bucket(
+        self, stage_buckets: Dict[str, Dict[str, Any]], stage_key: str
+    ) -> Dict[str, Any]:
+        if stage_key not in stage_buckets:
+            timing = self.stage_timings.get(stage_key) or {}
+            stage_buckets[stage_key] = {
+                "stage": stage_key,
+                "label": WORKFLOW_STAGE_LABELS.get(stage_key, stage_key),
+                "started_at": timing.get("started_at", ""),
+                "ended_at": timing.get("ended_at", ""),
+                "wall_duration_seconds": round(
+                    float(timing.get("wall_duration_seconds") or 0.0), 3
+                ),
+                "model_duration_seconds": 0.0,
+                "tool_duration_seconds": 0.0,
+                "model_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "total_tokens": 0,
+                "agents": {},
+                "attempts": [],
+            }
+        return stage_buckets[stage_key]
+
+    def _merge_agent_runs(
+        self, agent_summary: Dict[str, Dict[str, Any]]
+    ) -> Tuple[Dict[str, int], int]:
+        for run_agent, run_count in self.agent_runs.items():
+            rc = int(run_count or 0)
+            if rc <= 0:
+                continue
+            ag = agent_summary.setdefault(str(run_agent), self._empty_agent_stats())
+            ag["runs"] = rc
+        for ag_info in agent_summary.values():
+            if int(ag_info.get("runs") or 0) <= 0:
+                ag_info["runs"] = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+        runs_by_agent = {k: int(v.get("runs") or 0) for k, v in agent_summary.items()}
+        return runs_by_agent, sum(runs_by_agent.values())
+
+    def _attach_attempts_to_stages(self, stage_buckets: Dict[str, Dict[str, Any]]) -> None:
+        for att in self.attempt_history:
+            if not isinstance(att, dict):
+                continue
+            sk = str(att.get("workflow_stage") or "stage_2_coding_qa")
+            sb = self._ensure_stage_bucket(stage_buckets, sk)
+            sb["attempts"].append(
+                {
+                    "stage": att.get("stage", ""),
+                    "attempt": att.get("attempt", 1),
+                    "duration_seconds": att.get("duration_seconds", 0.0),
+                    "model_duration_seconds": att.get("model_duration_seconds", 0.0),
+                    "tool_duration_seconds": att.get("tool_duration_seconds", 0.0),
+                    "total_tokens": att.get("total_tokens", 0),
+                    "status": att.get("status", ""),
+                }
+            )
+            sb["tool_duration_seconds"] = round(
+                float(sb["tool_duration_seconds"]) + float(att.get("tool_duration_seconds") or 0.0),
+                3,
+            )
+
+    @staticmethod
+    def _finalize_stage_summary(
+        stage_buckets: Dict[str, Dict[str, Any]],
+    ) -> Tuple[Dict[str, Dict[str, Any]], float]:
+        ordered: Dict[str, Dict[str, Any]] = {}
+        stage_keys = list(WORKFLOW_STAGE_ORDER) + [
+            k for k in stage_buckets if k not in WORKFLOW_STAGE_ORDER
+        ]
+        for sk in stage_keys:
+            if sk not in stage_buckets:
+                continue
+            sb = stage_buckets[sk]
+            if sb["wall_duration_seconds"] <= 0.0 and sb["model_duration_seconds"] > 0.0:
+                sb["wall_duration_seconds"] = round(
+                    float(sb["model_duration_seconds"]) + float(sb["tool_duration_seconds"]), 3
+                )
+            ordered[sk] = sb
+        total_wall = round(
+            sum(float(v.get("wall_duration_seconds") or 0.0) for v in ordered.values()), 3
+        )
+        return ordered, total_wall
+
     def _refresh_execution_stats(self) -> None:
         """Recompute summary execution stats (per-agent, per-attempt, and stage-level rollups)."""
         existing_attempts = dict(self.execution_stats.get("attempts") or {})
         total_duration = 0.0
-        total_in = 0
-        total_out = 0
-        total_think = 0
-        total_tok = 0
+        total_in = total_out = total_think = total_tok = 0
         models_used: List[str] = []
         calls_by_agent: Dict[str, int] = {}
         calls_by_thinking: Dict[str, int] = {}
         agent_summary: Dict[str, Dict[str, Any]] = {}
         stage_buckets: Dict[str, Dict[str, Any]] = {}
 
-        def _ensure_stage_bucket(sk: str) -> Dict[str, Any]:
-            if sk not in stage_buckets:
-                timing = self.stage_timings.get(sk) or {}
-                stage_buckets[sk] = {
-                    "stage": sk,
-                    "label": WORKFLOW_STAGE_LABELS.get(sk, sk),
-                    "started_at": timing.get("started_at", ""),
-                    "ended_at": timing.get("ended_at", ""),
-                    "wall_duration_seconds": round(
-                        float(timing.get("wall_duration_seconds") or 0.0), 3
-                    ),
-                    "model_duration_seconds": 0.0,
-                    "tool_duration_seconds": 0.0,
-                    "model_calls": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "thinking_tokens": 0,
-                    "total_tokens": 0,
-                    "agents": {},
-                    "attempts": [],
-                }
-            return stage_buckets[sk]
-
         for sk in self.stage_timings:
-            _ensure_stage_bucket(sk)
+            self._ensure_stage_bucket(stage_buckets, sk)
 
         for entry in self.model_calls:
             if not isinstance(entry, dict):
@@ -538,21 +611,7 @@ class TaskContext:
             think_key = "default" if think_val is None else str(think_val).lower()
             calls_by_thinking[think_key] = calls_by_thinking.get(think_key, 0) + 1
 
-            ag = agent_summary.setdefault(
-                agent_name,
-                {
-                    "runs": 0,
-                    "llm_calls": 0,
-                    "calls": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "thinking_tokens": 0,
-                    "total_tokens": 0,
-                    "duration_seconds": 0.0,
-                    "models": [],
-                    "usage_sources": [],
-                },
-            )
+            ag = agent_summary.setdefault(agent_name, self._empty_agent_stats())
             ag["llm_calls"] += 1
             ag["calls"] += 1
             ag["input_tokens"] += in_t
@@ -569,7 +628,7 @@ class TaskContext:
                 entry.get("stage")
                 or infer_workflow_stage(agent_name, str(entry.get("phase") or ""))
             )
-            sb = _ensure_stage_bucket(sk)
+            sb = self._ensure_stage_bucket(stage_buckets, sk)
             sb["model_calls"] += 1
             sb["model_duration_seconds"] = round(float(sb["model_duration_seconds"]) + dur, 3)
             sb["input_tokens"] += in_t
@@ -594,75 +653,9 @@ class TaskContext:
             s_ag["total_tokens"] += tot_t
             s_ag["duration_seconds"] = round(float(s_ag["duration_seconds"]) + dur, 3)
 
-        # Merge recorded agent run counts (including agents that ran with 0 LLM calls)
-        for run_agent, run_count in self.agent_runs.items():
-            rc = int(run_count or 0)
-            if rc <= 0:
-                continue
-            ag = agent_summary.setdefault(
-                str(run_agent),
-                {
-                    "runs": 0,
-                    "llm_calls": 0,
-                    "calls": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "thinking_tokens": 0,
-                    "total_tokens": 0,
-                    "duration_seconds": 0.0,
-                    "models": [],
-                    "usage_sources": [],
-                },
-            )
-            ag["runs"] = rc
-
-        for ag_info in agent_summary.values():
-            if int(ag_info.get("runs") or 0) <= 0:
-                ag_info["runs"] = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
-
-        runs_by_agent = {k: int(v.get("runs") or 0) for k, v in agent_summary.items()}
-        total_agent_runs = sum(runs_by_agent.values())
-
-        for att in self.attempt_history:
-            if not isinstance(att, dict):
-                continue
-            sk = str(att.get("workflow_stage") or "stage_2_coding_qa")
-            sb = _ensure_stage_bucket(sk)
-            sb["attempts"].append(
-                {
-                    "stage": att.get("stage", ""),
-                    "attempt": att.get("attempt", 1),
-                    "duration_seconds": att.get("duration_seconds", 0.0),
-                    "model_duration_seconds": att.get("model_duration_seconds", 0.0),
-                    "tool_duration_seconds": att.get("tool_duration_seconds", 0.0),
-                    "total_tokens": att.get("total_tokens", 0),
-                    "status": att.get("status", ""),
-                }
-            )
-            sb["tool_duration_seconds"] = round(
-                float(sb["tool_duration_seconds"]) + float(att.get("tool_duration_seconds") or 0.0),
-                3,
-            )
-
-        ordered_stage_summary: Dict[str, Dict[str, Any]] = {}
-        for sk in list(WORKFLOW_STAGE_ORDER) + [
-            k for k in stage_buckets if k not in WORKFLOW_STAGE_ORDER
-        ]:
-            if sk not in stage_buckets:
-                continue
-            sb = stage_buckets[sk]
-            if sb["wall_duration_seconds"] <= 0.0 and sb["model_duration_seconds"] > 0.0:
-                sb["wall_duration_seconds"] = round(
-                    float(sb["model_duration_seconds"]) + float(sb["tool_duration_seconds"]), 3
-                )
-            ordered_stage_summary[sk] = sb
-
-        total_wall = round(
-            sum(
-                float(v.get("wall_duration_seconds") or 0.0) for v in ordered_stage_summary.values()
-            ),
-            3,
-        )
+        runs_by_agent, total_agent_runs = self._merge_agent_runs(agent_summary)
+        self._attach_attempts_to_stages(stage_buckets)
+        ordered_stage_summary, total_wall = self._finalize_stage_summary(stage_buckets)
 
         self.execution_stats = {
             "total_model_calls": len(self.model_calls),

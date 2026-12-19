@@ -107,6 +107,13 @@ def write_todo_file(repo_path: str, task_name: str, agent_name: str, content: st
     return todo_path
 
 
+def _todo_item_matches_files(item_text: str, file_keys: List[str]) -> bool:
+    if not file_keys:
+        return False
+    item_lower = item_text.lower().replace("\\", "/")
+    return any(fk in item_lower or posixpath.basename(fk) in item_lower for fk in file_keys)
+
+
 def update_todo_progress(
     repo_path: str,
     task_name: str,
@@ -120,46 +127,27 @@ def update_todo_progress(
     Returns the updated todo string.
     """
     content = read_todo_file(repo_path, task_name, agent_name)
-
     if not content:
         content = f"# Todo Progress for task: {task_name} ({agent_name})\n- [ ] Task in progress\n"
 
-    lines = content.splitlines()
-    updated_lines = []
-
     file_keys = [f.replace("\\", "/").lower().strip() for f in (generated_files or {}).keys()]
+    updated_lines: List[str] = []
 
-    for line in lines:
-        if line.strip().startswith("- [ ]"):
-            item_text = line.replace("- [ ]", "").strip()
-
-            should_mark_done = False
-            if is_complete:
-                should_mark_done = True
-            elif file_keys:
-                # If this todo item references any of the generated files
-                item_lower = item_text.lower().replace("\\", "/")
-                for fk in file_keys:
-                    basename = posixpath.basename(fk)
-                    if fk in item_lower or basename in item_lower:
-                        should_mark_done = True
-                        break
-
-            if should_mark_done:
-                updated_lines.append(f"- [x] {item_text}")
-            else:
-                updated_lines.append(line)
+    for line in content.splitlines():
+        if not line.strip().startswith("- [ ]"):
+            updated_lines.append(line)
+            continue
+        item_text = line.replace("- [ ]", "").strip()
+        if is_complete or _todo_item_matches_files(item_text, file_keys):
+            updated_lines.append(f"- [x] {item_text}")
         else:
             updated_lines.append(line)
 
-    # If there is specific nudge feedback and not marked complete, add it as a pending item if not already there
     if nudge_feedback and not is_complete:
         feedback_summary = nudge_feedback.strip().splitlines()[0][:80]
         feedback_item = f"- [ ] Nudge requirement: {feedback_summary}"
-        if (
-            feedback_item not in updated_lines
-            and f"- [x] Nudge requirement: {feedback_summary}" not in updated_lines
-        ):
+        done_item = f"- [x] Nudge requirement: {feedback_summary}"
+        if feedback_item not in updated_lines and done_item not in updated_lines:
             updated_lines.append(feedback_item)
 
     new_content = "\n".join(updated_lines) + "\n"

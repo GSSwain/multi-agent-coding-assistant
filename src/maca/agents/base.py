@@ -525,10 +525,6 @@ class BaseAgent(abc.ABC):
         prompt = self._build_prompt(*args, **kwargs)
         return self._generate(prompt, system_instruction)
 
-    def _is_path_safe(self, abs_path: str) -> bool:
-        """Validates that a resolved path resides inside the repository root."""
-        return self._workspace.is_path_safe(abs_path)
-
     def list_files(self, repo_path: Optional[str] = None) -> List[str]:
         return self._workspace.list_files(target_path=repo_path)
 

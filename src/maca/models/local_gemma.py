@@ -209,12 +209,6 @@ def _read_ollama_generate_response_with_metrics(
     return "".join(parts), last_metrics, thinking_parts
 
 
-def _read_ollama_generate_response(response: Any, *, deadline: float) -> str:
-    """Read Ollama ``/api/generate`` NDJSON stream (or single JSON body) with a wall-clock deadline."""
-    text, _, _ = _read_ollama_generate_response_with_metrics(response, deadline=deadline)
-    return text
-
-
 def _strip_ollama_cli_thinking(raw_output: str) -> str:
     """Remove ANSI escapes and Ollama CLI `Thinking... ...done thinking.` preamble."""
     cleaned = _ANSI_ESCAPE_RE.sub("", raw_output or "")
@@ -378,10 +372,6 @@ class LocalGemmaClient:
         )
         with open_ollama_url(request, timeout=req_timeout) as response:
             return _read_ollama_generate_response_with_metrics(response, deadline=deadline)
-
-    def _post_generate(self, body: Dict[str, Any], req_timeout: float) -> str:
-        text, _, _ = self._post_generate_with_metrics(body, req_timeout)
-        return text
 
     def _post_with_400_fallback(
         self, payload: Dict[str, Any], req_timeout: float, state: _GenerateRequestState
