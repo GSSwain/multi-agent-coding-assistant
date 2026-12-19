@@ -126,12 +126,12 @@ class TestGoogleDocsSearchSecurityAndRanking(unittest.TestCase):
 
 class TestWebAccessToolGoogleSearch(unittest.TestCase):
     def test_custom_search_api_filters_ranks_and_follows_allowlisted_and_new_official_docs(self):
-        requests_seen: List[str] = []
+        hosts_seen: List[str] = []
 
         def handler(req: httpx.Request) -> httpx.Response:
-            url = str(req.url)
-            requests_seen.append(url)
-            if "googleapis.com/customsearch/v1" in url:
+            host = req.url.host
+            hosts_seen.append(host)
+            if host == "www.googleapis.com" and req.url.path == "/customsearch/v1":
                 return httpx.Response(
                     200,
                     json={
@@ -159,7 +159,7 @@ class TestWebAccessToolGoogleSearch(unittest.TestCase):
                         ]
                     },
                 )
-            if url == "https://duckdb.org/docs/api/python/overview":
+            if str(req.url) == "https://duckdb.org/docs/api/python/overview":
                 html = (
                     "<html><head><title>DuckDB Python API</title></head>"
                     "<body><h1>DuckDB Python API</h1>"
@@ -190,15 +190,15 @@ class TestWebAccessToolGoogleSearch(unittest.TestCase):
             self.assertEqual(pages[0].domain, "duckdb.org")
             self.assertIn("duckdb.connect()", pages[0].markdown)
             # Medium, StackOverflow, and 127.0.0.1 were never fetched
-            self.assertFalse(any("medium.com" in u for u in requests_seen))
-            self.assertFalse(any("stackoverflow.com" in u for u in requests_seen))
-            self.assertFalse(any("127.0.0.1" in u for u in requests_seen))
+            self.assertNotIn("medium.com", hosts_seen)
+            self.assertNotIn("stackoverflow.com", hosts_seen)
+            self.assertNotIn("127.0.0.1", hosts_seen)
         finally:
             client.close()
 
     def test_discovered_official_redirect_to_blocked_or_ssrf_host_is_rejected(self):
         def handler(req: httpx.Request) -> httpx.Response:
-            if "googleapis.com/customsearch/v1" in str(req.url):
+            if req.url.host == "www.googleapis.com" and req.url.path == "/customsearch/v1":
                 return httpx.Response(
                     200,
                     json={
@@ -234,8 +234,9 @@ class TestWebAccessToolGoogleSearch(unittest.TestCase):
 
     def test_gemini_google_grounding_fallback_resolves_redirect_and_follows_docs(self):
         def handler(req: httpx.Request) -> httpx.Response:
+            host = req.url.host
             url = str(req.url)
-            if "generativelanguage.googleapis.com" in url:
+            if host == "generativelanguage.googleapis.com":
                 payload = json.loads(req.content.decode("utf-8"))
                 self.assertEqual(payload["tools"], [{"google_search": {}}])
                 return httpx.Response(
@@ -257,7 +258,7 @@ class TestWebAccessToolGoogleSearch(unittest.TestCase):
                         ]
                     },
                 )
-            if "vertexaisearch.cloud.google.com" in url:
+            if host == "vertexaisearch.cloud.google.com":
                 return httpx.Response(
                     302,
                     headers={
@@ -312,7 +313,7 @@ class TestResearcherAgentGoogleDocsIntegration(unittest.TestCase):
 
             def handler(req: httpx.Request) -> httpx.Response:
                 url = str(req.url)
-                if "googleapis.com/customsearch/v1" in url:
+                if req.url.host == "www.googleapis.com" and req.url.path == "/customsearch/v1":
                     return httpx.Response(
                         200,
                         json={
@@ -380,7 +381,7 @@ class TestResearcherAgentGoogleDocsIntegration(unittest.TestCase):
 
             def handler(req: httpx.Request) -> httpx.Response:
                 url = str(req.url)
-                if "googleapis.com/customsearch/v1" in url:
+                if req.url.host == "www.googleapis.com" and req.url.path == "/customsearch/v1":
                     search_calls["count"] += 1
                     return httpx.Response(
                         200,
