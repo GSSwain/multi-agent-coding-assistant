@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
 from maca.tech_skills import render_skill_instructions
 from maca.test_runner import (
     _execute_test_command_with_retries,
@@ -24,13 +23,6 @@ from maca.workspace import WorkspaceManager
 
 
 class TestPythonUvQaProvisioning(unittest.TestCase):
-    def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-
-    def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
-
     def test_extracts_dependencies_across_pyproject_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -104,13 +96,6 @@ dev = ["pytest>=7.0.0"]
             self.assertIn("--with", cmd)
             self.assertIn("nonexistent_maca_pkg_xyz>=1.0.0", cmd)
             self.assertIn("pytest", cmd)
-
-            # In mock mode, stays on sys.executable without invoking uv network resolution
-            config.MOCK_GEMMA_FALLBACK = True
-            with mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/bin/uv"):
-                cmd_mock = resolve_test_command(root)
-            assert cmd_mock is not None
-            self.assertNotEqual(cmd_mock[0], "uv")
 
     def test_python_skill_warns_against_stdlib_packages_in_pyproject(self):
         inst = render_skill_instructions("coder", tech_context={"language": "Python"})

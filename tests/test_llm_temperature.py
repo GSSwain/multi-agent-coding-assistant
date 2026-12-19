@@ -102,14 +102,11 @@ class TestTemperatureConfig(unittest.TestCase):
 
 class TestClientTemperatures(unittest.TestCase):
     def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
         self.old_temp = config.LLM_TEMPERATURE
         self.old_num_ctx = config.OLLAMA_NUM_CTX
-        config.MOCK_GEMMA_FALLBACK = False
         config.LLM_TEMPERATURE = 0.1
 
     def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
         config.LLM_TEMPERATURE = self.old_temp
         config.OLLAMA_NUM_CTX = self.old_num_ctx
 

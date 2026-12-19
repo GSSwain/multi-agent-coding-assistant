@@ -314,11 +314,6 @@ class LocalGemmaClient:
     def get_context_window(self) -> int:
         """Discover the allowed context window for this local Ollama model."""
         env_num_ctx = _get_ollama_num_ctx_env()
-        if config.MOCK_GEMMA_FALLBACK:
-            if env_num_ctx is not None:
-                return env_num_ctx
-            return int(config.CONTEXT_TOKEN_BUDGET)
-
         cache_key: Tuple[str, str] = (str(self.url), str(self.model))
         if cache_key in _CONTEXT_WINDOW_CACHE:
             discovered = _CONTEXT_WINDOW_CACHE[cache_key]
@@ -467,11 +462,6 @@ class LocalGemmaClient:
         temperature: Optional[float] = None,
     ):
         self.last_usage = None
-        if config.MOCK_GEMMA_FALLBACK:
-            mock_text = self._generate_mock(prompt, system_instruction)
-            self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
-            return mock_text
-
         if not str(self.model or "").strip():
             raise RuntimeError(
                 "Insufficient system memory (<6 GB) to run a local Gemma 4 model. "
@@ -535,13 +525,6 @@ class LocalGemmaClient:
             )
             return text
         except Exception as e:
-            if config.MOCK_GEMMA_FALLBACK:
-                mock_text = self._generate_mock(prompt, system_instruction)
-                self.last_usage = estimate_usage(
-                    prompt, system_instruction, mock_text, retries=state.retries
-                )
-                return mock_text
-
             self.last_usage = estimate_usage(prompt, system_instruction, "", retries=state.retries)
             if _is_timeout_error(e, check_message=True):
                 timeout_msg = (
@@ -557,9 +540,3 @@ class LocalGemmaClient:
             )
             logger.error(down_msg)
             raise RuntimeError(down_msg) from e
-
-    def _generate_mock(self, prompt, system_instruction=""):
-        """Delegate test-only offline mock generation to ``_test_mocks``."""
-        from maca.models._test_mocks import generate_test_mock_response
-
-        return generate_test_mock_response("gemma", prompt, system_instruction)

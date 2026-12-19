@@ -335,9 +335,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             captured_payloads.append(json.loads(req.data.decode("utf-8")))
             return _FakeResponse()
 
-        old_mock = config.MOCK_GEMMA_FALLBACK
         old_ctx = config.OLLAMA_NUM_CTX
-        config.MOCK_GEMMA_FALLBACK = False
         try:
             config.OLLAMA_NUM_CTX = 32768
             client = LocalGemmaClient()
@@ -357,7 +355,6 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
                 captured_payloads[-1]["options"]["temperature"], config.LLM_TEMPERATURE
             )
         finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
             config.OLLAMA_NUM_CTX = old_ctx
 
     def test_open_ollama_url_skips_proxy_only_for_loopback_hosts(self):

@@ -58,14 +58,12 @@ jobs:
           uv run --no-sync poe audit
       - name: Run unit tests
         run: uv run --no-sync poe test
-      - name: Run output quality evals
-        run: uv run --no-sync poe eval
 
   e2e-ollama:
     name: E2E Tests (${{ inputs.os }})
     needs: test
     runs-on: ${{ inputs.e2e_os || inputs.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
       OLLAMA_API_URL: http://127.0.0.1:11434
@@ -221,7 +219,7 @@ jobs:
           OLLAMA_THINK: "false"
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
           MACA_RESEARCHER_MODE: "off"
-        run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1500 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace
+        run: uv run --no-sync python local/scripts/validate_ollama_e2e.py --start-server --server-log "${{ runner.temp }}/ollama.log" --ollama-url "${{ env.OLLAMA_API_URL }}" --model "${{ env.MACA_CI_OLLAMA_MODEL }}" --pull --wait-timeout 90 --ollama-timeout "${{ env.OLLAMA_TIMEOUT_SECONDS }}" --e2e-timeout 1500 --num-ctx "${{ env.OLLAMA_NUM_CTX }}" --workspace "${{ runner.temp }}/maca-e2e-workspace" --keep-workspace --eval-cases "hitl_workspace_permission_denied,structured_io_classification_and_review_verdict"
       - name: Save Ollama model cache
         if: success() && steps.ollama-model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

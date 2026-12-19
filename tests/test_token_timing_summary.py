@@ -76,13 +76,10 @@ class _DummyAgent(BaseAgent):
 
 class TestProviderTokenUsageExtraction(unittest.TestCase):
     def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
         self.old_think = config.OLLAMA_THINK
-        config.MOCK_GEMMA_FALLBACK = False
         config.OLLAMA_THINK = None
 
     def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
         config.OLLAMA_THINK = self.old_think
 
     def test_ollama_extracts_provider_token_counts_and_thinking_tokens(self):
@@ -138,10 +135,12 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
         self.assertIs(retry["to_think"], False)
         self.assertGreaterEqual(retry["duration_seconds"], 0.0)
 
-    def test_ollama_mock_mode_marks_usage_as_estimated(self):
-        config.MOCK_GEMMA_FALLBACK = True
+    def test_ollama_missing_provider_counts_marks_usage_as_estimated(self):
         client = LocalGemmaClient()
-        out = client.generate("Create greet.py", "Be concise")
+        client.model = "gemma4:12b-it-q4_K_M"
+        stream = _FakeStreamResponse([{"response": "def greet(n): return n", "done": True}])
+        with mock.patch("maca.models.local_gemma.open_ollama_url", return_value=stream):
+            out = client.generate("Create greet.py", "Be concise")
         self.assertTrue(out)
         assert client.last_usage is not None
         self.assertEqual(client.last_usage.usage_source, "estimated")
@@ -198,13 +197,6 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
 
 
 class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
-    def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-
-    def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
-
     def test_base_agent_and_complexity_evaluator_record_tokens_and_rollups(self):
         tc = TaskContext(task="Build REST API", task_name="rest-api", repo_path=".")
 

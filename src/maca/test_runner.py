@@ -26,8 +26,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from maca import maca_config as config
-
 _SKIP_COPY_DIRS = frozenset(
     {
         ".git",
@@ -915,7 +913,7 @@ def _uses_pytest_project(sandbox_dir: Path) -> bool:
 
 def _maybe_wrap_python_with_uv(cmd: List[str], sandbox_dir: Path) -> List[str]:
     """Run Python tests via isolated ``uv run --no-project --with ...`` when third-party deps are missing."""
-    if not cmd or config.MOCK_GEMMA_FALLBACK:
+    if not cmd:
         return cmd
     head_base = os.path.basename(cmd[0]).lower()
     is_python_cmd = cmd[0] == sys.executable or head_base in (

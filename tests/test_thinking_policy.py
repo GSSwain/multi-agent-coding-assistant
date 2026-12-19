@@ -137,15 +137,12 @@ class TestThinkingPolicyResolution(unittest.TestCase):
 
 class TestLocalGemmaPerCallThink(unittest.TestCase):
     def setUp(self):
-        self._old_mock = config.MOCK_GEMMA_FALLBACK
         self._old_think = config.OLLAMA_THINK
         self._old_adaptive = config.OLLAMA_ADAPTIVE_THINKING
-        config.MOCK_GEMMA_FALLBACK = False
         config.OLLAMA_THINK = None
         config.OLLAMA_ADAPTIVE_THINKING = True
 
     def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self._old_mock
         config.OLLAMA_THINK = self._old_think
         config.OLLAMA_ADAPTIVE_THINKING = self._old_adaptive
 

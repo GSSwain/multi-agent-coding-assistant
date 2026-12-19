@@ -19,8 +19,6 @@ import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from maca import maca_config as config
-
 _TOOLCHAIN_CACHE: Dict[str, str] = {}
 
 _MANIFEST_BASENAMES = frozenset(
@@ -199,8 +197,6 @@ def probe_local_toolchain(
     include_all: bool = False,
 ) -> Dict[str, str]:
     """Probe installed host toolchain versions relevant to ``hints`` (cached per process)."""
-    if config.MOCK_GEMMA_FALLBACK:
-        return {}
     blob = " ".join(str(h) for h in hints if h).lower()
     results: Dict[str, str] = {}
     for keywords, probes in _ECOSYSTEM_PROBES:

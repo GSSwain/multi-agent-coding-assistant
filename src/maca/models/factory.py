@@ -14,9 +14,6 @@ def get_model_client(model_name: Optional[str] = None, complexity: Optional[str]
     name = model_name.upper()
     if "GEMINI" in name:
         return GeminiClient(model=config.resolve_gemini_model(complexity))
-    elif "CLAUDE" in name:
+    if "CLAUDE" in name:
         return ClaudeClient()
-    elif "GEMMA" in name:
-        return LocalGemmaClient()
-    else:
-        return LocalGemmaClient()
+    return LocalGemmaClient()

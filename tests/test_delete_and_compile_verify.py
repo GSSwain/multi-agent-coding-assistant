@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.coder import SimpleCoderAgent
 from maca.agents.qa import QAEngineerAgent
@@ -192,13 +191,6 @@ class TestMavenGradleParsingAndSandboxDeletions(unittest.TestCase):
 
 
 class TestCodeCompletionVerifierBuildGate(unittest.TestCase):
-    def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-
-    def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
-
     def test_verifier_rejects_uncompilable_code_before_llm(self):
         with tempfile.TemporaryDirectory(prefix="maca-ver-compile-") as tmpdir:
             client = mock.MagicMock()

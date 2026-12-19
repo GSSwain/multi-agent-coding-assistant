@@ -15,18 +15,19 @@ from maca import maca_config as config
 from maca.adk_workflow import create_maca_workflow
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV, has_workspace_permission
+from tests.fake_llm import patch_fake_llm
 
 
 class TestAdk2WorkflowAndHitl(unittest.TestCase):
     def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
         self.old_researcher = config.RESEARCHER_MODE
         self.old_perm_env = os.environ.get(PERMISSIONS_FILE_ENV)
-        config.MOCK_GEMMA_FALLBACK = True
         config.RESEARCHER_MODE = "off"
+        self._fake_ctx = patch_fake_llm()
+        self._fake_ctx.__enter__()
 
     def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
+        self._fake_ctx.__exit__(None, None, None)
         config.RESEARCHER_MODE = self.old_researcher
         if self.old_perm_env is None:
             os.environ.pop(PERMISSIONS_FILE_ENV, None)

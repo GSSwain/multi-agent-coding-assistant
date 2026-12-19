@@ -199,18 +199,13 @@ def parse_interactive_command(prompt, parser):
             start_idx = idx + 1
         else:
             start_idx = idx
-    elif cmd_lower in ("maca", "./maca", ".\\maca", "maca.exe", ".\\maca.exe"):
+    elif "maca" in cmd_lower:
         start_idx = 1
     else:
-        if "maca" in cmd_lower:
-            start_idx = 1
-        else:
-            return None, None, False
+        return None, None, False
 
     try:
         sub_args, unknown = parser.parse_known_args(tokens[start_idx:])
-        if getattr(sub_args, "mock", False):
-            config.MOCK_GEMMA_FALLBACK = True
         return sub_args.task, sub_args.model, True
     except Exception:
         return None, None, False
@@ -359,7 +354,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         choices=["gemma", "gemini", "claude"],
         help="Force a specific model",
     )
-    parser.add_argument("--mock", action="store_true", help="Force local Gemma simulated mode")
     parser.add_argument(
         "--clean",
         action="store_true",
@@ -532,12 +526,6 @@ def main():
         sys.exit(0)
 
     _verify_sandbox_access(repo_path)
-
-    if args.mock:
-        config.MOCK_GEMMA_FALLBACK = True
-        console.print(
-            "[bold yellow]Mock mode forced: Gemma/Gemini will run in simulation mode.[/bold yellow]\n"
-        )
 
     orch = Orchestrator(args.repo, allowed_directory=args.allowed_dir)
     intent_classifier = IntentClassifier()

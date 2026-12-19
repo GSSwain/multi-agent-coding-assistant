@@ -150,9 +150,6 @@ def resolve_gemini_model(complexity: Optional[str] = None) -> str:
     return GEMINI_MODEL
 
 
-# If set to True, will mock Gemma/Gemini/Claude calls if unavailable/unconfigured
-MOCK_GEMMA_FALLBACK = os.environ.get("MOCK_GEMMA_FALLBACK", "False").lower() == "true"
-
 # Recency window (in minutes) used to disambiguate multiple recent tasks on 'continue'
 try:
     CONTINUE_RECENT_WINDOW_MINUTES = float(os.environ.get("MACA_CONTINUE_WINDOW_MINUTES", "5"))

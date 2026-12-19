@@ -53,143 +53,30 @@ class BehaviorTests(unittest.TestCase):
             guarded_result = evaluator.evaluate("Creating a hello world spring boot app")
         self.assertEqual(guarded_result, "COMPLEX")
 
-    def test_mock_generators_spring_boot_produce_java_and_pom(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            prompt = "Creating a hello world spring boot app"
+    def test_gemini_client_raises_without_api_key(self):
+        client = GeminiClient()
+        with mock.patch.object(client, "api_key", ""):
+            with self.assertRaises(ValueError):
+                client.generate("Create a utility module", "You are a coder")
 
-            # Local Gemma Client mock
-            gemma = LocalGemmaClient()
-            with mock.patch("urllib.request.urlopen", side_effect=RuntimeError("offline")):
-                with mock.patch("subprocess.run", side_effect=FileNotFoundError):
-                    gemma_plan = gemma.generate(prompt, "You are a planner")
-                    gemma_code = gemma.generate(prompt, "You are a coder")
-            self.assertIn("pom.xml", gemma_plan)
-            self.assertIn("DemoApplication.java", gemma_code)
-            self.assertNotIn("output_gemma.py", gemma_code)
-
-            # Gemini Client mock
-            gemini = GeminiClient()
-            with mock.patch.object(gemini, "api_key", ""):
-                gemini_code = gemini.generate(prompt, "You are a coder")
-            self.assertIn("pom.xml", gemini_code)
-            self.assertIn("DemoApplication.java", gemini_code)
-            self.assertNotIn("output_gemini.py", gemini_code)
-
-            # Claude Client mock
-            claude = ClaudeClient()
-            with mock.patch.object(claude, "api_key", ""):
-                claude_code = claude.generate(prompt, "You are a coder")
-            self.assertIn("pom.xml", claude_code)
-            self.assertIn("DemoApplication.java", claude_code)
-            self.assertNotIn("output_claude.py", claude_code)
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-    def test_mock_generators_spring_boot_with_gradle_produce_gradle_and_java(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            prompt = "Creating a hello world spring boot app with Gradle"
-
-            # Local Gemma Client mock
-            gemma = LocalGemmaClient()
-            with mock.patch("urllib.request.urlopen", side_effect=RuntimeError("offline")):
-                with mock.patch("subprocess.run", side_effect=FileNotFoundError):
-                    gemma_plan = gemma.generate(prompt, "You are a planner")
-                    gemma_code = gemma.generate(prompt, "You are a coder")
-            self.assertIn("build.gradle.kts", gemma_plan)
-            self.assertIn("build.gradle.kts", gemma_code)
-            self.assertIn("DemoApplication.java", gemma_code)
-            self.assertNotIn("pom.xml", gemma_code)
-
-            # Gemini Client mock
-            gemini = GeminiClient()
-            with mock.patch.object(gemini, "api_key", ""):
-                gemini_code = gemini.generate(prompt, "You are a coder")
-            self.assertIn("build.gradle.kts", gemini_code)
-            self.assertIn("DemoApplication.java", gemini_code)
-
-            # Claude Client mock
-            claude = ClaudeClient()
-            with mock.patch.object(claude, "api_key", ""):
-                claude_code = claude.generate(prompt, "You are a coder")
-            self.assertIn("build.gradle.kts", claude_code)
-            self.assertIn("DemoApplication.java", claude_code)
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-    def test_mock_generators_spring_framework_produces_spring_context(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            prompt = "Configure a Spring Framework MVC webapp"
-            gemini = GeminiClient()
-            with mock.patch.object(gemini, "api_key", ""):
-                code = gemini.generate(prompt, "You are a coder")
-            self.assertIn("spring-context", code)
-            self.assertIn("AppConfig.java", code)
-            self.assertNotIn("spring-boot", code)
-            self.assertNotIn("SpringBootApplication", code)
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-    def test_mock_generators_plain_java_produces_main_java(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            prompt = "Write a binary search algorithm in Java"
-            gemini = GeminiClient()
-            with mock.patch.object(gemini, "api_key", ""):
-                code = gemini.generate(prompt, "You are a coder")
-            self.assertIn("Main.java", code)
-            self.assertNotIn("pom.xml", code)
-            self.assertNotIn("spring", code.lower())
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-    def test_gemini_client_returns_mock_response_without_api_key(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            client = GeminiClient()
-            with mock.patch.object(client, "api_key", ""):
-                response = client.generate("Create a utility module", "You are a coder")
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-        self.assertIn("output_gemini.py", response)
-
-    def test_claude_client_returns_mock_response_without_api_key(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = True
-        try:
-            client = ClaudeClient()
-            with mock.patch.object(client, "api_key", ""):
-                response = client.generate("Create a utility module", "You are a coder")
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
-
-        self.assertIn("output_claude.py", response)
+    def test_claude_client_raises_without_api_key(self):
+        client = ClaudeClient()
+        with mock.patch.object(client, "api_key", ""):
+            with self.assertRaises(ValueError):
+                client.generate("Create a utility module", "You are a coder")
 
     def test_local_gemma_client_logs_error_and_does_not_fallback_to_cli(self):
         client = LocalGemmaClient()
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
 
         fake_http_error = OSError("Connection refused")
 
-        try:
-            with (
-                mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
-                mock.patch("subprocess.run") as run_mock,
-                self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
-                self.assertRaises(RuntimeError) as ctx,
-            ):
-                client.generate("hello", "You are a coder")
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
+            mock.patch("subprocess.run") as run_mock,
+            self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            client.generate("hello", "You are a coder")
 
         run_mock.assert_not_called()
         self.assertIn("Ollama is not running", str(ctx.exception))
@@ -453,7 +340,6 @@ class BehaviorTests(unittest.TestCase):
         parser.add_argument("task", nargs="?", default=None)
         parser.add_argument("--repo", default=".")
         parser.add_argument("--model", default=None)
-        parser.add_argument("--mock", action="store_true")
 
         task, model, is_cmd = parse_interactive_command(
             'maca --model claude "implement a custom tokenizer"', parser
