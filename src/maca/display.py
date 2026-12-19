@@ -206,13 +206,21 @@ class OrchestratorDisplay:
         if total_calls <= 0 and not stage_summary and not agent_summary:
             return
 
+        tot_in = int(execution_stats.get("total_input_tokens") or 0)
+        tot_out = int(execution_stats.get("total_output_tokens") or 0)
+        tot_think = int(execution_stats.get("total_thinking_tokens") or 0)
+        tot_all = int(execution_stats.get("total_tokens") or 0)
+        tot_model_dur = float(execution_stats.get("total_model_duration_seconds") or 0.0)
+        tot_wall_dur = float(execution_stats.get("total_wall_duration_seconds") or tot_model_dur)
+
         if isinstance(stage_summary, dict) and stage_summary:
             stage_table = Table(title="Stage Execution Summary")
             stage_table.add_column("Stage", style="cyan")
             stage_table.add_column("Wall Time", style="yellow")
             stage_table.add_column("Calls", style="white")
             stage_table.add_column("Attempts", style="magenta")
-            stage_table.add_column("Tokens (In/Out/Total)", style="green")
+            stage_table.add_column("Tokens (In/Out/Think/Total)", style="green")
+            total_attempts = 0
             for s_info in stage_summary.values():
                 if not isinstance(s_info, dict):
                     continue
@@ -220,16 +228,25 @@ class OrchestratorDisplay:
                 wall_s = float(s_info.get("wall_duration_seconds") or 0.0)
                 calls = int(s_info.get("model_calls") or 0)
                 attempts = len(s_info.get("attempts") or [])
+                total_attempts += attempts
                 in_t = int(s_info.get("input_tokens") or 0)
                 out_t = int(s_info.get("output_tokens") or 0)
+                think_t = int(s_info.get("thinking_tokens") or 0)
                 tot_t = int(s_info.get("total_tokens") or 0)
                 stage_table.add_row(
                     label,
                     f"{wall_s:.2f}s",
                     str(calls),
                     str(attempts),
-                    f"{in_t:,} / {out_t:,} / {tot_t:,}",
+                    f"{in_t:,} / {out_t:,} / {think_t:,} / {tot_t:,}",
                 )
+            stage_table.add_row(
+                "[bold]GRAND TOTAL[/bold]",
+                f"[bold]{tot_wall_dur:.2f}s[/bold]",
+                f"[bold]{total_calls}[/bold]",
+                f"[bold]{total_attempts}[/bold]",
+                f"[bold]{tot_in:,} / {tot_out:,} / {tot_think:,} / {tot_all:,}[/bold]",
+            )
             self.console.print(stage_table)
 
         if isinstance(agent_summary, dict) and agent_summary:
@@ -253,19 +270,14 @@ class OrchestratorDisplay:
                     f"{int(ag_info.get('total_tokens') or 0):,}",
                     f"{float(ag_info.get('duration_seconds') or 0.0):.2f}s",
                 )
-            tot_in = int(execution_stats.get("total_input_tokens") or 0)
-            tot_out = int(execution_stats.get("total_output_tokens") or 0)
-            tot_think = int(execution_stats.get("total_thinking_tokens") or 0)
-            tot_all = int(execution_stats.get("total_tokens") or 0)
-            tot_dur = float(execution_stats.get("total_model_duration_seconds") or 0.0)
             agent_table.add_row(
-                "[bold]TOTAL[/bold]",
+                "[bold]GRAND TOTAL[/bold]",
                 f"[bold]{total_calls}[/bold]",
                 f"[bold]{tot_in:,}[/bold]",
                 f"[bold]{tot_out:,}[/bold]",
                 f"[bold]{tot_think:,}[/bold]",
                 f"[bold]{tot_all:,}[/bold]",
-                f"[bold]{tot_dur:.2f}s[/bold]",
+                f"[bold]{tot_model_dur:.2f}s[/bold]",
             )
             self.console.print(agent_table)
 

@@ -715,7 +715,7 @@ class WorkspaceManager:
         tot_think = int(exec_stats.get("total_thinking_tokens") or 0)
         tot_all = int(exec_stats.get("total_tokens") or 0)
         lines.append(
-            f"- **Totals:** `{total_calls}` model call(s) | Wall: `{wall_dur:.2f}s` "
+            f"- **Grand Total:** `{total_calls}` model call(s) | Wall: `{wall_dur:.2f}s` "
             f"(Model: `{model_dur:.2f}s`) | Tokens: `{tot_all:,}` "
             f"(in=`{tot_in:,}`, out=`{tot_out:,}`, thinking=`{tot_think:,}`)"
         )
@@ -726,10 +726,11 @@ class WorkspaceManager:
                 [
                     "",
                     "### Stage Summary",
-                    "| Stage | Wall Time | Model Calls | Attempts | Input Tokens | Output Tokens | Total Tokens |",
-                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                    "| Stage | Wall Time | Model Calls | Attempts | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
+            total_attempts = 0
             for s_info in stage_summary.values():
                 if not isinstance(s_info, dict):
                     continue
@@ -737,12 +738,18 @@ class WorkspaceManager:
                 s_wall = float(s_info.get("wall_duration_seconds") or 0.0)
                 s_calls = int(s_info.get("model_calls") or 0)
                 s_att = len(s_info.get("attempts") or [])
+                total_attempts += s_att
                 s_in = int(s_info.get("input_tokens") or 0)
                 s_out = int(s_info.get("output_tokens") or 0)
+                s_think = int(s_info.get("thinking_tokens") or 0)
                 s_tot = int(s_info.get("total_tokens") or 0)
                 lines.append(
-                    f"| {label} | {s_wall:.2f}s | {s_calls} | {s_att} | {s_in:,} | {s_out:,} | {s_tot:,} |"
+                    f"| {label} | {s_wall:.2f}s | {s_calls} | {s_att} | {s_in:,} | {s_out:,} | {s_think:,} | {s_tot:,} |"
                 )
+            lines.append(
+                f"| **Grand Total** | **{wall_dur:.2f}s** | **{total_calls}** | **{total_attempts}** | "
+                f"**{tot_in:,}** | **{tot_out:,}** | **{tot_think:,}** | **{tot_all:,}** |"
+            )
 
         agent_summary = exec_stats.get("agent_summary") or exec_stats.get("tokens_by_agent")
         if isinstance(agent_summary, dict) and agent_summary:
@@ -765,6 +772,10 @@ class WorkspaceManager:
                     f"{int(ag_info.get('total_tokens') or 0):,} | "
                     f"{float(ag_info.get('duration_seconds') or 0.0):.2f}s |"
                 )
+            lines.append(
+                f"| **Grand Total** | **{total_calls}** | **{tot_in:,}** | **{tot_out:,}** | "
+                f"**{tot_think:,}** | **{tot_all:,}** | **{model_dur:.2f}s** |"
+            )
 
         attempt_history = exec_stats.get("attempt_history")
         if isinstance(attempt_history, list) and attempt_history:

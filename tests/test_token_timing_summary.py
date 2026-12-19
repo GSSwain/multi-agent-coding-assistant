@@ -325,6 +325,8 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             self.assertIn("Stage 1: Planning & Specification", progress_md)
             self.assertIn("Planner", progress_md)
             self.assertIn("Reviewer", progress_md)
+            self.assertIn("**Grand Total**", progress_md)
+            self.assertGreaterEqual(progress_md.count("| **Grand Total** |"), 2)
 
             buf = io.StringIO()
             display = OrchestratorDisplay(console_instance=Console(file=buf, force_terminal=False))
@@ -332,6 +334,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             rendered = buf.getvalue()
             self.assertIn("Stage Execution Summary", rendered)
             self.assertIn("Agent Token & Timing Summary", rendered)
+            self.assertIn("GRAND TOTAL", rendered)
             self.assertIn("Planner", rendered)
             self.assertIn("Reviewer", rendered)
             self.assertIn("1,680", rendered)

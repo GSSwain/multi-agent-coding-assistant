@@ -316,8 +316,13 @@ def classify_and_route_node(ctx: Context):
             tc.complexity = complexity
             rt.orchestrator.display.show_complexity(complexity)
         else:
-            with tc.track_stage("stage_0_intake"), bind_task_context(tc):
+            with (
+                tc.track_stage("stage_0_intake"),
+                tc.track_attempt("intake", 1, workflow_stage="stage_0_intake") as intake_att,
+                bind_task_context(tc),
+            ):
                 complexity = rt.planning_stage.classify_task(task_description, tc)
+                intake_att.status = "completed"
 
         task_store = getattr(rt.orchestrator, "task_store", None)
         if resuming_record:
@@ -378,7 +383,11 @@ def clarify_node(ctx: Context):
             return {"stage": "clarify_skipped_resume"}
 
         model_name, client = _ensure_model_client(ctx, rt)
-        with tc.track_stage("stage_1_planning"), bind_task_context(tc):
+        with (
+            tc.track_stage("stage_1_planning"),
+            tc.track_attempt("clarify", 1, workflow_stage="stage_1_planning") as clarify_att,
+            bind_task_context(tc),
+        ):
             bootstrap_config = rt.planning_stage.clarify_task(
                 tc.task,
                 tc,
@@ -386,6 +395,7 @@ def clarify_node(ctx: Context):
                 model_name=model_name,
                 interactive=bool(ctx.state.get("interactive", True)),
             )
+            clarify_att.status = "completed"
         if bootstrap_config or tc.tech_context:
             _update_store(
                 rt,
@@ -433,7 +443,9 @@ def plan_node(ctx: Context):
                 tc.plan = plan
                 repo_files = [] if tc.bootstrap_config else rt.orchestrator.workspace.list_files()
             else:
-                plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
+                with tc.track_attempt("plan", 1, workflow_stage="stage_1_planning") as plan_att:
+                    plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
+                    plan_att.status = "completed"
                 _update_store(
                     rt, ctx.state.get("task_id"), stage="planned", plan_file=plan_rel_path
                 )
@@ -504,10 +516,15 @@ def spec_node(ctx: Context):
             )
             return
 
-        with tc.track_stage("stage_1_planning"), bind_task_context(tc):
+        with (
+            tc.track_stage("stage_1_planning"),
+            tc.track_attempt("spec", 1, workflow_stage="stage_1_planning") as spec_att,
+            bind_task_context(tc),
+        ):
             spec, written_rel_path = rt.planning_stage.generate_spec(
                 tc.task, plan, complexity, client, model_name, tc
             )
+            spec_att.status = "completed"
         ctx.state["spec"] = spec
         ctx.state["spec_file"] = written_rel_path
         _save_task_context(ctx, tc)
@@ -717,9 +734,12 @@ def _run_initial_coder_pass(
 
     coder_label = "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder"
     rt.orchestrator.display.show_step_header(f"Step 2: {coder_label} Agent starting...")
-    with console.status(
-        f"[bold yellow]{coder_label} Agent is implementing the solution...",
-        spinner="dots",
+    with (
+        tc.track_attempt("coding", 1, workflow_stage="stage_2_coding_qa") as coding_att,
+        console.status(
+            f"[bold yellow]{coder_label} Agent is implementing the solution...",
+            spinner="dots",
+        ),
     ):
         generated_files, file_blocks, coder_resp = rt.coding_stage.run_coder_step(
             coder_type=coder_type,
@@ -731,6 +751,7 @@ def _run_initial_coder_pass(
             model_name=model_name,
             task_context=tc,
         )
+        coding_att.status = "completed"
     rt.coding_stage.apply_deletions_from_response(
         response_text=coder_resp,
         updated_files=generated_files,
