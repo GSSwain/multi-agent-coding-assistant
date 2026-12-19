@@ -114,7 +114,7 @@ LOCAL_MODEL_PROFILES: Tuple[LocalModelProfile, ...] = (
     LocalModelProfile(
         family="qwen",
         display_name="Alibaba Qwen 3",
-        tag_prefixes=("qwen3.6", "qwen3.5", "qwen3-coder", "qwen3"),
+        tag_prefixes=("qwen3.8", "qwen3.6", "qwen3.5", "qwen3-coder", "qwen3"),
         supports_think=True,
     ),
     LocalModelProfile(
@@ -251,7 +251,10 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             match_prefixes=(
                 "qwen4:35b",
                 "qwen4:latest",
+                "qwen3.8:27b",
+                "qwen3.8:",
                 "qwen3.6:35b",
+                "qwen3.5:35b",
                 "qwen3-coder:30b",
                 "qwen3-coder:32b",
             ),
@@ -266,8 +269,11 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             quality_rank=91,
             match_prefixes=(
                 "qwen4:35b",
+                "qwen3.8:27b",
+                "qwen3.8:",
                 "qwen3.6:35b",
                 "qwen3.5:35b",
+                "qwen3-coder:30b",
                 "qwen2.5-coder:32b",
                 "qwen3:30b",
                 "qwen3:32b",
@@ -683,8 +689,11 @@ def select_local_model(
         detected_memory = float(total_memory_gb)
 
     resolved_family = _normalize_family(family)
+    should_probe = probe_installed or os.environ.get(
+        "MACA_PROBE_INSTALLED_MODELS", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
     discovered_installed = installed_models
-    if probe_installed and discovered_installed is None:
+    if should_probe and discovered_installed is None:
         discovered_installed = list_installed_ollama_models()
 
     tier_selection = _select_tier(

@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OLLAMA_VERSION="${OLLAMA_VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/.github/ollama-version")}"
 
 CLI_MODEL="${OLLAMA_MODEL:-}"
+CLI_FAMILY="${MACA_LOCAL_MODEL_FAMILY:-}"
+PROBE_INSTALLED=0
 HEADROOM_GB="${MACA_OS_HEADROOM_GB:-10}"
 
 if ! [[ "$OLLAMA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -30,6 +32,26 @@ while [ "$#" -gt 0 ]; do
       fi
       shift
       ;;
+    --family)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "Error: --family requires a value (auto, gemma, qwen, phi)." >&2
+        exit 1
+      fi
+      CLI_FAMILY="$2"
+      shift 2
+      ;;
+    --family=*)
+      CLI_FAMILY="${1#*=}"
+      if [ -z "$CLI_FAMILY" ]; then
+        echo "Error: --family requires a value (auto, gemma, qwen, phi)." >&2
+        exit 1
+      fi
+      shift
+      ;;
+    --probe-installed)
+      PROBE_INSTALLED=1
+      shift
+      ;;
     --headroom-gb)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
         echo "Error: --headroom-gb requires a numeric value." >&2
@@ -47,12 +69,12 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--model <name>] [--headroom-gb <gb>]"
+      echo "Usage: $0 [--family <auto|gemma|qwen|phi>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]"
       exit 0
       ;;
     *)
       echo "Error: Unknown option: $1" >&2
-      echo "Usage: $0 [--model <name>] [--headroom-gb <gb>]" >&2
+      echo "Usage: $0 [--family <auto|gemma|qwen|phi>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]" >&2
       exit 1
       ;;
   esac
@@ -63,7 +85,7 @@ if ! LC_ALL=C awk -v v="$HEADROOM_GB" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/)
   exit 1
 fi
 
-echo "=== Local Gemma Setup Script ==="
+echo "=== Local Ollama Model Setup Script ==="
 
 OLLAMA_TAGS_URL="http://127.0.0.1:11434/api/tags"
 OLLAMA_VERSION_URL="http://127.0.0.1:11434/api/version"
@@ -161,6 +183,7 @@ elif command -v python >/dev/null 2>&1 && python -c 'import sys; raise SystemExi
 fi
 
 SELECTED_OLLAMA_MODEL=""
+SELECTED_LOCAL_FAMILY="${CLI_FAMILY:-gemma}"
 SELECTED_OLLAMA_NUM_CTX=""
 SELECTED_OLLAMA_KV_CACHE_TYPE="q8_0"
 SELECTED_OLLAMA_FLASH_ATTENTION="1"
@@ -173,6 +196,12 @@ SELECTED_REASON=""
 SELECTOR_USED=0
 if [ -n "$PYTHON_BIN" ] && [ -f "$SELECTOR_SCRIPT" ]; then
   SELECTOR_ARGS=("--format" "shell" "--write-config" "--headroom-gb" "$HEADROOM_GB")
+  if [ -n "$CLI_FAMILY" ]; then
+    SELECTOR_ARGS+=("--family" "$CLI_FAMILY")
+  fi
+  if [ "$PROBE_INSTALLED" -eq 1 ]; then
+    SELECTOR_ARGS+=("--probe-installed")
+  fi
   if [ -n "$CLI_MODEL" ]; then
     SELECTOR_ARGS+=("--model" "$CLI_MODEL")
   fi
@@ -189,6 +218,7 @@ if [ -n "$PYTHON_BIN" ] && [ -f "$SELECTOR_SCRIPT" ]; then
       val="${val%\"}"
       case "$key" in
         SELECTED_OLLAMA_MODEL) SELECTED_OLLAMA_MODEL="$val" ;;
+        SELECTED_LOCAL_FAMILY) SELECTED_LOCAL_FAMILY="$val" ;;
         SELECTED_OLLAMA_NUM_CTX) SELECTED_OLLAMA_NUM_CTX="$val" ;;
         SELECTED_OLLAMA_KV_CACHE_TYPE) SELECTED_OLLAMA_KV_CACHE_TYPE="$val" ;;
         SELECTED_OLLAMA_FLASH_ATTENTION) SELECTED_OLLAMA_FLASH_ATTENTION="$val" ;;
@@ -282,7 +312,8 @@ export OLLAMA_CONTEXT_LENGTH="$SELECTED_OLLAMA_NUM_CTX"
 echo "Detected system memory : $(format_gb_display "$SELECTED_TOTAL_MEM_GB")"
 echo "Reserved OS headroom   : $(format_gb_display "$SELECTED_OS_HEADROOM_GB")"
 echo "Available model budget : $(format_gb_display "$SELECTED_MODEL_BUDGET_GB")"
-echo "Selected Gemma model   : $SELECTED_OLLAMA_MODEL"
+echo "Model family           : ${SELECTED_LOCAL_FAMILY:-auto}"
+echo "Selected local model   : $SELECTED_OLLAMA_MODEL"
 echo "Ollama tuning          : KV_CACHE_TYPE=$OLLAMA_KV_CACHE_TYPE, FLASH_ATTENTION=$OLLAMA_FLASH_ATTENTION, CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH"
 
 # Reuse a working local installation instead of replacing it with the CI pin.
@@ -388,7 +419,7 @@ else
   fi
 fi
 
-echo "Pulling Gemma model ($SELECTED_OLLAMA_MODEL)..."
+echo "Pulling local model ($SELECTED_OLLAMA_MODEL)..."
 ollama pull "$SELECTED_OLLAMA_MODEL"
 
-echo "=== Local Gemma Setup Complete ==="
+echo "=== Local Ollama Model Setup Complete ==="

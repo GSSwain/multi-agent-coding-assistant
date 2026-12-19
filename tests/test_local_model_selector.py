@@ -544,6 +544,64 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(data["family"], "qwen")
         self.assertEqual(data["model"], "qwen4:35b-a3b")
 
+    def test_qwen_installed_variants_and_inline_think_extraction(self):
+        from maca.local_model_selector import resolve_local_model_profile, select_local_model
+        from maca.model_knowledge import resolve_model_knowledge_cutoff
+        from maca.models.local_gemma import _extract_inline_think_blocks
+        from maca.models.local_llm import LocalOllamaClient
+
+        # Latest Qwen 3.8 / 3.5 / 3-coder tags are recognized and matched against installed models
+        self.assertTrue(resolve_local_model_profile("qwen3.8:27b-q8_0").supports_think)
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen3.8:27b-q8_0"))
+        sel_qwen_installed = select_local_model(
+            total_memory_gb=48.0,
+            family="qwen",
+            installed_models=["gemma4:31b", "qwen3.8:27b-q8_0", "qwen3-coder:30b"],
+        )
+        self.assertEqual(sel_qwen_installed.family, "qwen")
+        self.assertIn(sel_qwen_installed.model, ("qwen3.8:27b-q8_0", "qwen3-coder:30b"))
+
+        # Inline <think>...</think> blocks are stripped from response text and counted in thinking_tokens
+        cleaned, thoughts = _extract_inline_think_blocks(
+            '<think>plan step 1\ncheck edge cases</think>\n{"verdict": "PASS"}'
+        )
+        self.assertEqual(cleaned, '{"verdict": "PASS"}')
+        self.assertEqual(len(thoughts), 1)
+        self.assertIn("check edge cases", thoughts[0])
+
+        # Unclosed <think> block does not leak raw thought tags into structured response
+        cleaned_unclosed, unclosed_thoughts = _extract_inline_think_blocks(
+            "<think>still reasoning about solution"
+        )
+        self.assertEqual(cleaned_unclosed, "")
+        self.assertEqual(len(unclosed_thoughts), 1)
+
+        # End-to-end client.generate() strips <think> and populates thinking_tokens
+        class _FakeThinkResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "response": "<think>analyzing routes and schemas carefully</think>\n[FILE: app.py]\nprint('hi')\n",
+                        "prompt_eval_count": 40,
+                        "eval_count": 25,
+                    }
+                ).encode("utf-8")
+
+        qwen_client = LocalOllamaClient(model="qwen4:35b-a3b")
+        with mock.patch("urllib.request.urlopen", return_value=_FakeThinkResp()):
+            out = qwen_client.generate("write app.py", think="medium")
+        self.assertNotIn("<think>", out)
+        self.assertIn("[FILE: app.py]", out)
+        self.assertIsNotNone(qwen_client.last_usage)
+        assert qwen_client.last_usage is not None
+        self.assertGreater(qwen_client.last_usage.thinking_tokens, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

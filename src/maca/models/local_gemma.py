@@ -40,7 +40,38 @@ _OLLAMA_THINKING_BLOCK_RE = re.compile(
     r"^\s*Thinking\.\.\.\s*\n.*?\n\.\.\.done thinking\.\s*\n?",
     re.DOTALL,
 )
+_INLINE_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_TAG_RE = re.compile(r"^\s*<think>(.*)$", re.IGNORECASE | re.DOTALL)
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _extract_inline_think_blocks(raw_text: str) -> Tuple[str, List[str]]:
+    """Strip inline ``<think>...</think>`` reasoning blocks emitted by Qwen/Phi/DeepSeek models.
+
+    Returns ``(clean_text, extracted_thoughts)`` so reasoning traces never leak into
+    structured JSON control responses or generated code blocks while still counting
+    toward ``ModelUsage.thinking_tokens``.
+    """
+    if not raw_text or "<think>" not in raw_text.lower():
+        return raw_text, []
+
+    thoughts: List[str] = []
+
+    def _collect(match: re.Match[str]) -> str:
+        inner = match.group(1).strip()
+        if inner:
+            thoughts.append(inner)
+        return ""
+
+    cleaned = _INLINE_THINK_TAG_RE.sub(_collect, raw_text)
+    if "<think>" in cleaned.lower():
+        unclosed = _UNCLOSED_THINK_TAG_RE.match(cleaned)
+        if unclosed:
+            inner = unclosed.group(1).strip()
+            if inner:
+                thoughts.append(inner)
+            cleaned = ""
+    return cleaned.strip(), thoughts
 
 
 @dataclass
@@ -519,6 +550,9 @@ class LocalOllamaClient:
                 text, metrics, thinking_parts = self._post_generate_with_metrics(
                     payload, state.timeout
                 )
+            text, inline_thoughts = _extract_inline_think_blocks(text)
+            if inline_thoughts:
+                thinking_parts = [*thinking_parts, *inline_thoughts]
             self.last_usage = _extract_ollama_usage(
                 metrics,
                 thinking_parts,
