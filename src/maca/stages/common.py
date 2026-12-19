@@ -58,11 +58,19 @@ def build_missing_steps_nudge(feedback: str) -> str:
 
 
 def build_review_revision_nudge(reviewer_response: str) -> str:
-    """Build the nudge prompt asking the Coder to address Reviewer findings."""
+    """Build the nudge prompt asking the Coder to address Reviewer findings (or rebut wrong ones)."""
     return (
         "The Reviewer has audited your code and raised issues / corrections. "
         f"Here is the Reviewer's report:\n\n{reviewer_response}\n\n"
-        "Please address all these issues and output the complete updated files."
+        "Please address all valid issues and output the complete updated `[FILE: path]` blocks.\n"
+        "If you believe a specific Reviewer finding is factually wrong (contradicted by official "
+        "documentation or passing compiler/QA tests), do NOT break working code to satisfy it — "
+        "still fix all valid findings and append a structured rebuttal block for each disputed finding:\n"
+        "[REBUTTAL: <file or topic>]\n"
+        "Finding: <exact Reviewer finding being disputed>\n"
+        "Reason: <concise technical explanation>\n"
+        "Evidence: <official documentation URL(s) and/or passing build/test proof>\n"
+        "[/REBUTTAL]"
     )
 
 

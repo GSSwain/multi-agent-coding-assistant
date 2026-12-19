@@ -1,8 +1,15 @@
 from typing import Any, Dict, List, Optional
 
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.research_trace import format_research_context
-from maca.schemas import ReviewInput, ReviewOutput, parse_json_model
+from maca.schemas import (
+    RebuttalRoundInput,
+    RebuttalRoundResponse,
+    RebuttalStance,
+    ReviewInput,
+    ReviewOutput,
+    parse_json_model,
+)
 from maca.todo import write_todo_file
 
 
@@ -33,7 +40,10 @@ class ReviewerAgent(BaseAgent):
             "6. Build Completeness: For bootstrapped projects, verify all required build and wrapper files are present.\n"
             "7. Automated Test Quality & Coverage (MANDATORY): Audit BOTH production source code AND automated test code together. "
             "Verify that tests meaningfully exercise requirements, error paths, and edge cases from the specification. "
-            "REJECT missing tests, trivial/no-op assertions (`assert True`), skipped/disabled tests, or tests that mock away the core behavior under test.\n\n"
+            "REJECT missing tests, trivial/no-op assertions (`assert True`), skipped/disabled tests, or tests that mock away the core behavior under test.\n"
+            "8. Resolved Review Disputes (BINDING): If `[Resolved Review Disputes (BINDING)]` appears in the prompt, "
+            "strictly honor every WITHDRAWN ruling — NEVER repeat or reject code for a finding already withdrawn by "
+            "official documentation, Researcher tie-breaker, or User decision.\n\n"
             "OUTPUT FORMAT (JSON ONLY):\n"
             'Return ONLY valid JSON matching `{"approved": true|false, "summary": "...", "findings": [{"severity": "CRITICAL|MAJOR|MINOR|SUGGESTION", "file": "...", "summary": "...", "suggestion": "..."}]}`.\n'
             "- Set `approved: true` and `findings: []` if the code and tests are clean, correct, and complete.\n"
@@ -108,6 +118,7 @@ class ReviewerAgent(BaseAgent):
         plan_or_spec: Optional[str] = None,
         file_blocks: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         qa_report: Optional[Dict[str, Any]] = None,
+        resolved_disputes: str = "",
     ) -> str:
         history_context = self._format_history(history)
         review_files = {
@@ -140,8 +151,10 @@ class ReviewerAgent(BaseAgent):
             "\n\nGenerated Files Manifest:\n" + "\n".join(manifest_lines) if manifest_lines else ""
         )
 
+        disputes_block = f"\n\n{resolved_disputes.strip()}" if resolved_disputes.strip() else ""
+
         return (
-            f"User Task: {task_description}{history_context}{spec_context}{qa_context}{manifest_block}\n\n"
+            f"User Task: {task_description}{history_context}{spec_context}{qa_context}{disputes_block}{manifest_block}\n\n"
             f"Generated Files to Review (Source + Automated Tests):\n{files_context}"
             f"{blocks_context}\n\n"
             "Please review BOTH the production source code and automated test code for correctness, "
@@ -158,6 +171,7 @@ class ReviewerAgent(BaseAgent):
         file_blocks: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         task_name: Optional[str] = None,
         qa_report: Optional[Dict[str, Any]] = None,
+        resolved_disputes: str = "",
     ) -> str:
         self._record_agent_run()
         research_trace = self.consult_researcher(
@@ -177,6 +191,7 @@ class ReviewerAgent(BaseAgent):
             plan_or_spec=plan_or_spec,
             file_blocks=file_blocks,
             qa_report=qa_report,
+            resolved_disputes=resolved_disputes,
         )
         research_context = (
             format_research_context(research_trace) if research_trace is not None else ""
@@ -191,6 +206,7 @@ class ReviewerAgent(BaseAgent):
             file_blocks=dict(file_blocks or {}),
             qa_report=dict(qa_report) if qa_report else None,
             research_context=research_context,
+            resolved_disputes=resolved_disputes,
         )
         parsed_review, raw_response = self._generate_structured(
             input_schema=ReviewInput,
@@ -264,3 +280,82 @@ class ReviewerAgent(BaseAgent):
         if "REVISIONS_REQUESTED" in upper or "NOT APPROVED" in upper:
             return False
         return "APPROVED" in upper
+
+    def evaluate_rebuttal_round(
+        self,
+        *,
+        topic: str,
+        finding: str,
+        round_number: int,
+        max_rounds: int,
+        transcript: List[Dict[str, Any]],
+        official_evidence: str = "",
+        qa_evidence: str = "",
+        generated_files: Optional[Dict[str, str]] = None,
+        task_description: str = "",
+    ) -> RebuttalRoundResponse:
+        """Collaboratively evaluate a Coder rebuttal backed by official docs and QA proof."""
+        self._record_agent_run()
+        system_instruction = apply_grounding_policy(
+            "You are the Senior Reviewer Agent participating in a collaborative, evidence-based "
+            "review discussion with the Coder Agent.\n"
+            "- Examine the Coder's rebuttal, official documentation, and passing compiler/QA report "
+            "objectively.\n"
+            "- If official documentation and passing compiler/test proof contradict your prior "
+            'finding, return `stance: "CONCEDE"` with `requires_code_change: false` to withdraw it.\n'
+            "- If the finding still holds based on verified evidence or concrete defects, return "
+            '`stance: "MAINTAIN"` with `requires_code_change: true` and explain clearly why.\n'
+            'Respond ONLY with JSON matching `{"stance": "CONCEDE|MAINTAIN", "reasoning": "...", '
+            '"evidence_urls": [...], "requires_code_change": true|false}`.'
+        )
+        history_lines = "\n".join(
+            f"- Round {t.get('round', 0)} ({t.get('speaker', '?')} | {t.get('stance', '')}): "
+            f"{t.get('reasoning', '')}"
+            for t in transcript
+        )
+        prompt = (
+            f"Disputed Topic: {topic}\n"
+            f"Your Prior Finding: {finding}\n"
+            f"Round: {round_number} of {max_rounds}\n\n"
+            f"Discussion So Far:\n{history_lines or '- none'}\n\n"
+            + (
+                f"Official Documentation Evidence:\n{official_evidence}\n\n"
+                if official_evidence
+                else ""
+            )
+            + (f"QA / Compiler Proof:\n{qa_evidence}\n\n" if qa_evidence else "")
+            + "Decide objectively whether to CONCEDE (withdraw the finding) or MAINTAIN it."
+        )
+        round_in = RebuttalRoundInput(
+            topic=topic,
+            finding=finding,
+            round_number=round_number,
+            max_rounds=max_rounds,
+            transcript=list(transcript),
+            official_evidence=official_evidence,
+            qa_evidence=qa_evidence,
+        )
+        parsed, raw = self._generate_structured(
+            input_schema=RebuttalRoundInput,
+            output_schema=RebuttalRoundResponse,
+            input_data=round_in,
+            system_instruction=system_instruction,
+            rendered_prompt=prompt,
+            phase="review",
+            attempt=round_number,
+        )
+        if parsed is not None:
+            return parsed
+        fallback = parse_json_model(raw, RebuttalRoundResponse)
+        if fallback is not None:
+            return fallback
+        stance: RebuttalStance = (
+            "CONCEDE"
+            if any(k in (raw or "").upper() for k in ("CONCEDE", "WITHDRAW"))
+            else "MAINTAIN"
+        )
+        return RebuttalRoundResponse(
+            stance=stance,
+            reasoning=(raw or "").strip()[:400],
+            requires_code_change=(stance != "CONCEDE"),
+        )

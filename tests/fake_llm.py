@@ -373,7 +373,11 @@ if __name__ == "__main__":
     if "code completion verifier" in sys_lower or "completely implemented" in prompt_lower:
         return json.dumps({"done": True, "missing": []})
 
-    if "researcher" in sys_lower:
+    if (
+        "researcher" in sys_lower
+        and "senior reviewer agent" not in sys_lower
+        and "coder agent" not in sys_lower
+    ):
         return (
             "- Verified against official documentation and detected repository tech stack.\n"
             "- Use current stable LTS versions and idiomatic project layout.\n"

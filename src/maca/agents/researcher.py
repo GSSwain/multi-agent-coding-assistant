@@ -1489,3 +1489,113 @@ class ResearcherAgent(BaseAgent):
         )
         record_research_trace(self.repo_path, task_name, trace)
         return trace
+
+    def arbitrate_review_dispute(
+        self,
+        *,
+        topic: str,
+        finding: str,
+        coder_reason: str,
+        transcript: List[Dict[str, Any]],
+        official_evidence: str = "",
+        qa_evidence: str = "",
+        tech_context: Optional[Dict[str, Any]] = None,
+        task_name: Optional[str] = None,
+    ) -> Any:
+        """Act as authoritative tie-breaker after max Coder <-> Reviewer discussion rounds."""
+        from maca.schemas import (
+            ResearcherArbiterInput,
+            ResearcherArbiterVerdict,
+            parse_json_model,
+        )
+
+        self._record_agent_run()
+        start = time.monotonic()
+        tech_stack: Dict[str, str] = {}
+        if isinstance(tech_context, dict):
+            for key in ("language", "framework", "build_tool"):
+                val = str(tech_context.get(key) or "").strip()
+                if val:
+                    tech_stack[key] = val
+
+        sources = search_authoritative_sources(
+            f"{topic} {finding} {coder_reason}",
+            tech_stack=tech_stack or None,
+            web_tool=self.web_tool,
+        )
+        source_urls = [str(s.get("url") or "").strip() for s in sources if s.get("url")]
+        sources_block = "\n".join(
+            f"- {s.get('title', 'Official Docs')}: {s.get('url', '')}" for s in sources[:8]
+        )
+
+        history_lines = "\n".join(
+            f"- Round {t.get('round', 0)} ({t.get('speaker', '?')} | {t.get('stance', '')}): "
+            f"{t.get('reasoning', '')}"
+            for t in transcript
+        )
+        system_instruction = apply_grounding_policy(
+            "You are the authoritative Technical Researcher Arbiter in MACA.\n"
+            "Coder and Reviewer reached the maximum collaborative rounds on a disputed finding.\n"
+            "RULES:\n"
+            '1. Issue `conclusive: true` with `ruling: "WITHDRAW_FINDING"` ONLY when official '
+            "documentation and/or passing compiler/QA proof clearly prove the Reviewer finding is wrong.\n"
+            '2. Issue `conclusive: true` with `ruling: "UPHOLD_FINDING"` ONLY when official '
+            "documentation or specs clearly prove the Coder must fix the code.\n"
+            "3. If official sources are insufficient, ambiguous, or missing to decide with confidence, "
+            'set `conclusive: false` and `ruling: "INCONCLUSIVE"` so MACA asks the user for help.\n'
+            'Respond ONLY with JSON matching `{"conclusive": true|false, '
+            '"ruling": "WITHDRAW_FINDING|UPHOLD_FINDING|INCONCLUSIVE", "summary": "...", '
+            '"evidence_urls": [...], "recommended_action": "..."}`.'
+        )
+        prompt = (
+            f"Disputed Topic: {topic}\n"
+            f"Reviewer Finding: {finding}\n"
+            f"Coder Rebuttal: {coder_reason}\n\n"
+            f"Collaborative Discussion Transcript:\n{history_lines or '- none'}\n\n"
+            + (f"Prior Official Evidence:\n{official_evidence}\n\n" if official_evidence else "")
+            + (f"Authoritative Sources Found:\n{sources_block}\n\n" if sources_block else "")
+            + (f"QA / Compiler Proof:\n{qa_evidence}\n\n" if qa_evidence else "")
+            + "Return a strict JSON arbitration verdict."
+        )
+        arb_in = ResearcherArbiterInput(
+            topic=topic,
+            finding=finding,
+            coder_reason=coder_reason,
+            transcript=list(transcript),
+            official_evidence=official_evidence,
+            qa_evidence=qa_evidence,
+        )
+        parsed, raw = self._generate_structured(
+            input_schema=ResearcherArbiterInput,
+            output_schema=ResearcherArbiterVerdict,
+            input_data=arb_in,
+            system_instruction=system_instruction,
+            rendered_prompt=prompt,
+            phase="research",
+        )
+        verdict = parsed or parse_json_model(raw, ResearcherArbiterVerdict)
+        if verdict is None:
+            verdict = ResearcherArbiterVerdict(
+                conclusive=False,
+                ruling="INCONCLUSIVE",
+                summary=(raw or "Researcher arbiter returned inconclusive output.").strip()[:400],
+                evidence_urls=source_urls[:4],
+            )
+        elif not verdict.evidence_urls and source_urls:
+            verdict.evidence_urls = source_urls[:4]
+        if not verdict.conclusive:
+            verdict.ruling = "INCONCLUSIVE"
+
+        _, _, is_local_arb = get_client_model_info(self.model_client)
+        trace = A2AResearchTrace.create(
+            caller_agent="ReviewRebuttal",
+            stage="review_arbitration",
+            model_backend="local" if is_local_arb else "cloud",
+            query=f"Arbitrate review dispute on {topic}: {finding}",
+            tech_stack=tech_stack,
+            sources=sources,
+            feedback=f"{verdict.ruling} (conclusive={verdict.conclusive}): {verdict.summary}",
+            duration_ms=int((time.monotonic() - start) * 1000),
+        )
+        record_research_trace(self.repo_path, task_name, trace)
+        return verdict

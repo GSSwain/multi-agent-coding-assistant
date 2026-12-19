@@ -75,7 +75,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 | **Stage 0: Intake, Resume & Routing** | Workspace Permission Gate, `IntentClassifier`, `TaskStore`, `TaskClassifierAgent`, `ModelRouter`, `BackendHealthService`, `LocalModelSelector` | [Stage 0](docs/architecture.md#stage-0-intake-resume-and-model-routing) |
 | **Stage 1: Planning & Specification** | `TechDiscoveryAgent`, `ClarifierAgent`, `ResearcherAgent`, `RepoSummarizer`, `PlannerAgent`, `SpecAgent`, `QAEngineerAgent` (test plan), Spec Approval Gate | [Stage 1](docs/architecture.md#stage-1-planning-and-specification-planningstage) |
 | **Stage 2: Coding, Verification & QA Gate** | `TaskDAG` (`maca.task_dag`), `SimpleCoderAgent` / `SpecCoderAgent`, `CodeCompletionVerifierAgent`, `QAEngineerAgent`, `test_runner` (isolated compile/build/test), `ResearcherAgent` | [Stage 2](docs/architecture.md#stage-2-coding-verification-and-qa-buildtest-gate-codingstage--qastage) |
-| **Stage 3: Review & Promotion** | Pre-Review Staging, `ReviewerAgent`, `ResearcherAgent`, Coder Revision Loop, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
+| **Stage 3: Review & Promotion** | Pre-Review Staging, `ReviewerAgent`, Collaborative Rebuttal & `ResearcherAgent` Tie-Breaker (`maca.review_rebuttal`), Coder Revision Loop, `WorkspaceManager` (`.maca/<task>/staging/` & atomic promotion), `TaskStore` | [Stage 3](docs/architecture.md#stage-3-pre-review-staging-audit-and-workspace-promotion-reviewstage) |
 
 ---
 

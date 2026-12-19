@@ -323,6 +323,7 @@ class ReviewInput(BaseModel):
     file_blocks: Dict[str, Any] = Field(default_factory=dict)
     qa_report: Optional[Dict[str, Any]] = None
     research_context: str = ""
+    resolved_disputes: str = ""
 
 
 class ReviewOutput(BaseModel):
@@ -336,6 +337,118 @@ class ReviewOutput(BaseModel):
         default_factory=list,
         description="Structured list of issues to fix when approved is false.",
     )
+
+
+RebuttalStance = Literal["CONCEDE", "MAINTAIN"]
+ArbiterRuling = Literal["WITHDRAW_FINDING", "UPHOLD_FINDING", "INCONCLUSIVE"]
+
+
+class ReviewRebuttal(BaseModel):
+    """A Reviewer finding disputed by Coder with official docs and/or QA proof."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    topic: str = Field(..., description="Short identifier or file path for the disputed finding.")
+    file: str = Field(default="", description="Target file path referenced by the finding.")
+    finding: str = Field(..., description="Summary of the Reviewer finding being disputed.")
+    reason: str = Field(..., description="Technical explanation of why the finding is inaccurate.")
+    evidence_urls: List[str] = Field(
+        default_factory=list,
+        description="Official documentation URLs supporting the rebuttal.",
+    )
+    qa_evidence: str = Field(
+        default="",
+        description="Passing compiler/build/QA test proof contradicting the finding.",
+    )
+
+
+class RebuttalRoundInput(BaseModel):
+    """Structured input for a single collaborative Coder <-> Reviewer rebuttal turn."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    topic: str
+    finding: str
+    round_number: int = 1
+    max_rounds: int = 5
+    transcript: List[Dict[str, Any]] = Field(default_factory=list)
+    official_evidence: str = ""
+    qa_evidence: str = ""
+
+
+class RebuttalRoundResponse(BaseModel):
+    """Structured response for a single Coder or Reviewer collaborative discussion turn."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    stance: RebuttalStance = Field(
+        ...,
+        description="CONCEDE to accept the other agent's position, or MAINTAIN to continue.",
+    )
+    reasoning: str = Field(default="", description="Concise technical argument backed by evidence.")
+    evidence_urls: List[str] = Field(
+        default_factory=list,
+        description="Authoritative URLs cited in this round.",
+    )
+    requires_code_change: bool = Field(
+        default=False,
+        description="True if the agent believes code changes are still needed.",
+    )
+
+    @field_validator("stance", mode="before")
+    @classmethod
+    def _coerce_stance(cls, value: Any) -> str:
+        raw = str(value or "").strip().upper()
+        if raw in ("CONCEDE", "WITHDRAW", "ACCEPT", "AGREE", "DROP"):
+            return "CONCEDE"
+        return "MAINTAIN"
+
+
+class ResearcherArbiterInput(BaseModel):
+    """Structured input for ResearcherAgent acting as tie-breaker on a review dispute."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    topic: str
+    finding: str
+    coder_reason: str
+    transcript: List[Dict[str, Any]] = Field(default_factory=list)
+    official_evidence: str = ""
+    qa_evidence: str = ""
+
+
+class ResearcherArbiterVerdict(BaseModel):
+    """Binding Researcher ruling after max collaborative rounds (or INCONCLUSIVE for HITL)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    conclusive: bool = Field(
+        default=False,
+        description="True only when official docs/registries conclusively settle the dispute.",
+    )
+    ruling: ArbiterRuling = Field(
+        default="INCONCLUSIVE",
+        description="WITHDRAW_FINDING, UPHOLD_FINDING, or INCONCLUSIVE.",
+    )
+    summary: str = Field(default="", description="Concise justification grounded in official docs.")
+    evidence_urls: List[str] = Field(
+        default_factory=list,
+        description="Official documentation URLs supporting the ruling.",
+    )
+    recommended_action: str = Field(
+        default="",
+        description="Concrete instruction for Coder/Reviewer when conclusive.",
+    )
+
+    @field_validator("ruling", mode="before")
+    @classmethod
+    def _coerce_ruling(cls, value: Any) -> str:
+        raw = str(value or "").strip().upper().replace(" ", "_")
+        if "WITHDRAW" in raw or "CODER" in raw or "DISMISS" in raw:
+            return "WITHDRAW_FINDING"
+        if "UPHOLD" in raw or "REVIEWER" in raw or "FIX" in raw:
+            return "UPHOLD_FINDING"
+        return "INCONCLUSIVE"
 
 
 # ---------------------------------------------------------------------------

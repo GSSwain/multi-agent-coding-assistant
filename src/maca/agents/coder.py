@@ -1,7 +1,13 @@
 from typing import Any, Dict, List, Optional
 
-from maca.agents.base import BaseAgent
+from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.research_trace import format_research_context
+from maca.schemas import (
+    RebuttalRoundInput,
+    RebuttalRoundResponse,
+    RebuttalStance,
+    parse_json_model,
+)
 from maca.todo import format_compact_todo, init_todo_file, update_todo_progress
 
 
@@ -205,6 +211,80 @@ class BaseCoderAgent(BaseAgent):
             update_todo_progress(self.repo_path, task_name, "coder", generated_files=parsed)
 
         return response
+
+    def evaluate_rebuttal_round(
+        self,
+        *,
+        topic: str,
+        finding: str,
+        round_number: int,
+        max_rounds: int,
+        transcript: List[Dict[str, Any]],
+        official_evidence: str = "",
+        qa_evidence: str = "",
+        generated_files: Optional[Dict[str, str]] = None,
+        task_description: str = "",
+    ) -> RebuttalRoundResponse:
+        """Respond collaboratively to a Reviewer counter-argument on a disputed finding."""
+        self._record_agent_run()
+        system_instruction = apply_grounding_policy(
+            "You are the Coder Agent participating in a collaborative, evidence-based review "
+            "discussion with the Reviewer Agent.\n"
+            "- Rely ONLY on official documentation and verified compiler/QA test evidence.\n"
+            "- If the Reviewer's counter-argument or official documentation proves the finding is "
+            'valid, return `stance: "CONCEDE"` with `requires_code_change: true`.\n'
+            "- If official docs and passing compiler/test proof show the finding is inaccurate, "
+            'return `stance: "MAINTAIN"` with concise technical reasoning and official URLs.\n'
+            'Respond ONLY with JSON matching `{"stance": "CONCEDE|MAINTAIN", "reasoning": "...", '
+            '"evidence_urls": [...], "requires_code_change": true|false}`.'
+        )
+        history_lines = "\n".join(
+            f"- Round {t.get('round', 0)} ({t.get('speaker', '?')} | {t.get('stance', '')}): "
+            f"{t.get('reasoning', '')}"
+            for t in transcript
+        )
+        prompt = (
+            f"Disputed Topic: {topic}\n"
+            f"Reviewer Finding: {finding}\n"
+            f"Round: {round_number} of {max_rounds}\n\n"
+            f"Discussion So Far:\n{history_lines or '- none'}\n\n"
+            + (
+                f"Official Documentation Evidence:\n{official_evidence}\n\n"
+                if official_evidence
+                else ""
+            )
+            + (f"QA / Compiler Proof:\n{qa_evidence}\n\n" if qa_evidence else "")
+            + "Decide collaboratively whether to CONCEDE (and apply the fix) or MAINTAIN your rebuttal."
+        )
+        round_in = RebuttalRoundInput(
+            topic=topic,
+            finding=finding,
+            round_number=round_number,
+            max_rounds=max_rounds,
+            transcript=list(transcript),
+            official_evidence=official_evidence,
+            qa_evidence=qa_evidence,
+        )
+        parsed, raw = self._generate_structured(
+            input_schema=RebuttalRoundInput,
+            output_schema=RebuttalRoundResponse,
+            input_data=round_in,
+            system_instruction=system_instruction,
+            rendered_prompt=prompt,
+            phase="fix",
+            attempt=round_number,
+        )
+        if parsed is not None:
+            return parsed
+        fallback = parse_json_model(raw, RebuttalRoundResponse)
+        if fallback is not None:
+            return fallback
+        stance: RebuttalStance = "CONCEDE" if "CONCEDE" in (raw or "").upper() else "MAINTAIN"
+        return RebuttalRoundResponse(
+            stance=stance,
+            reasoning=(raw or "").strip()[:400],
+            requires_code_change=(stance == "CONCEDE"),
+        )
 
     def compute_file_blocks(
         self, files: Dict[str, str], repo_files_content: Optional[Dict[str, str]] = None

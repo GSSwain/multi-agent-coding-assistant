@@ -17,6 +17,14 @@ from maca import maca_config as config
 from maca.context import TaskContext, bind_task_context
 from maca.models.router import ModelRouter
 from maca.permissions import grant_workspace_permission, has_workspace_permission
+from maca.review_rebuttal import (
+    DisputeResolution,
+    apply_user_dispute_decision,
+    format_resolved_disputes_for_reviewer,
+    format_upheld_disputes_for_coder,
+    parse_review_rebuttals,
+    resolve_single_dispute,
+)
 from maca.rich_compat import Console
 from maca.stages.coding import CodingStage
 from maca.stages.common import (
@@ -386,6 +394,8 @@ def classify_and_route_node(ctx: Context):
         if isinstance(prior_tc_raw, dict):
             if prior_tc_raw.get("auto_recoveries"):
                 tc.auto_recoveries = list(prior_tc_raw["auto_recoveries"])
+            if prior_tc_raw.get("review_disputes") and not tc.review_disputes:
+                tc.review_disputes = list(prior_tc_raw["review_disputes"])
             if prior_tc_raw.get("model_calls") and not tc.model_calls:
                 tc.model_calls = list(prior_tc_raw["model_calls"])
                 tc.agent_runs = dict(prior_tc_raw.get("agent_runs") or {})
@@ -1810,14 +1820,25 @@ def reviewer_node(ctx: Context):
                 "[bold yellow]Reviewer Agent is auditing the generated code line blocks...",
                 spinner="dots",
             ):
+                prior_disputes = [
+                    DisputeResolution.from_dict(d)
+                    for d in (ctx.state.get("review_disputes") or [])
+                    if isinstance(d, dict)
+                ]
+                resolved_disputes_text = format_resolved_disputes_for_reviewer(prior_disputes)
+                reviewer_kwargs: Dict[str, Any] = {
+                    "client": client,
+                    "task_description": tc.task,
+                    "spec": spec,
+                    "generated_files": generated_files,
+                    "file_blocks": file_blocks,
+                    "model_name": model_name,
+                    "task_context": tc,
+                }
+                if resolved_disputes_text:
+                    reviewer_kwargs["resolved_disputes"] = resolved_disputes_text
                 reviewer_response, is_approved, reviewed_files = rt.review_stage.run_reviewer_step(
-                    client=client,
-                    task_description=tc.task,
-                    spec=spec,
-                    generated_files=generated_files,
-                    file_blocks=file_blocks,
-                    model_name=model_name,
-                    task_context=tc,
+                    **reviewer_kwargs
                 )
             rev_tracker.status = "approved" if is_approved else "revisions_requested"
 
@@ -1928,6 +1949,112 @@ def coder_revision_node(ctx: Context):
                 deleted_files=deleted_files,
             )
             rev_fix_tracker.status = "completed"
+
+            # Resolve any structured [REBUTTAL] blocks emitted by Coder alongside its fixes
+            raw_coder_resp = str(getattr(rt.coding_stage, "last_coder_response", "") or "")
+            rebuttals = parse_review_rebuttals(raw_coder_resp)
+            new_resolutions: List[DisputeResolution] = []
+            if rebuttals:
+                from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
+                from maca.agents.researcher import ResearcherAgent
+                from maca.agents.reviewer import ReviewerAgent
+                from maca.stages.common import _get_orch_attr
+
+                coder_cls = (
+                    _get_orch_attr("SimpleCoderAgent", SimpleCoderAgent)
+                    if coder_type == "SIMPLE"
+                    else _get_orch_attr("SpecCoderAgent", SpecCoderAgent)
+                )
+                rev_cls = _get_orch_attr("ReviewerAgent", ReviewerAgent)
+                res_cls = _get_orch_attr("ResearcherAgent", ResearcherAgent)
+                debate_coder = coder_cls(
+                    "SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder",
+                    client,
+                    repo_path=rt.orchestrator.repo_path,
+                    allowed_directory=rt.orchestrator.allowed_directory,
+                )
+                debate_reviewer = rev_cls(
+                    client,
+                    repo_path=rt.orchestrator.repo_path,
+                    allowed_directory=rt.orchestrator.allowed_directory,
+                )
+                debate_researcher = res_cls(
+                    client,
+                    repo_path=rt.orchestrator.repo_path,
+                    allowed_directory=rt.orchestrator.allowed_directory,
+                )
+                for reb in rebuttals:
+                    res = resolve_single_dispute(
+                        reb,
+                        coder_agent=debate_coder,
+                        reviewer_agent=debate_reviewer,
+                        researcher_agent=debate_researcher,
+                        task_description=effective_task,
+                        generated_files=generated_files,
+                        qa_report=tc.qa_report or None,
+                        tech_context=tc.tech_context or None,
+                        task_name=tc.task_name,
+                    )
+                    if res.needs_user_decision and not bool(ctx.state.get("interactive", True)):
+                        res.outcome = "UNRESOLVED_NON_INTERACTIVE"
+                        res.summary = (
+                            f"{res.summary} (Non-interactive mode: recorded unresolved without guessing.)"
+                        ).strip()
+                    new_resolutions.append(res)
+
+                existing_disputes = list(ctx.state.get("review_disputes") or [])
+                existing_disputes.extend(r.to_dict() for r in new_resolutions)
+                ctx.state["review_disputes"] = existing_disputes
+                tc.review_disputes = list(existing_disputes)
+                if tc.task_name and not config.SANDBOX_READ_ONLY:
+                    rt.orchestrator.workspace.record_task_progress(
+                        tc.task_name,
+                        "review_rebuttal",
+                        {
+                            "status": "RESOLVED"
+                            if not any(r.needs_user_decision for r in new_resolutions)
+                            else "AWAITING_USER",
+                            "disputes": [r.to_dict() for r in new_resolutions],
+                        },
+                        task_description=tc.task,
+                    )
+
+            pending_hitl = [r for r in new_resolutions if r.needs_user_decision]
+            if pending_hitl:
+                ctx.state["file_blocks"] = updated_blocks
+                ctx.state["generated_files"] = generated_files
+                ctx.state["deleted_files"] = deleted_files
+                ctx.state["pending_review_disputes"] = [r.to_dict() for r in pending_hitl]
+                _save_task_context(ctx, tc)
+                _sync_checkpoint(ctx, rt, stage="reviewed", tc=tc)
+                yield Event(
+                    actions=EventActions(route="hitl"),
+                    output={"stage": "review_dispute_hitl", "pending": len(pending_hitl)},
+                )
+                return
+
+            upheld_nudge = format_upheld_disputes_for_coder(new_resolutions)
+            if upheld_nudge:
+                updated_blocks = rt.coding_stage.nudge_coder(
+                    coder_type=coder_type,
+                    task_description=effective_task,
+                    plan=plan,
+                    spec=spec,
+                    generated_files=generated_files,
+                    file_blocks=updated_blocks,
+                    repo_files_content=repo_files_content,
+                    feedback_text=upheld_nudge,
+                    nudge_prompt=upheld_nudge,
+                    client=client,
+                    model_name=model_name,
+                    task_context=tc,
+                    banner="[bold yellow]Applying fixes for upheld review findings...[/bold yellow]",
+                    spinner_text="[bold yellow]Coder Agent is applying upheld review fixes...",
+                    summary_label="apply upheld review findings",
+                    attempt=rev_attempt + 1,
+                    deleted_files=deleted_files,
+                )
+
         ctx.state["file_blocks"] = updated_blocks
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
@@ -1943,7 +2070,124 @@ def coder_revision_node(ctx: Context):
         ctx.state["qa_last_coder_failure_sig"] = ""
         _save_task_context(ctx, tc)
         _sync_checkpoint(ctx, rt, stage="reviewed", tc=tc)
-        return {"stage": "revised", "files": sorted(generated_files.keys())}
+        yield Event(
+            actions=EventActions(route="qa"),
+            output={"stage": "revised", "files": sorted(generated_files.keys())},
+        )
+
+
+@node(name="review_dispute_hitl", rerun_on_resume=True)
+def review_dispute_hitl_node(ctx: Context):
+    """Stage 3c-HITL: Ask the user to settle an inconclusive Coder <-> Reviewer dispute."""
+    rt = _get_or_create_runtime(ctx)
+    tc = _load_task_context(ctx, rt)
+    pending_raw: List[Dict[str, Any]] = list(ctx.state.get("pending_review_disputes") or [])
+    if not pending_raw:
+        return {"stage": "review_dispute_resolved"}
+
+    dispute = DisputeResolution.from_dict(pending_raw[0])
+    resume_ans = _extract_resume_text(ctx)
+    if resume_ans is not None:
+        resolved = apply_user_dispute_decision(dispute, resume_ans)
+        all_disputes: List[Dict[str, Any]] = list(ctx.state.get("review_disputes") or [])
+        replaced = False
+        for idx, item in enumerate(all_disputes):
+            if (
+                isinstance(item, dict)
+                and item.get("topic") == resolved.topic
+                and item.get("outcome") == "NEEDS_USER_DECISION"
+            ):
+                all_disputes[idx] = resolved.to_dict()
+                replaced = True
+                break
+        if not replaced:
+            all_disputes.append(resolved.to_dict())
+        ctx.state["review_disputes"] = all_disputes
+        tc.review_disputes = list(all_disputes)
+        ctx.state["pending_review_disputes"] = pending_raw[1:]
+
+        if tc.task_name and not config.SANDBOX_READ_ONLY:
+            rt.orchestrator.workspace.record_task_progress(
+                tc.task_name,
+                "review_rebuttal_user_decision",
+                {
+                    "status": resolved.outcome,
+                    "topic": resolved.topic,
+                    "user_guidance": resolved.user_guidance,
+                    "summary": resolved.summary,
+                },
+                task_description=tc.task,
+            )
+
+        upheld_nudge = format_upheld_disputes_for_coder([resolved])
+        if upheld_nudge:
+            plan = str(ctx.state.get("plan") or "")
+            spec = str(ctx.state.get("spec") or plan)
+            coder_type = str(ctx.state.get("coder_type") or "SIMPLE")
+            generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
+            deleted_files: List[str] = list(ctx.state.get("deleted_files") or [])
+            file_blocks: Dict[str, Any] = dict(ctx.state.get("file_blocks") or {})
+            repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
+            model_name, client = _ensure_model_client(ctx, rt)
+            with tc.track_stage("stage_3_review"), bind_task_context(tc):
+                updated_blocks = rt.coding_stage.nudge_coder(
+                    coder_type=coder_type,
+                    task_description=format_bootstrap_task_description(
+                        tc.task,
+                        tc.bootstrap_config,
+                        include_root_layout=bool(tc.bootstrap_config),
+                        task_context=tc,
+                        role="code",
+                    ),
+                    plan=plan,
+                    spec=spec,
+                    generated_files=generated_files,
+                    file_blocks=file_blocks,
+                    repo_files_content=repo_files_content,
+                    feedback_text=upheld_nudge,
+                    nudge_prompt=upheld_nudge,
+                    client=client,
+                    model_name=model_name,
+                    task_context=tc,
+                    banner="[bold yellow]Applying user-directed fix for disputed review finding...[/bold yellow]",
+                    spinner_text="[bold yellow]Coder Agent is applying user-directed fix...",
+                    summary_label="apply user review decision",
+                    attempt=max(1, int(ctx.state.get("review_attempt", 1))) + 1,
+                    deleted_files=deleted_files,
+                )
+            ctx.state["file_blocks"] = updated_blocks
+            ctx.state["generated_files"] = generated_files
+            ctx.state["deleted_files"] = deleted_files
+
+        ctx.state["qa_attempt"] = 0
+        ctx.state["qa_allow_pre_revision"] = False
+        _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="reviewed", tc=tc)
+        return {"stage": "review_dispute_resolved", "outcome": resolved.outcome}
+
+    sources_hint = (
+        f" Sources checked: {', '.join(dispute.evidence_urls[:3])}."
+        if dispute.evidence_urls
+        else ""
+    )
+    yield RequestInput(
+        message=(
+            f"Coder and Reviewer could not agree on '{dispute.topic}' after {dispute.rounds_used} "
+            f"round(s), and Researcher found no conclusive official guidance.{sources_hint}\n"
+            f"Finding: {dispute.finding}\n"
+            f"Coder rebuttal: {dispute.coder_reason}\n"
+            "Enter 'withdraw' (keep Coder's code), 'uphold' (apply Reviewer's fix), "
+            "or custom instructions:"
+        ),
+        payload={
+            "kind": "review_dispute",
+            "topic": dispute.topic,
+            "finding": dispute.finding,
+            "coder_reason": dispute.coder_reason,
+            "evidence_urls": dispute.evidence_urls,
+        },
+        response_schema=None,
+    )
 
 
 @node(name="promote_and_finalize")
@@ -2115,7 +2359,13 @@ def create_maca_workflow(name: str = "maca_workflow") -> Workflow:
             ),
             Edge(from_node=stage_pre_review_node, to_node=reviewer_node),
             Edge(from_node=reviewer_node, to_node=coder_revision_node, route="revise"),
-            Edge(from_node=coder_revision_node, to_node=qa_test_node),
+            Edge(
+                from_node=coder_revision_node,
+                to_node=review_dispute_hitl_node,
+                route="hitl",
+            ),
+            Edge(from_node=coder_revision_node, to_node=qa_test_node, route="qa"),
+            Edge(from_node=review_dispute_hitl_node, to_node=qa_test_node),
             Edge(from_node=reviewer_node, to_node=promote_and_finalize_node, route="done"),
         ],
     )
