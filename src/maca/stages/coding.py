@@ -510,6 +510,7 @@ class CodingStage:
         model_override: Optional[str] = None,
         subtasks: Optional[List[SubTask]] = None,
         deleted_files: Optional[List[str]] = None,
+        on_subtask_complete: Optional[Any] = None,
     ) -> Tuple[Dict[str, str], Dict[str, Any], str]:
         """Execute spec sub-tasks sequentially in topological DAG order with per-subtask routing."""
         parsed = (
@@ -648,6 +649,8 @@ class CodingStage:
                 f"{subtask.id} ({subtask.title}) [{subtask.complexity} via {sub_model_name}]: {files_desc}"
             )
             task_context.subtask_executions = dag.to_progress_records()
+            if callable(on_subtask_complete):
+                on_subtask_complete(generated_files, file_blocks, task_context.subtask_executions)
 
         record_step_progress(
             self.orch,
