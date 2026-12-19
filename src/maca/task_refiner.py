@@ -12,6 +12,10 @@ from maca.schemas import TaskRefinementOutput
 InterruptAction = Literal["refine", "continue", "stop"]
 
 
+class TaskTerminatedInterrupt(KeyboardInterrupt):
+    """Raised on process termination signals (e.g. SIGTERM/SIGHUP) to save WIP and print resume hint without prompting."""
+
+
 @dataclass
 class WorkflowCheckpoint:
     """Live snapshot of an active workflow run, updated across nodes & DAG sub-tasks."""

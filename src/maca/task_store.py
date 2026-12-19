@@ -3,7 +3,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from maca import maca_config as config
 
@@ -139,6 +139,20 @@ class TaskStore:
         self._memory_tasks = remaining
         self._write_disk_tasks(remaining)
         return True
+
+    def list_tasks_page(
+        self, page: int = 1, page_size: int = 10
+    ) -> Tuple[List[Dict[str, Any]], int, int]:
+        """Return ``(page_items, total_count, total_pages)`` in reverse chronological order."""
+        tasks = self.load_tasks()
+        total = len(tasks)
+        if total == 0:
+            return [], 0, 0
+        eff_size = max(1, int(page_size))
+        total_pages = (total + eff_size - 1) // eff_size
+        eff_page = min(max(1, int(page)), total_pages)
+        start = (eff_page - 1) * eff_size
+        return tasks[start : start + eff_size], total, total_pages
 
     def get_recent_candidates(self, window_minutes: Optional[float] = None) -> List[Dict[str, Any]]:
         """Return the most recent task(s) within `window_minutes` of the latest task."""

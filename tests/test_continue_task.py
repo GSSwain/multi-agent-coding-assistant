@@ -5,10 +5,18 @@ from unittest import mock
 
 from maca import maca_config as config
 from maca.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
-from maca.main import handle_continue_intent
+from maca.main import (
+    _build_arg_parser,
+    _execute_task_prompt,
+    handle_continue_intent,
+    parse_interactive_command,
+    resume_task_by_id,
+)
 from maca.orchestrator import Orchestrator
+from maca.task_refiner import TaskTerminatedInterrupt
 from maca.task_store import TaskStore
 from maca.test_runner import BuildTestResult
+from tests.fake_llm import patch_fake_llm
 
 
 class ContinueTaskTests(unittest.TestCase):
@@ -98,14 +106,61 @@ class ContinueTaskTests(unittest.TestCase):
             resume_mock.assert_not_called()
             eval_mock.assert_not_called()
 
-    def test_handle_continue_intent_single_recent_task_confirmed_and_cancelled(self):
+    def test_intent_classifier_extracts_direct_conversation_ids(self):
+        classifier = IntentClassifier()
+        for prompt, expected_id in [
+            ("continue abc123def456", "abc123def456"),
+            ("resume 9f8e7d6c", "9f8e7d6c"),
+            ("continue task abc123def456", "abc123def456"),
+            ("resume session conv-42", "conv-42"),
+            ("continue conversation task_01", "task_01"),
+            ("resume id deadbeef", "deadbeef"),
+        ]:
+            out = classifier.identify_structured(prompt)
+            self.assertEqual(out.intent, INTENT_CONTINUE, msg=prompt)
+            self.assertEqual(out.target, expected_id, msg=prompt)
+            self.assertEqual(classifier.extract_continue_task_id(prompt), expected_id, msg=prompt)
+
+        for plain_continue in ["continue", "resume", "continue task", "resume previous task"]:
+            self.assertIsNone(
+                classifier.extract_continue_task_id(plain_continue), msg=plain_continue
+            )
+
+    def test_task_store_list_tasks_page_reverse_chronological(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = TaskStore(tmpdir)
+            for idx in range(1, 26):
+                # Spread tasks hours apart (much older than 5 minutes)
+                store.create_task(f"Task {idx}", complexity="SIMPLE", now_ts=1000.0 + idx * 3600.0)
+
+            p1, total, total_pages = store.list_tasks_page(page=1, page_size=10)
+            self.assertEqual(total, 25)
+            self.assertEqual(total_pages, 3)
+            self.assertEqual(len(p1), 10)
+            self.assertEqual(p1[0]["task_description"], "Task 25")
+            self.assertEqual(p1[-1]["task_description"], "Task 16")
+
+            p2, _, _ = store.list_tasks_page(page=2, page_size=10)
+            self.assertEqual(len(p2), 10)
+            self.assertEqual(p2[0]["task_description"], "Task 15")
+            self.assertEqual(p2[-1]["task_description"], "Task 6")
+
+            p3, _, _ = store.list_tasks_page(page=3, page_size=10)
+            self.assertEqual(len(p3), 5)
+            self.assertEqual(p3[0]["task_description"], "Task 5")
+            self.assertEqual(p3[-1]["task_description"], "Task 1")
+
+    def test_handle_continue_intent_lists_sessions_older_than_five_minutes_and_selects(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             orch = Orchestrator(tmpdir)
-            orch.task_store.create_task("Older task", complexity="SIMPLE", now_ts=1000.0)
-            latest = orch.task_store.create_task("Latest task", complexity="MEDIUM", now_ts=2000.0)
+            older = orch.task_store.create_task("Older task", complexity="SIMPLE", now_ts=1000.0)
+            latest = orch.task_store.create_task(
+                "Latest task", complexity="MEDIUM", now_ts=1000.0 + 7200.0
+            )
 
+            # Newest-first: 1 -> Latest task, 2 -> Older task (2 hours older, still selectable!)
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="y"),
+                mock.patch("maca.main.Prompt.ask", return_value="1"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
                 mock.patch.object(orch.evaluator, "evaluate") as eval_mock,
             ):
@@ -117,14 +172,156 @@ class ContinueTaskTests(unittest.TestCase):
             self.assertEqual(resume_mock.call_args[1]["model_override"], "gemini")
             eval_mock.assert_not_called()
 
+            # Select the 2-hour-old session directly (#2)
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="n"),
+                mock.patch("maca.main.Prompt.ask", return_value="2"),
+                mock.patch.object(orch, "resume_task") as resume_mock,
+            ):
+                resumed_older = handle_continue_intent(orch)
+
+            self.assertTrue(resumed_older)
+            self.assertEqual(resume_mock.call_args[0][0]["task_id"], older["task_id"])
+
+            with (
+                mock.patch("maca.main.Prompt.ask", return_value="cancel"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 resumed_cancelled = handle_continue_intent(orch)
 
             self.assertFalse(resumed_cancelled)
             resume_mock.assert_not_called()
+
+    def test_handle_continue_intent_pagination_ten_per_page_and_direct_id_selection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            created = []
+            for idx in range(1, 24):
+                created.append(
+                    orch.task_store.create_task(
+                        f"Conversation {idx}",
+                        complexity="MEDIUM",
+                        now_ts=1000.0 + idx * 600.0,
+                    )
+                )
+            # Reverse chronological order: #1 = Conversation 23, #12 = Conversation 12, #23 = Conversation 1
+            expected_12th = created[11]  # Conversation 12
+            oldest_conv = created[0]  # Conversation 1 (on page 3)
+
+            # Navigate page 1 -> next (page 2) -> prev (page 1) -> next (page 2) -> pick "12"
+            with (
+                mock.patch(
+                    "maca.main.Prompt.ask", side_effect=["n", "p", "next", "12"]
+                ) as ask_mock,
+                mock.patch.object(orch, "resume_task") as resume_mock,
+            ):
+                resumed = handle_continue_intent(orch)
+
+            self.assertTrue(resumed)
+            self.assertEqual(ask_mock.call_count, 4)
+            resume_mock.assert_called_once()
+            self.assertEqual(resume_mock.call_args[0][0]["task_id"], expected_12th["task_id"])
+
+            # User can also type a conversation ID from page 3 directly at page 1 prompt
+            with (
+                mock.patch("maca.main.Prompt.ask", return_value=oldest_conv["task_id"]),
+                mock.patch.object(orch, "resume_task") as resume_mock,
+            ):
+                resumed_by_typed_id = handle_continue_intent(orch)
+
+            self.assertTrue(resumed_by_typed_id)
+            self.assertEqual(resume_mock.call_args[0][0]["task_id"], oldest_conv["task_id"])
+
+    def test_direct_conversation_id_argument_resumes_without_prompt(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            target = orch.task_store.create_task("Old session", complexity="MEDIUM", now_ts=1000.0)
+            orch.task_store.create_task("Newest session", complexity="SIMPLE", now_ts=90000.0)
+
+            with (
+                mock.patch("maca.main.Prompt.ask", side_effect=AssertionError("should not prompt")),
+                mock.patch.object(orch, "resume_task") as resume_mock,
+            ):
+                _execute_task_prompt(
+                    orch,
+                    IntentClassifier(),
+                    f"continue {target['task_id']}",
+                    model_override="claude",
+                )
+
+            resume_mock.assert_called_once()
+            self.assertEqual(resume_mock.call_args[0][0]["task_id"], target["task_id"])
+            self.assertEqual(resume_mock.call_args[1]["model_override"], "claude")
+
+            # Unknown ID returns False cleanly
+            self.assertFalse(resume_task_by_id(orch, "nonexistent99"))
+
+            # CLI parser supports both `maca --resume <id>` and `maca continue <id>`
+            parser = _build_arg_parser()
+            args_flag = parser.parse_args(["--resume", target["task_id"]])
+            self.assertEqual(args_flag.resume, target["task_id"])
+
+            args_pos = parser.parse_args(["continue", target["task_id"]])
+            self.assertEqual(" ".join(args_pos.task), f"continue {target['task_id']}")
+
+            # Pasting printed `maca --resume <id>` into REPL works
+            sub_task, _, is_cmd = parse_interactive_command(
+                f"maca --resume {target['task_id']}", parser
+            )
+            self.assertTrue(is_cmd)
+            self.assertEqual(sub_task, f"resume {target['task_id']}")
+
+    def test_task_termination_signal_and_crash_print_resume_command(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_researcher = config.RESEARCHER_MODE
+            config.RESEARCHER_MODE = "off"
+            try:
+                with patch_fake_llm():
+                    orch = Orchestrator(tmpdir)
+                    with (
+                        mock.patch.object(
+                            orch.pipeline.qa_stage,
+                            "run_qa_gate_step",
+                            side_effect=TaskTerminatedInterrupt("SIGTERM"),
+                        ),
+                        mock.patch.object(
+                            orch.display, "show_resume_hint", wraps=orch.display.show_resume_hint
+                        ) as hint_spy,
+                    ):
+                        result = orch.run_task(
+                            "Create a simple greeting function in greet.py",
+                            model_override="gemma",
+                            skip_permission_gate=True,
+                            interactive=True,
+                        )
+
+                    self.assertEqual(result.status, "terminated")
+                    self.assertTrue(result.cancelled)
+                    self.assertTrue(result.task_id)
+                    hint_spy.assert_called_once()
+                    self.assertIn(f"--resume {result.task_id}", hint_spy.call_args[0][0])
+
+                    # Unhandled crash also prints resume command before re-raising
+                    with (
+                        mock.patch.object(
+                            orch.pipeline.qa_stage,
+                            "run_qa_gate_step",
+                            side_effect=RuntimeError("boom"),
+                        ),
+                        mock.patch.object(
+                            orch.display, "show_resume_hint", wraps=orch.display.show_resume_hint
+                        ) as crash_hint_spy,
+                    ):
+                        with self.assertRaises(RuntimeError):
+                            orch.run_task(
+                                "Create another helper in helper.py",
+                                model_override="gemma",
+                                skip_permission_gate=True,
+                                interactive=False,
+                            )
+                    crash_hint_spy.assert_called_once()
+                    self.assertIn("--resume ", crash_hint_spy.call_args[0][0])
+            finally:
+                config.RESEARCHER_MODE = old_researcher
 
     def test_handle_continue_intent_multiple_recent_tasks_disambiguation(self):
         with tempfile.TemporaryDirectory() as tmpdir:

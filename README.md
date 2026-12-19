@@ -181,8 +181,9 @@ uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama 
 uv run maca                                                     # Interactive REPL
 uv run maca "write a hello world script in output.py"           # Single task
 uv run maca --model gemini "implement a custom tokenizer"       # Override model (gemma|gemini|claude)
-uv run maca continue                                            # Resume recent task (.maca/tasks.json)
-uv run maca --resume <task_id>                                  # Resume a specific task directly by ID
+uv run maca continue                                            # Browse all previous conversations (10 per page) & resume
+uv run maca continue <task_id>                                  # Resume a specific conversation directly by ID
+uv run maca --resume <task_id>                                  # Resume a specific conversation directly by ID flag
 uv run maca --clean                                             # Prune .maca/ task artifacts
 uv run maca-eval                                                # Live output quality evals (local Gemma by default)
 uv run maca-eval --model gemini                                 # Live output quality evals on Gemini
@@ -190,4 +191,4 @@ uv run maca-eval --model gemini                                 # Live output qu
 
 - **Tracing, Usage & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans (including token usage attributes) record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`). Per-agent token counts, per-attempt timings, and stage-level execution summaries are persisted in `.maca/<task>/task.json` & `.maca/<task>/progress.md` and printed in the CLI at task completion or failure.
 - **Permissions:** Workspace write approvals persist in `~/.maca/permissions.json` (`MACA_PERMISSIONS_FILE`). Allowlisted official docs and package registries are accessed automatically over HTTPS without prompting.
-- **Continuation window:** `maca continue` lists recent tasks within `MACA_CONTINUE_WINDOW_MINUTES` (default `5`) and reuses saved complexity, `plan.md`, and `spec.md`.
+- **Conversation resume & pagination:** `maca continue` (or `/resume` in the REPL) lists **all** previous conversations in reverse chronological order (paginated 10 at a time, with `n`/`p` navigation and no 5-minute cutoff) and lets you resume by row number or ID. Pass an ID directly via `maca continue <task_id>`, `maca resume <task_id>`, or `maca --resume <task_id>`. Whenever a task is paused, terminated/killed (`Ctrl+C`, `SIGTERM`/`SIGHUP`), or fails, MACA prints the exact resume command (`maca --resume <task_id>`).

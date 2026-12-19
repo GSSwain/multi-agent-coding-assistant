@@ -27,6 +27,7 @@ from maca.rich_compat import Console, Prompt
 from maca.schemas import TaskRefinementOutput
 from maca.task_refiner import (
     InterruptDecision,
+    TaskTerminatedInterrupt,
     WorkflowCheckpoint,
     build_refinement_coder_nudge,
     build_refinement_planning_context,
@@ -1012,6 +1013,35 @@ class MacaAdkRunner:
                             ],
                         )
                         resume_invocation_id = pending_inv_id
+                except TaskTerminatedInterrupt:
+                    cp = get_workflow_checkpoint(run_id) or WorkflowCheckpoint(
+                        task_description=active_task,
+                        model_override=model_override,
+                    )
+                    _ensure_checkpoint_identity(self.orch, cp, active_task, model_override)
+                    saved_id = _persist_paused_checkpoint(self.orch, cp, reason="Task terminated")
+                    return WorkflowRunResult(
+                        status="terminated",
+                        task_id=str(saved_id or ""),
+                        task_name=cp.task_name,
+                        complexity=cp.complexity,
+                        model_name=cp.model_name,
+                        generated_files=dict(cp.generated_files),
+                        is_approved=False,
+                        cancelled=True,
+                        permission_denied=False,
+                        final_response="Task terminated; progress saved.",
+                        session_id=last_session_id,
+                        invocation_id=invocation_id,
+                        events_count=events_count,
+                        hitl_interrupts=hitl_interrupts,
+                        refinements=refinements,
+                        state={
+                            "status": "terminated",
+                            "task_id": saved_id,
+                            "task_name": cp.task_name,
+                        },
+                    )
                 except KeyboardInterrupt:
                     rt = get_workflow_runtime(run_id)
                     cp = get_workflow_checkpoint(run_id) or WorkflowCheckpoint(
@@ -1038,6 +1068,14 @@ class MacaAdkRunner:
                     current_state["maca_run_id"] = run_id
                     current_state["task_description"] = active_task
                     continue
+                except Exception:
+                    cp_err = get_workflow_checkpoint(run_id)
+                    if cp_err is not None and (cp_err.task_id or cp_err.task_name):
+                        _ensure_checkpoint_identity(self.orch, cp_err, active_task, model_override)
+                        _persist_paused_checkpoint(
+                            self.orch, cp_err, reason="Task aborted due to an error"
+                        )
+                    raise
 
                 break
 
@@ -1096,6 +1134,33 @@ class MacaAdkRunner:
                 if refinements:
                     result.refinements = refinements + list(result.refinements)
                 return result
+            except TaskTerminatedInterrupt:
+                cp = self._last_checkpoint or WorkflowCheckpoint(
+                    task_description=active_task,
+                    model_override=call_kwargs.get("model_override"),
+                )
+                _ensure_checkpoint_identity(
+                    self.orch, cp, active_task, call_kwargs.get("model_override")
+                )
+                saved_id = _persist_paused_checkpoint(self.orch, cp, reason="Task terminated")
+                return WorkflowRunResult(
+                    status="terminated",
+                    task_id=str(saved_id or ""),
+                    task_name=cp.task_name,
+                    complexity=cp.complexity,
+                    model_name=cp.model_name,
+                    generated_files=dict(cp.generated_files),
+                    is_approved=False,
+                    cancelled=True,
+                    permission_denied=False,
+                    final_response="Task terminated; progress saved.",
+                    refinements=refinements,
+                    state={
+                        "status": "terminated",
+                        "task_id": saved_id,
+                        "task_name": cp.task_name,
+                    },
+                )
             except KeyboardInterrupt:
                 cp = self._last_checkpoint or WorkflowCheckpoint(
                     task_description=active_task,

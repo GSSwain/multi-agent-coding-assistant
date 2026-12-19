@@ -1865,6 +1865,12 @@ def promote_and_finalize_node(ctx: Context):
             stage="completed" if is_approved else final_status,
             generated_files=list(generated_files.keys()),
         )
+        if not is_approved and task_id and hasattr(rt.orchestrator.display, "show_resume_hint"):
+            rt.orchestrator.display.show_resume_hint(
+                format_resume_command(str(task_id), rt.orchestrator.repo_path),
+                task_id=str(task_id),
+                reason=f"Task stopped with status '{final_status}' (staged WIP preserved)",
+            )
         ctx.state["status"] = final_status
         summary = f"Task '{tc.task_name}' finished with status={final_status}. Files: {files_list}."
         ctx.state["final_summary"] = summary
