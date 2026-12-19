@@ -212,12 +212,13 @@ class OrchestratorDisplay:
         tot_all = int(execution_stats.get("total_tokens") or 0)
         tot_model_dur = float(execution_stats.get("total_model_duration_seconds") or 0.0)
         tot_wall_dur = float(execution_stats.get("total_wall_duration_seconds") or tot_model_dur)
+        tot_runs = int(execution_stats.get("total_agent_runs") or 0)
 
         if isinstance(stage_summary, dict) and stage_summary:
             stage_table = Table(title="Stage Execution Summary")
             stage_table.add_column("Stage", style="cyan")
             stage_table.add_column("Wall Time", style="yellow")
-            stage_table.add_column("Calls", style="white")
+            stage_table.add_column("LLM Calls", style="white")
             stage_table.add_column("Attempts", style="magenta")
             stage_table.add_column("Tokens (In/Out/Think/Total)", style="green")
             total_attempts = 0
@@ -252,18 +253,24 @@ class OrchestratorDisplay:
         if isinstance(agent_summary, dict) and agent_summary:
             agent_table = Table(title="Agent Token & Timing Summary")
             agent_table.add_column("Agent", style="cyan")
-            agent_table.add_column("Calls", style="white")
+            agent_table.add_column("Runs", style="blue")
+            agent_table.add_column("LLM Calls", style="white")
             agent_table.add_column("Input", style="green")
             agent_table.add_column("Output", style="green")
             agent_table.add_column("Thinking", style="magenta")
             agent_table.add_column("Total Tokens", style="bold green")
             agent_table.add_column("Duration", style="yellow")
+            sum_runs = 0
             for ag_name, ag_info in agent_summary.items():
                 if not isinstance(ag_info, dict):
                     continue
+                llm_calls = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+                runs = int(ag_info.get("runs") or llm_calls)
+                sum_runs += runs
                 agent_table.add_row(
                     str(ag_name),
-                    str(int(ag_info.get("calls") or 0)),
+                    str(runs),
+                    str(llm_calls),
                     f"{int(ag_info.get('input_tokens') or 0):,}",
                     f"{int(ag_info.get('output_tokens') or 0):,}",
                     f"{int(ag_info.get('thinking_tokens') or 0):,}",
@@ -272,6 +279,7 @@ class OrchestratorDisplay:
                 )
             agent_table.add_row(
                 "[bold]GRAND TOTAL[/bold]",
+                f"[bold]{tot_runs or sum_runs}[/bold]",
                 f"[bold]{total_calls}[/bold]",
                 f"[bold]{tot_in:,}[/bold]",
                 f"[bold]{tot_out:,}[/bold]",

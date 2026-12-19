@@ -86,6 +86,7 @@ class QAStage:
         )
         _, qa_client = self._resolve_qa_client(client, model_override=model_override)
         qa_agent = self._make_qa_agent(qa_client)
+        task_context.record_agent_run(getattr(qa_agent, "name", "QAEngineer"))
         with console.status(
             "[bold cyan]QA Engineer is preparing the Automated Testing Specification...",
             spinner="dots",
@@ -144,6 +145,7 @@ class QAStage:
         )
         _, qa_client = self._resolve_qa_client(client, model_override=model_override)
         qa_agent = self._make_qa_agent(qa_client)
+        task_context.record_agent_run(getattr(qa_agent, "name", "QAEngineer"))
 
         source_files = {fp: c for fp, c in generated_files.items() if not is_test_file_path(fp)}
         existing_tests = {fp: c for fp, c in generated_files.items() if is_test_file_path(fp)}

@@ -540,6 +540,7 @@ class ClarifierAgent(BaseAgent):
         existing_tech_context: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, str]]:
         """Clarify architectural choices using global knowledge + ResearcherAgent + LLM fallback."""
+        self._record_agent_run()
         if existing_tech_context and existing_tech_context.get("is_greenfield") is False:
             intent = classify_brownfield_prompt_intent(task_description)
             if intent == "existing_project":

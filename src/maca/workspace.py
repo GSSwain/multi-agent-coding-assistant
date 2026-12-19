@@ -704,6 +704,7 @@ class WorkspaceManager:
         """Render concise stage, agent, and attempt token/timing tables for ``progress.md``."""
         lines: List[str] = ["", "## Execution Summary"]
         total_calls = int(exec_stats.get("total_model_calls") or 0)
+        total_runs = int(exec_stats.get("total_agent_runs") or 0)
         wall_dur = float(
             exec_stats.get("total_wall_duration_seconds")
             or exec_stats.get("total_model_duration_seconds")
@@ -714,8 +715,9 @@ class WorkspaceManager:
         tot_out = int(exec_stats.get("total_output_tokens") or 0)
         tot_think = int(exec_stats.get("total_thinking_tokens") or 0)
         tot_all = int(exec_stats.get("total_tokens") or 0)
+        runs_part = f" (`{total_runs}` agent run(s))" if total_runs else ""
         lines.append(
-            f"- **Grand Total:** `{total_calls}` model call(s) | Wall: `{wall_dur:.2f}s` "
+            f"- **Grand Total:** `{total_calls}` LLM call(s){runs_part} | Wall: `{wall_dur:.2f}s` "
             f"(Model: `{model_dur:.2f}s`) | Tokens: `{tot_all:,}` "
             f"(in=`{tot_in:,}`, out=`{tot_out:,}`, thinking=`{tot_think:,}`)"
         )
@@ -726,7 +728,7 @@ class WorkspaceManager:
                 [
                     "",
                     "### Stage Summary",
-                    "| Stage | Wall Time | Model Calls | Attempts | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens |",
+                    "| Stage | Wall Time | LLM Calls | Attempts | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens |",
                     "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
@@ -757,15 +759,19 @@ class WorkspaceManager:
                 [
                     "",
                     "### Per-Agent Breakdown",
-                    "| Agent | Calls | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens | Duration |",
-                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                    "| Agent | Runs | LLM Calls | Input Tokens | Output Tokens | Thinking Tokens | Total Tokens | Duration |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
+            sum_runs = 0
             for ag_name, ag_info in agent_summary.items():
                 if not isinstance(ag_info, dict):
                     continue
+                ag_llm = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+                ag_runs = int(ag_info.get("runs") or ag_llm)
+                sum_runs += ag_runs
                 lines.append(
-                    f"| {ag_name} | {int(ag_info.get('calls') or 0)} | "
+                    f"| {ag_name} | {ag_runs} | {ag_llm} | "
                     f"{int(ag_info.get('input_tokens') or 0):,} | "
                     f"{int(ag_info.get('output_tokens') or 0):,} | "
                     f"{int(ag_info.get('thinking_tokens') or 0):,} | "
@@ -773,7 +779,7 @@ class WorkspaceManager:
                     f"{float(ag_info.get('duration_seconds') or 0.0):.2f}s |"
                 )
             lines.append(
-                f"| **Grand Total** | **{total_calls}** | **{tot_in:,}** | **{tot_out:,}** | "
+                f"| **Grand Total** | **{total_runs or sum_runs}** | **{total_calls}** | **{tot_in:,}** | **{tot_out:,}** | "
                 f"**{tot_think:,}** | **{tot_all:,}** | **{model_dur:.2f}s** |"
             )
 
@@ -783,8 +789,8 @@ class WorkspaceManager:
                 [
                     "",
                     "### Per-Attempt Timing",
-                    "| Stage | Attempt | Status | Duration | Model Time | Tool/Test Time | Tokens |",
-                    "| :--- | ---: | :--- | ---: | ---: | ---: | ---: |",
+                    "| Stage | Attempt | Status | LLM Calls | Duration | Model Time | Tool/Test Time | Tokens |",
+                    "| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
                 ]
             )
             for att in attempt_history:
@@ -792,7 +798,8 @@ class WorkspaceManager:
                     continue
                 lines.append(
                     f"| {att.get('stage', '')} | {int(att.get('attempt') or 1)} | "
-                    f"`{att.get('status', '')}` | {float(att.get('duration_seconds') or 0.0):.2f}s | "
+                    f"`{att.get('status', '')}` | {int(att.get('model_calls') or 0)} | "
+                    f"{float(att.get('duration_seconds') or 0.0):.2f}s | "
                     f"{float(att.get('model_duration_seconds') or 0.0):.2f}s | "
                     f"{float(att.get('tool_duration_seconds') or 0.0):.2f}s | "
                     f"{int(att.get('total_tokens') or 0):,} |"

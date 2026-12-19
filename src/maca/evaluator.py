@@ -52,6 +52,9 @@ class ComplexityEvaluator:
         self.gemma_client = LocalGemmaClient()
 
     def evaluate(self, prompt):
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_agent_run("ComplexityEvaluator")
         prompt_lower = prompt.lower()
         is_framework_task = any(kw in prompt_lower for kw in FRAMEWORK_KEYWORDS)
 

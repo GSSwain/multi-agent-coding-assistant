@@ -293,6 +293,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                 )
             with tc.track_stage("stage_3_review"):
                 with tc.track_attempt("review", 1) as rev_att:
+                    tc.record_agent_run("Reviewer")
                     tc.record_model_call(
                         agent="Reviewer",
                         model="gemma4:12b-it-q4_K_M",
@@ -304,6 +305,9 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                         usage_source="provider",
                     )
                     rev_att.status = "approved"
+            # Simulate a deterministic fast-fail agent run (2 runs, 0 LLM calls)
+            tc.record_agent_run("CodeCompletionVerifier")
+            tc.record_agent_run("CodeCompletionVerifier")
 
             meta_path = ws.record_task_progress(
                 tc.task_name,
@@ -313,6 +317,11 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             )
             saved = json.loads(Path(meta_path).read_text(encoding="utf-8"))
             self.assertEqual(saved["execution_stats"]["total_tokens"], 1680)
+            self.assertEqual(saved["execution_stats"]["total_model_calls"], 2)
+            self.assertEqual(saved["execution_stats"]["total_agent_runs"], 4)
+            verifier_stats = saved["execution_stats"]["agent_summary"]["CodeCompletionVerifier"]
+            self.assertEqual(verifier_stats["runs"], 2)
+            self.assertEqual(verifier_stats["llm_calls"], 0)
             self.assertIn("stage_1_planning", saved["execution_stats"]["stage_summary"])
             self.assertIn("stage_3_review", saved["execution_stats"]["stage_summary"])
             self.assertEqual(len(saved["attempt_history"]), 1)
@@ -322,6 +331,9 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             self.assertIn("### Stage Summary", progress_md)
             self.assertIn("### Per-Agent Breakdown", progress_md)
             self.assertIn("### Per-Attempt Timing", progress_md)
+            self.assertIn("| Agent | Runs | LLM Calls |", progress_md)
+            self.assertIn("| Stage | Attempt | Status | LLM Calls |", progress_md)
+            self.assertIn("| CodeCompletionVerifier | 2 | 0 |", progress_md)
             self.assertIn("Stage 1: Planning & Specification", progress_md)
             self.assertIn("Planner", progress_md)
             self.assertIn("Reviewer", progress_md)
@@ -334,6 +346,8 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             rendered = buf.getvalue()
             self.assertIn("Stage Execution Summary", rendered)
             self.assertIn("Agent Token & Timing Summary", rendered)
+            self.assertIn("LLM Calls", rendered)
+            self.assertIn("Runs", rendered)
             self.assertIn("GRAND TOTAL", rendered)
             self.assertIn("Planner", rendered)
             self.assertIn("Reviewer", rendered)

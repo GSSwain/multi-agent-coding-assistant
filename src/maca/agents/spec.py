@@ -208,6 +208,7 @@ class SpecAgent(BaseAgent):
         history: Optional[List[str]] = None,
         task_name: Optional[str] = None,
     ) -> str:
+        self._record_agent_run()
         research_trace = self.consult_researcher(
             query=f"Spec verification & latest official versions/best practices for: {task_description}",
             stage="spec",

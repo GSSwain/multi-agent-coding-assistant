@@ -287,6 +287,12 @@ class BaseAgent(abc.ABC):
             return config.resolve_llm_temperature(temperature, max_value=2.0)
         return config.resolve_llm_temperature(temperature)
 
+    def _record_agent_run(self) -> None:
+        """Record one invocation of this agent on the active TaskContext (even if 0 LLM calls)."""
+        active_tc = get_active_task_context()
+        if active_tc is not None:
+            active_tc.record_agent_run(self.name)
+
     def _record_model_call(
         self,
         *,

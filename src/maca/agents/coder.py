@@ -246,6 +246,7 @@ class SimpleCoderAgent(BaseCoderAgent):
         allowed_directory: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
+        self._record_agent_run()
         return self._execute_coder(
             task_description=task_description,
             plan_or_spec=plan or kwargs.get("spec", ""),
@@ -295,6 +296,7 @@ class SpecCoderAgent(BaseCoderAgent):
         allowed_directory: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
+        self._record_agent_run()
         return self._execute_coder(
             task_description=task_description,
             plan_or_spec=spec or kwargs.get("plan", ""),

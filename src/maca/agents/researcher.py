@@ -576,6 +576,7 @@ class ResearcherAgent(BaseAgent):
         interactive: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Look up global ``~/.maca/knowledge/`` first and refresh stale/missing entries for bootstrap."""
+        self._record_agent_run()
         start = time.monotonic()
         with self._scoped_web_interactive(interactive):
             expanded: List[str] = []
@@ -837,6 +838,7 @@ class ResearcherAgent(BaseAgent):
         interactive: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Verify user-selected versions & prior choices for model training coverage and compatibility."""
+        self._record_agent_run()
         start = time.monotonic()
         use_web = _should_use_web(web_enabled)
         active_client = model_client or self.model_client
@@ -948,6 +950,7 @@ class ResearcherAgent(BaseAgent):
         target_versions: Optional[Dict[str, str]] = None,
     ) -> Dict[str, str]:
         """Collect concise role-keyed examples for technologies post-dating model cutoff."""
+        self._record_agent_run()
         with self._scoped_web_interactive(interactive):
             merged_roles: Dict[str, List[str]] = {
                 role: [] for role in ("plan", "spec", "code", "tests", "verify", "review", "build")
@@ -1027,6 +1030,7 @@ class ResearcherAgent(BaseAgent):
         overriding with newer latest versions) while resolving release dates from
         ``~/.maca/knowledge/`` (with lazy 24h refresh when enabled) and official APIs.
         """
+        self._record_agent_run()
         start = time.monotonic()
         use_web = _should_use_web(web_enabled)
         active_client = model_client or self.model_client
@@ -1191,6 +1195,7 @@ class ResearcherAgent(BaseAgent):
         web_enabled: Optional[bool] = None,
     ) -> A2AResearchTrace:
         """Execute authoritative research, persist A2A trace, and return structured trace."""
+        self._record_agent_run()
         start = time.monotonic()
         tech_stack = detect_repo_tech_stack(
             self.repo_path, allowed_directory=self.allowed_directory

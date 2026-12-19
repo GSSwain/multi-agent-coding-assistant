@@ -126,6 +126,7 @@ class TaskContext:
     subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
     qa_report: Dict[str, Any] = field(default_factory=dict)
     model_calls: List[Dict[str, Any]] = field(default_factory=list)
+    agent_runs: Dict[str, int] = field(default_factory=dict)
     attempt_history: List[Dict[str, Any]] = field(default_factory=list)
     stage_timings: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     execution_stats: Dict[str, Any] = field(default_factory=dict)
@@ -195,6 +196,15 @@ class TaskContext:
             "details": details or {},
         }
         self.updated_at = now
+
+    def record_agent_run(self, agent: str, count: int = 1) -> None:
+        """Increment how many times ``agent`` was invoked (even if it made 0 LLM calls)."""
+        agent_name = str(agent or "").strip()
+        if not agent_name or count <= 0:
+            return
+        self.agent_runs[agent_name] = int(self.agent_runs.get(agent_name) or 0) + int(count)
+        self.updated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self._refresh_execution_stats()
 
     def record_model_call(
         self,
@@ -480,6 +490,8 @@ class TaskContext:
             ag = agent_summary.setdefault(
                 agent_name,
                 {
+                    "runs": 0,
+                    "llm_calls": 0,
                     "calls": 0,
                     "input_tokens": 0,
                     "output_tokens": 0,
@@ -490,6 +502,7 @@ class TaskContext:
                     "usage_sources": [],
                 },
             )
+            ag["llm_calls"] += 1
             ag["calls"] += 1
             ag["input_tokens"] += in_t
             ag["output_tokens"] += out_t
@@ -529,6 +542,35 @@ class TaskContext:
             s_ag["thinking_tokens"] += think_t
             s_ag["total_tokens"] += tot_t
             s_ag["duration_seconds"] = round(float(s_ag["duration_seconds"]) + dur, 3)
+
+        # Merge recorded agent run counts (including agents that ran with 0 LLM calls)
+        for run_agent, run_count in self.agent_runs.items():
+            rc = int(run_count or 0)
+            if rc <= 0:
+                continue
+            ag = agent_summary.setdefault(
+                str(run_agent),
+                {
+                    "runs": 0,
+                    "llm_calls": 0,
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "total_tokens": 0,
+                    "duration_seconds": 0.0,
+                    "models": [],
+                    "usage_sources": [],
+                },
+            )
+            ag["runs"] = rc
+
+        for ag_info in agent_summary.values():
+            if int(ag_info.get("runs") or 0) <= 0:
+                ag_info["runs"] = int(ag_info.get("llm_calls") or ag_info.get("calls") or 0)
+
+        runs_by_agent = {k: int(v.get("runs") or 0) for k, v in agent_summary.items()}
+        total_agent_runs = sum(runs_by_agent.values())
 
         for att in self.attempt_history:
             if not isinstance(att, dict):
@@ -573,6 +615,7 @@ class TaskContext:
 
         self.execution_stats = {
             "total_model_calls": len(self.model_calls),
+            "total_agent_runs": total_agent_runs,
             "total_model_duration_seconds": round(total_duration, 3),
             "total_wall_duration_seconds": total_wall or round(total_duration, 3),
             "total_input_tokens": total_in,
@@ -581,6 +624,7 @@ class TaskContext:
             "total_tokens": total_tok,
             "models_used": models_used,
             "calls_by_agent": calls_by_agent,
+            "runs_by_agent": runs_by_agent,
             "calls_by_thinking": calls_by_thinking,
             "tokens_by_agent": agent_summary,
             "agent_summary": agent_summary,
@@ -614,6 +658,7 @@ class TaskContext:
             "subtask_executions": self.subtask_executions,
             "qa_report": self.qa_report,
             "model_calls": self.model_calls,
+            "agent_runs": self.agent_runs,
             "attempt_history": self.attempt_history,
             "stage_timings": self.stage_timings,
             "execution_stats": self.execution_stats,
@@ -662,6 +707,7 @@ class TaskContext:
             subtask_executions=list(data.get("subtask_executions") or []),
             qa_report=dict(data.get("qa_report") or {}),
             model_calls=list(data.get("model_calls") or []),
+            agent_runs=dict(data.get("agent_runs") or {}),
             attempt_history=list(data.get("attempt_history") or []),
             stage_timings=dict(data.get("stage_timings") or {}),
             execution_stats=dict(data.get("execution_stats") or {}),

@@ -65,6 +65,7 @@ class PlannerAgent(BaseAgent):
         task_name: Optional[str] = None,
         repo_map: str = "",
     ) -> str:
+        self._record_agent_run()
         system_instruction = self._build_system_instruction(
             task_description=task_description,
             repo_files=repo_files,
