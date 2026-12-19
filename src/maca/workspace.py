@@ -399,13 +399,17 @@ class WorkspaceManager:
 
         return written_count, summary_records
 
-    def get_staging_dir(self, task_name: str) -> str:
-        """Returns the absolute path to the task's staging directory: .maca/<task>/staging."""
+    def get_task_dir(self, task_name: str) -> str:
+        """Returns the absolute path to the task's metadata directory: .maca/<task>."""
         safe_task = (
             "".join(c if c.isalnum() else "-" for c in task_name[:30]).strip("-").lower()
             or "default"
         )
-        return os.path.join(self.maca_dir, safe_task, "staging")
+        return os.path.join(self.maca_dir, safe_task)
+
+    def get_staging_dir(self, task_name: str) -> str:
+        """Returns the absolute path to the task's staging directory: .maca/<task>/staging."""
+        return os.path.join(self.get_task_dir(task_name), "staging")
 
     def flush_to_staging(
         self, task_name: str, files: Dict[str, str], *, prune_stale: bool = False
@@ -600,6 +604,32 @@ class WorkspaceManager:
                 removed_paths.append(rel_removed.replace("\\", "/"))
 
         return len(removed_paths), removed_paths
+
+    def cleanup_task(
+        self, task_name: str, *, staging_only: bool = False
+    ) -> Tuple[bool, Optional[str]]:
+        """Remove a single task's WIP directory (or staging subdir) under ``.maca/``.
+
+        Returns ``(removed, relative_path_or_none)``.
+        """
+        if not task_name or not os.path.exists(self.maca_dir):
+            return False, None
+        task_dir = self.get_task_dir(task_name)
+        target = os.path.join(task_dir, "staging") if staging_only else task_dir
+        try:
+            real_maca = os.path.realpath(self.maca_dir)
+            real_target = os.path.realpath(target)
+            if real_target == real_maca:
+                return False, None
+            if os.path.commonpath([real_maca, real_target]) != real_maca:
+                return False, None
+        except Exception:
+            return False, None
+        if not os.path.exists(target) or not self.is_path_safe(target):
+            return False, None
+        shutil.rmtree(target, ignore_errors=True)
+        rel_removed = os.path.relpath(target, self.repo_path).replace("\\", "/")
+        return True, rel_removed
 
     def record_task_progress(
         self,
