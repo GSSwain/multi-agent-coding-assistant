@@ -59,7 +59,11 @@ from maca.toolchain_probe import (
     format_manifests_block,
     probe_local_toolchain,
 )
-from maca.tools.web_access import WebAccessTool
+from maca.tools.web_access import (
+    WebAccessTool,
+    build_official_docs_search_query,
+    score_official_doc_url,
+)
 
 __all__ = [
     "AUTHORITATIVE_DOMAINS",
@@ -139,6 +143,76 @@ def _should_use_web(web_enabled: Optional[bool]) -> bool:
     if web_enabled is not None:
         return bool(web_enabled)
     return bool(config.RESEARCHER_WEB_ENABLED)
+
+
+def _should_use_google_search(web_enabled: Optional[bool]) -> bool:
+    return _should_use_web(web_enabled) and bool(
+        getattr(config, "RESEARCHER_GOOGLE_SEARCH_ENABLED", True)
+    )
+
+
+def _extract_query_tech_terms(query: str, tech_stack: Optional[Dict[str, str]] = None) -> List[str]:
+    """Extract catalogued and uncatalogued technology/framework terms for official-doc matching."""
+    terms: List[str] = []
+
+    def _add(raw: str) -> None:
+        val = str(raw or "").strip()
+        if not val:
+            return
+        low = val.lower()
+        if len(low) < 2 or low in _COMMON_PROMPT_WORDS or low in {"greenfield", "unknown", "none"}:
+            return
+        if low not in {t.lower() for t in terms}:
+            terms.append(val)
+
+    for tech in _identify_technologies(query or "", tech_stack or {}):
+        _add(tech)
+    for k, v in (tech_stack or {}).items():
+        _add(k)
+        if isinstance(v, str) and len(v) <= 40:
+            _add(v)
+    for match in re.finditer(r"`([A-Za-z][A-Za-z0-9_.-]{1,40})`", query or ""):
+        _add(match.group(1))
+    for match in re.finditer(r"\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)\b", query or ""):
+        _add(match.group(1))
+    for match in re.finditer(
+        r"\b([A-Z][A-Za-z0-9.+#]{2,32}|[a-z]+[A-Z][A-Za-z0-9]{1,32})\b", query or ""
+    ):
+        _add(match.group(1))
+    for tok in re.findall(r"\b[a-z][a-z0-9_]{2,24}\b", (query or "").lower()):
+        if tok not in _COMMON_PROMPT_WORDS and tok not in {
+            "official",
+            "documentation",
+            "docs",
+            "latest",
+            "version",
+            "versions",
+            "best",
+            "practices",
+            "guide",
+            "tutorial",
+            "with",
+            "using",
+            "from",
+            "that",
+            "this",
+            "what",
+            "where",
+            "when",
+            "into",
+            "about",
+            "verification",
+            "review",
+            "standards",
+            "spec",
+            "plan",
+            "error",
+            "errors",
+            "failed",
+            "failing",
+        }:
+            _add(tok)
+    return terms[:12]
 
 
 def _is_mock_client(client: Any) -> bool:
@@ -255,13 +329,27 @@ class ResearcherAgent(BaseAgent):
         manifests_block = format_manifests_block(active_manifests or {})
         manifests_str = f"\n\n{manifests_block}" if manifests_block else ""
         sources_str = ""
+        excerpts: List[str] = []
         if sources:
             lines = []
             for src in sources:
                 ver = f" [latest: {src['version']}]" if src.get("version") else ""
                 rel = f" (released: {src['release_date']})" if src.get("release_date") else ""
-                lines.append(f"- {src.get('title', 'Official')}{ver}{rel}: {src.get('url', '')}")
+                via = f" [via {src['discovered_via']}]" if src.get("discovered_via") else ""
+                lines.append(
+                    f"- {src.get('title', 'Official')}{ver}{rel}{via}: {src.get('url', '')}"
+                )
+                excerpt = str(src.get("excerpt") or "").strip()
+                if excerpt:
+                    excerpts.append(
+                        f"### {src.get('title', 'Official Doc')} ({src.get('url', '')})\n{excerpt[:1800]}"
+                    )
             sources_str = "\n\nAuthoritative Sources & Registry Findings:\n" + "\n".join(lines)
+        excerpts_str = (
+            "\n\nFollowed Official Documentation Excerpts:\n" + "\n\n".join(excerpts[:3])
+            if excerpts
+            else ""
+        )
         ctx_str = (
             f"\n\nCaller Context:\n{context_summary.strip()}" if context_summary.strip() else ""
         )
@@ -272,6 +360,7 @@ class ResearcherAgent(BaseAgent):
             f"{toolchain_str}"
             f"{manifests_str}"
             f"{sources_str}"
+            f"{excerpts_str}"
             f"{ctx_str}\n\n"
             "Provide concise, authoritative recommendations (versions, APIs, idioms, pitfalls) "
             "citing only the official sources above."
@@ -418,6 +507,7 @@ class ResearcherAgent(BaseAgent):
         use_web: bool,
         include_examples: bool,
         cached: Optional[KnowledgeEntry],
+        tech_key: str = "",
     ) -> Tuple[str, str, str, Dict[str, Any], List[Dict[str, str]], str]:
         latest_version = cached.latest_version if cached else ""
         lts_version = cached.lts_version if cached else ""
@@ -452,7 +542,21 @@ class ResearcherAgent(BaseAgent):
                         }
                     )
 
-        if effective_doc_url and is_authoritative_url(effective_doc_url):
+        tech_terms = [t for t in (tech_key, doc_title) if t]
+        if not effective_doc_url and cached and cached.official_sources:
+            for cached_src in cached.official_sources:
+                cand_url = str(cached_src.get("url") or "").strip()
+                if cand_url and (
+                    is_authoritative_url(cand_url)
+                    or score_official_doc_url(cand_url, tech_terms=tech_terms)[0]
+                ):
+                    effective_doc_url = cand_url
+                    break
+
+        if effective_doc_url and (
+            is_authoritative_url(effective_doc_url)
+            or score_official_doc_url(effective_doc_url, tech_terms=tech_terms)[0]
+        ):
             src_entry: Dict[str, str] = {
                 "title": doc_title,
                 "url": effective_doc_url,
@@ -465,11 +569,58 @@ class ResearcherAgent(BaseAgent):
             sources.append(src_entry)
             if use_web and include_examples:
                 try:
-                    page = self.web_tool.fetch_markdown(effective_doc_url, max_chars=2500)
+                    page = self.web_tool.fetch_markdown(
+                        effective_doc_url,
+                        max_chars=2500,
+                        allow_discovered_official=True,
+                        tech_terms=tech_terms,
+                        title=doc_title,
+                    )
                     if page and page.markdown:
                         doc_excerpt = page.markdown[:2500]
                 except Exception:
                     doc_excerpt = ""
+
+        if _should_use_google_search(use_web) and (
+            not effective_doc_url or (include_examples and not doc_excerpt)
+        ):
+            search_topic = doc_title or tech_key
+            if search_topic:
+                try:
+                    search_results, followed_pages = self.web_tool.search_and_follow_official_docs(
+                        f"{search_topic} official documentation",
+                        tech_terms=tech_terms,
+                        max_follow=1,
+                        max_chars=2500,
+                    )
+                except Exception:
+                    search_results, followed_pages = [], []
+                seen = {str(s.get("url") or "") for s in sources}
+                if followed_pages:
+                    top_page = followed_pages[0]
+                    if not doc_excerpt:
+                        doc_excerpt = top_page.markdown[:2500]
+                    if top_page.url not in seen:
+                        seen.add(top_page.url)
+                        sources.append(
+                            {
+                                "title": top_page.title or doc_title,
+                                "url": top_page.url,
+                                "domain": top_page.domain,
+                                "discovered_via": "google_search",
+                            }
+                        )
+                elif search_results:
+                    top_hit = search_results[0]
+                    if top_hit.url not in seen:
+                        sources.append(
+                            {
+                                "title": top_hit.title or doc_title,
+                                "url": top_hit.url,
+                                "domain": top_hit.domain,
+                                "discovered_via": top_hit.provider,
+                            }
+                        )
 
         return latest_version, lts_version, release_date, recommended_defaults, sources, doc_excerpt
 
@@ -504,7 +655,9 @@ class ResearcherAgent(BaseAgent):
         has_registry_spec = effective_reg_spec is not None
         use_web = _should_use_web(web_enabled)
 
-        cached_has_version = bool(cached and (cached.latest_version or cached.lts_version))
+        cached_has_version = bool(
+            cached and (cached.latest_version or cached.lts_version or cached.official_sources)
+        )
         cache_is_usable = cached is not None and (
             cached_has_version or not has_registry_spec or not use_web
         )
@@ -547,6 +700,7 @@ class ResearcherAgent(BaseAgent):
             use_web=use_web,
             include_examples=include_examples,
             cached=cached,
+            tech_key=norm_key,
         )
 
         build_info = get_build_system_requirements(
@@ -586,7 +740,16 @@ class ResearcherAgent(BaseAgent):
             ),
             refreshed_at=refreshed_at,
         )
-        has_useful_data = bool(latest_version or lts_version or examples or not has_registry_spec)
+        has_discovered_docs = any(
+            str(s.get("discovered_via") or "").strip() for s in entry.official_sources
+        )
+        has_useful_data = bool(
+            latest_version
+            or lts_version
+            or examples
+            or has_discovered_docs
+            or not has_registry_spec
+        )
         if has_useful_data and (use_web or include_examples or cached is None):
             try:
                 save_knowledge(entry, knowledge_dir=self.knowledge_dir)
@@ -1253,6 +1416,54 @@ class ResearcherAgent(BaseAgent):
                 if u and u not in seen_urls:
                     seen_urls.add(u)
                     sources.append(item)
+
+        if _should_use_google_search(web_enabled):
+            tech_terms = _extract_query_tech_terms(query, tech_stack)
+            search_q = build_official_docs_search_query(query, tech_terms=tech_terms)
+            try:
+                g_results, g_pages = self.web_tool.search_and_follow_official_docs(
+                    query,
+                    tech_terms=tech_terms,
+                )
+            except Exception:
+                g_results, g_pages = [], []
+            seen_urls = {str(s.get("url") or "") for s in sources}
+            provider_by_url = {r.url: r.provider for r in g_results}
+            for page in g_pages:
+                if page.url in seen_urls:
+                    for existing in sources:
+                        if str(existing.get("url") or "") == page.url and not existing.get(
+                            "excerpt"
+                        ):
+                            existing["excerpt"] = page.markdown[:1800]
+                            existing["followed"] = "true"
+                    continue
+                seen_urls.add(page.url)
+                sources.append(
+                    {
+                        "title": page.title,
+                        "url": page.url,
+                        "domain": page.domain,
+                        "discovered_via": provider_by_url.get(page.url, "google_search"),
+                        "search_query": search_q,
+                        "followed": "true",
+                        "excerpt": page.markdown[:1800],
+                    }
+                )
+            for hit in g_results:
+                if hit.url in seen_urls:
+                    continue
+                seen_urls.add(hit.url)
+                sources.append(
+                    {
+                        "title": hit.title,
+                        "url": hit.url,
+                        "domain": hit.domain,
+                        "discovered_via": hit.provider,
+                        "search_query": search_q,
+                    }
+                )
+
         feedback = self._generate(
             self._build_prompt(
                 query=query,
