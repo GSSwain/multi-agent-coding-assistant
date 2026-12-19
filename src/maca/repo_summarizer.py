@@ -1,7 +1,7 @@
 import ast
 import os
 import re
-from typing import Callable, List, Optional, Set, Tuple, Union
+from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 
 _BINARY_EXTENSIONS: Set[str] = {
     ".7z",
@@ -513,20 +513,31 @@ def build_repo_map(
     read_fn: Callable[[str], str],
     max_files: int = 40,
     max_chars: int = 8000,
+    priority_files: Optional[Sequence[str]] = None,
 ) -> str:
     """Build a compact structural repository map across source files.
 
-    Prioritizes recognized source code files, summarizes each via
-    :func:`summarize_file_source`, and enforces ``max_files`` and
-    ``max_chars`` budgets strictly.
+    Prioritizes ``priority_files`` (when supplied by codebase exploration), then
+    recognized source code files, summarizes each via :func:`summarize_file_source`,
+    and enforces ``max_files`` and ``max_chars`` budgets strictly.
     """
     if not repo_files or max_files <= 0 or max_chars <= 0:
         return ""
 
+    priority_ordered: List[str] = []
+    priority_set: Set[str] = set()
+    repo_by_norm = {fp.replace("\\", "/").lstrip("/"): fp for fp in repo_files}
+    for raw_pf in priority_files or ():
+        norm_pf = str(raw_pf or "").strip().replace("\\", "/").lstrip("/")
+        matched = repo_by_norm.get(norm_pf)
+        if matched and matched not in priority_set and not _is_skippable_path(matched):
+            priority_ordered.append(matched)
+            priority_set.add(matched)
+
     code_files: List[str] = []
     other_files: List[str] = []
     for filepath in repo_files:
-        if _is_skippable_path(filepath):
+        if filepath in priority_set or _is_skippable_path(filepath):
             continue
         ext = os.path.splitext(filepath)[1].lower()
         if ext in _CODE_EXTENSIONS:
@@ -534,7 +545,7 @@ def build_repo_map(
         else:
             other_files.append(filepath)
 
-    candidates = code_files + other_files
+    candidates = priority_ordered + code_files + other_files
     if not candidates:
         return ""
 

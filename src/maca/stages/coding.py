@@ -40,29 +40,57 @@ class CodingStage:
         spec: str,
         summarize_references: bool = False,
         reference_max_lines: int = 40,
+        localization: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         repo_files_content: Dict[str, str] = {}
+        loc_targets: set[str] = set()
+        loc_refs: set[str] = set()
+        if isinstance(localization, dict) and localization:
+            for fp in localization.get("target_files") or []:
+                loc_targets.add(str(fp).replace("\\", "/").lstrip("/").lower())
+            for key in ("reference_files", "related_test_files"):
+                for fp in localization.get(key) or []:
+                    norm_fp = str(fp).replace("\\", "/").lstrip("/").lower()
+                    if norm_fp not in loc_targets:
+                        loc_refs.add(norm_fp)
+
         if not summarize_references:
             plan_lower = plan.lower().replace("\\", "/")
             spec_lower = spec.lower().replace("\\", "/")
             for filepath in repo_files:
-                norm_path = filepath.replace("\\", "/").lower()
-                if norm_path in spec_lower or norm_path in plan_lower:
+                norm_path = filepath.replace("\\", "/").lstrip("/").lower()
+                is_mentioned = norm_path in spec_lower or norm_path in plan_lower
+                if is_mentioned or norm_path in loc_targets:
                     content = self.orch.workspace.read_file(filepath)
                     if not content.startswith("Error"):
                         repo_files_content[filepath] = content
+                elif norm_path in loc_refs:
+                    content = self.orch.workspace.read_file(filepath)
+                    if not content.startswith("Error"):
+                        if len(content.splitlines()) <= 150:
+                            repo_files_content[filepath] = content
+                        else:
+                            summary = summarize_file_source(
+                                filepath, content, max_lines=reference_max_lines
+                            )
+                            repo_files_content[filepath] = (
+                                f"[Read-only reference summary]\n{summary}" if summary else content
+                            )
             return repo_files_content
 
         target_files, reference_files = classify_target_vs_reference_files(repo_files, plan, spec)
         target_set = set(target_files)
         reference_set = set(reference_files)
         for filepath in repo_files:
-            if filepath not in target_set and filepath not in reference_set:
+            norm_path = filepath.replace("\\", "/").lstrip("/").lower()
+            in_target = filepath in target_set or norm_path in loc_targets
+            in_ref = (filepath in reference_set or norm_path in loc_refs) and not in_target
+            if not in_target and not in_ref:
                 continue
             content = self.orch.workspace.read_file(filepath)
             if content.startswith("Error"):
                 continue
-            if filepath in reference_set:
+            if in_ref:
                 summary = summarize_file_source(filepath, content, max_lines=reference_max_lines)
                 repo_files_content[filepath] = (
                     f"[Read-only reference summary]\n{summary}" if summary else content

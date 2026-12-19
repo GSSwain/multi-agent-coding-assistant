@@ -2,6 +2,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from maca.agents.clarifier import ClarifierAgent
+from maca.agents.codebase_explorer import CodebaseExplorerAgent, format_localization_context
 from maca.agents.planner import PlannerAgent
 from maca.agents.researcher import ResearcherAgent
 from maca.agents.spec import SpecAgent
@@ -389,16 +390,114 @@ class PlanningStage:
 
         return cast(Optional[Dict[str, str]], bootstrap_config)
 
+    def explore_brownfield_codebase(
+        self,
+        task_description: str,
+        task_context: TaskContext,
+        *,
+        client: Any = None,
+        interactive: bool = True,
+    ) -> Dict[str, Any]:
+        """Explore an existing brownfield repository to localize target files, callers, and tests."""
+        if task_context.bootstrap_config:
+            return {}
+        if _is_mock(self.orch.workspace) or _is_mock(self.orch.workspace.list_files):
+            return {}
+        repo_files = self.orch.workspace.list_files()
+        if not repo_files:
+            return {}
+
+        target_client = client or self._resolve_clarifier_client(client)
+        explorer_cls = _get_orch_attr("CodebaseExplorerAgent", CodebaseExplorerAgent)
+        explorer = explorer_cls(
+            target_client,
+            repo_path=self.orch.repo_path,
+            allowed_directory=self.orch.allowed_directory,
+        )
+        self.orch.display.show_step_header(
+            "Step 0.75: Exploring Brownfield Codebase...",
+            f"Scanning {len(repo_files)} repository file(s) to localize where the change belongs",
+        )
+        with console.status(
+            "[bold yellow]Codebase Explorer is locating target modules, files, and tests...",
+            spinner="dots",
+        ):
+            loc_output = explorer.explore(
+                task_description=task_description,
+                repo_files=repo_files,
+                tech_context=task_context.tech_context or None,
+            )
+
+        localization: Dict[str, Any] = (
+            loc_output.model_dump() if hasattr(loc_output, "model_dump") else dict(loc_output or {})
+        )
+        if hasattr(self.orch.display, "show_brownfield_localization"):
+            self.orch.display.show_brownfield_localization(localization)
+
+        # HITL ambiguity clarification before planning when explorer flags genuine ambiguity
+        questions = list(localization.get("clarifying_questions") or [])
+        if localization.get("ambiguous") and questions and interactive:
+            prompt_cls = _get_orch_attr("Prompt", Prompt)
+            prompt_ask_fn = getattr(prompt_cls, "ask", None)
+            if callable(prompt_ask_fn):
+                clarifications: List[Dict[str, str]] = []
+                console.print(
+                    "[bold yellow]A few quick clarifications before drafting the brownfield plan:[/bold yellow]"
+                )
+                for idx, question in enumerate(questions[:3], start=1):
+                    try:
+                        ans = str(
+                            prompt_ask_fn(f"[bold cyan]Q{idx}: {question}[/bold cyan]", default="")
+                        ).strip()
+                    except (KeyboardInterrupt, EOFError):
+                        raise
+                    except Exception:
+                        ans = ""
+                    if ans:
+                        clarifications.append({"question": str(question), "answer": ans})
+                if clarifications:
+                    localization["user_clarifications"] = clarifications
+                    localization["ambiguous"] = False
+
+        task_context.brownfield_localization = localization
+        record_step_progress(
+            self.orch,
+            task_context,
+            "codebase_explorer",
+            "codebase_exploration",
+            "COMPLETED",
+            (
+                f"Localized {len(localization.get('target_files') or [])} target file(s) and "
+                f"{len(localization.get('related_test_files') or [])} related test file(s)"
+            ),
+            details={
+                "target_modules": list(localization.get("target_modules") or []),
+                "target_files": list(localization.get("target_files") or []),
+                "reference_files": list(localization.get("reference_files") or []),
+                "related_test_files": list(localization.get("related_test_files") or []),
+            },
+        )
+        return localization
+
     def _get_effective_task_description(
         self, task_description: str, task_context: TaskContext, *, role: str = "general"
     ) -> str:
-        return format_bootstrap_task_description(
+        formatted = format_bootstrap_task_description(
             task_description,
             task_context.bootstrap_config,
             include_root_layout=True,
             task_context=task_context,
             role=role,
         )
+        if task_context.brownfield_localization and not task_context.bootstrap_config:
+            loc_block = format_localization_context(
+                task_context.brownfield_localization,
+                workspace=self.orch.workspace if role in ("plan", "spec") else None,
+                include_excerpts=(role in ("plan", "spec")),
+            )
+            if loc_block:
+                formatted = f"{formatted}\n\n{loc_block}"
+        return formatted
 
     def plan_task(
         self,
@@ -429,7 +528,17 @@ class PlanningStage:
             and not _is_mock(self.orch.workspace)
             and not _is_mock(self.orch.workspace.read_file)
         ):
-            repo_map = build_repo_map(repo_files, self.orch.workspace.read_file)
+            loc = task_context.brownfield_localization or {}
+            priority_files: List[str] = (
+                list(loc.get("target_files") or [])
+                + list(loc.get("reference_files") or [])
+                + list(loc.get("related_test_files") or [])
+            )
+            repo_map = build_repo_map(
+                repo_files,
+                self.orch.workspace.read_file,
+                priority_files=priority_files or None,
+            )
 
         self.orch.display.show_step_header("Step 1: Planner Agent starting...")
         with console.status(

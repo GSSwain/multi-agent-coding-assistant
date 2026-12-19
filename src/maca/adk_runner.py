@@ -86,7 +86,7 @@ def default_console_hitl_handler(kind: str, message: str, payload: Dict[str, Any
     except KeyboardInterrupt:
         raise
     except EOFError:
-        return "/cancel" if kind == "spec_approval" else "n"
+        return "/cancel" if kind in ("spec_approval", "plan_approval") else "n"
 
 
 def _coerce_interrupt_decision(raw: Any) -> InterruptDecision:

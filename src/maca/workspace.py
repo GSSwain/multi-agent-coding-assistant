@@ -104,6 +104,19 @@ class WorkspaceManager:
         except Exception:
             return False
 
+    _IGNORED_LIST_DIRS = frozenset(
+        {
+            "node_modules",
+            "__pycache__",
+            "target",
+            "build",
+            "dist",
+            "out",
+            "venv",
+            "coverage",
+        }
+    )
+
     def list_files(self, target_path: Optional[str] = None) -> List[str]:
         """List all non-hidden, non-ignored files in the repository under allowed_directory."""
         base_dir = os.path.abspath(target_path) if target_path else self.abs_allowed_directory
@@ -112,8 +125,10 @@ class WorkspaceManager:
 
         files_list = []
         for root, dirs, files in os.walk(base_dir):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
-            for file in files:
+            dirs[:] = sorted(
+                d for d in dirs if not d.startswith(".") and d not in self._IGNORED_LIST_DIRS
+            )
+            for file in sorted(files):
                 if not file.startswith("."):
                     rel_path = os.path.relpath(os.path.join(root, file), self.repo_path)
                     files_list.append(rel_path.replace("\\", "/"))

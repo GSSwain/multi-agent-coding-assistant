@@ -45,6 +45,7 @@ _CANCEL_TOKENS = frozenset({"/cancel", "cancel", "reject", "rejected", "n"})
 _RESUME_CONTEXT_FIELDS = (
     "bootstrap_config",
     "tech_context",
+    "brownfield_localization",
     "model_coverage",
     "version_examples",
 )
@@ -472,13 +473,35 @@ def clarify_node(ctx: Context):
                 interactive=bool(ctx.state.get("interactive", True)),
             )
             clarify_att.status = "completed"
-        if bootstrap_config or tc.tech_context:
+
+        brownfield_loc: Dict[str, Any] = {}
+        if not bootstrap_config:
+            with (
+                tc.track_stage("stage_1_planning"),
+                tc.track_attempt(
+                    "codebase_exploration",
+                    1,
+                    workflow_stage="stage_1_planning",
+                    agent="CodebaseExplorer",
+                ) as explore_att,
+                bind_task_context(tc),
+            ):
+                brownfield_loc = rt.planning_stage.explore_brownfield_codebase(
+                    tc.task,
+                    tc,
+                    client=client,
+                    interactive=bool(ctx.state.get("interactive", True)),
+                )
+                explore_att.status = "completed"
+
+        if bootstrap_config or tc.tech_context or brownfield_loc:
             _update_store(
                 rt,
                 ctx.state.get("task_id"),
                 stage="clarified" if bootstrap_config else "discovered",
                 bootstrap_config=bootstrap_config or None,
                 tech_context=tc.tech_context,
+                brownfield_localization=brownfield_loc or None,
                 model_coverage=tc.model_coverage,
                 version_examples=tc.version_examples,
             )
@@ -569,6 +592,23 @@ def plan_node(ctx: Context):
         _save_task_context(ctx, tc)
         _sync_checkpoint(ctx, rt, stage="planned", tc=tc)
         if complexity == "SIMPLE":
+            needs_brownfield_plan_hitl = (
+                bool(tc.brownfield_localization)
+                and not tc.bootstrap_config
+                and bool(ctx.state.get("interactive", True))
+                and not bool(ctx.state.get("auto_approve_spec", False))
+                and not is_resume
+            )
+            if needs_brownfield_plan_hitl:
+                yield Event(
+                    actions=EventActions(route="await_plan_approval"),
+                    output={
+                        "stage": "planned",
+                        "route": "await_plan_approval",
+                        "plan_file": plan_rel_path,
+                    },
+                )
+                return
             yield Event(
                 actions=EventActions(route="simple"),
                 output={"stage": "planned", "route": "simple", "plan_file": plan_rel_path},
@@ -578,6 +618,99 @@ def plan_node(ctx: Context):
         yield Event(
             actions=EventActions(route="needs_spec"),
             output={"stage": "planned", "route": "needs_spec", "plan_file": plan_rel_path},
+        )
+
+
+@node(name="plan_approval_hitl", rerun_on_resume=True)
+def plan_approval_hitl_node(ctx: Context):
+    """Stage 1b-HITL: Confirm brownfield localized targets & plan.md before editing existing repos."""
+    rt = _get_or_create_runtime(ctx)
+    tc = _load_task_context(ctx, rt)
+    task_id = ctx.state.get("task_id")
+    plan_rel_path = str(
+        ctx.state.get("plan_file") or os.path.join(".maca", tc.task_name, "plan.md")
+    )
+
+    with trace_node_span("maca.node.plan_approval_hitl", {"maca.plan_file": plan_rel_path}):
+        if bool(ctx.state.get("auto_approve_spec", False)):
+            _save_task_context(ctx, tc)
+            yield Event(actions=EventActions(route="approved"))
+            return
+
+        resume_ans = _extract_resume_text(ctx)
+        if resume_ans is not None:
+            if _is_cancel_response(resume_ans):
+                console.print("[bold red]Task cancelled by user.[/bold red]")
+                _update_store(
+                    rt,
+                    task_id,
+                    status="paused",
+                    stage="planned",
+                    plan_file=plan_rel_path,
+                )
+                if task_id and hasattr(rt.orchestrator.display, "show_resume_hint"):
+                    rt.orchestrator.display.show_resume_hint(
+                        format_resume_command(str(task_id), rt.orchestrator.repo_path),
+                        task_id=str(task_id),
+                        reason="Task paused during brownfield plan review",
+                    )
+                ctx.state["cancelled"] = True
+                ctx.state["status"] = "cancelled"
+                ctx.state["final_summary"] = (
+                    f"Task paused/cancelled during brownfield plan review ({plan_rel_path})."
+                )
+                _save_task_context(ctx, tc)
+                _sync_checkpoint(ctx, rt, stage="planned", tc=tc)
+                yield Event(actions=EventActions(route="cancelled"))
+                return
+
+            reloaded = rt.orchestrator.workspace.read_file(plan_rel_path)
+            updated_plan = (
+                reloaded
+                if isinstance(reloaded, str) and reloaded and not reloaded.startswith("Error")
+                else str(ctx.state.get("plan") or tc.plan or "")
+            )
+            extra_note = resume_ans.strip()
+            if extra_note and not _is_approval_response(extra_note):
+                updated_plan = (
+                    f"{updated_plan.rstrip()}\n\n## User Plan Refinement\n- {extra_note}\n"
+                )
+                if not config.SANDBOX_READ_ONLY:
+                    rt.orchestrator.workspace.write_file(plan_rel_path, updated_plan)
+
+            ctx.state["plan"] = updated_plan
+            ctx.state["spec"] = updated_plan
+            tc.plan = updated_plan
+            tc.spec = updated_plan
+            record_step_progress(
+                rt.orchestrator,
+                tc,
+                "planner",
+                "planning",
+                "APPROVED",
+                "Brownfield plan approved by user",
+                file_path=plan_rel_path,
+            )
+            _update_store(rt, task_id, stage="planned", plan_file=plan_rel_path)
+            _save_task_context(ctx, tc)
+            _sync_checkpoint(ctx, rt, stage="planned", tc=tc)
+            yield Event(actions=EventActions(route="approved"))
+            return
+
+        targets = list((tc.brownfield_localization or {}).get("target_files") or [])
+        targets_note = f" (targets: {', '.join(targets[:5])})" if targets else ""
+        yield RequestInput(
+            message=(
+                f"Brownfield plan is ready for review at {plan_rel_path}{targets_note}. "
+                "Modify it if needed. Press Enter to approve and proceed, type refinement notes, "
+                "or type '/cancel' to abort"
+            ),
+            payload={
+                "kind": "plan_approval",
+                "plan_path": plan_rel_path,
+                "target_files": targets,
+            },
+            response_schema=None,
         )
 
 
@@ -724,13 +857,19 @@ def spec_approval_hitl_node(ctx: Context):
             yield Event(actions=EventActions(route="approved"))
             return
 
+        targets = list((tc.brownfield_localization or {}).get("target_files") or [])
+        targets_note = f" (targets: {', '.join(targets[:5])})" if targets else ""
         yield RequestInput(
             message=(
-                f"Spec is ready for review at {spec_rel_path}. "
+                f"Spec is ready for review at {spec_rel_path}{targets_note}. "
                 "Modify it if needed. Press Enter to approve and continue, "
                 "or type '/cancel' to abort"
             ),
-            payload={"kind": "spec_approval", "spec_path": spec_rel_path},
+            payload={
+                "kind": "spec_approval",
+                "spec_path": spec_rel_path,
+                "target_files": targets,
+            },
             response_schema=None,
         )
 
@@ -930,7 +1069,10 @@ def coder_node(ctx: Context):
             if not repo_files_content and not nudge_prompt:
                 repo_files: List[str] = list(ctx.state.get("repo_files") or [])
                 repo_files_content = rt.coding_stage.collect_repo_files_content(
-                    repo_files, plan, spec
+                    repo_files,
+                    plan,
+                    spec,
+                    localization=tc.brownfield_localization or None,
                 )
                 ctx.state["repo_files_content"] = repo_files_content
 
@@ -1902,6 +2044,21 @@ def create_maca_workflow(name: str = "maca_workflow") -> Workflow:
             Edge(from_node=classify_and_route_node, to_node=clarify_node),
             Edge(from_node=clarify_node, to_node=plan_node),
             Edge(from_node=plan_node, to_node=coder_node, route="simple"),
+            Edge(
+                from_node=plan_node,
+                to_node=plan_approval_hitl_node,
+                route="await_plan_approval",
+            ),
+            Edge(
+                from_node=plan_approval_hitl_node,
+                to_node=coder_node,
+                route="approved",
+            ),
+            Edge(
+                from_node=plan_approval_hitl_node,
+                to_node=promote_and_finalize_node,
+                route="cancelled",
+            ),
             Edge(from_node=plan_node, to_node=spec_node, route="needs_spec"),
             Edge(from_node=spec_node, to_node=spec_approval_hitl_node, route="await_approval"),
             Edge(from_node=spec_node, to_node=coder_node, route="approved"),

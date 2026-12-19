@@ -466,6 +466,128 @@ class TaskRefinementOutput(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# 8. Brownfield Codebase Exploration & Change Localization (#104)
+# ---------------------------------------------------------------------------
+
+
+class CodebaseExploreTurnInput(BaseModel):
+    """Structured input for a bounded read-only codebase exploration turn."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_description: str
+    directory_tree: str = ""
+    tech_context_summary: str = ""
+    search_hits: str = ""
+    inspected_files: List[str] = Field(default_factory=list)
+    turn: int = 1
+
+
+class CodebaseExploreTurnOutput(BaseModel):
+    """Structured exploration actions requested by CodebaseExplorerAgent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    search_terms: List[str] = Field(
+        default_factory=list,
+        description="Up to 6 symbol, class, route, or keyword queries to search across the repo.",
+    )
+    read_files: List[str] = Field(
+        default_factory=list,
+        description="Up to 6 relative repository file paths to read for deeper inspection.",
+    )
+    done: bool = Field(
+        default=False,
+        description="True when enough evidence has been gathered to localize the change.",
+    )
+    rationale: str = Field(default="", description="Brief reasoning for next inspection step.")
+
+    @field_validator("search_terms", "read_files", mode="before")
+    @classmethod
+    def _coerce_explore_lists(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [line.strip("- *`'\" ").strip() for line in value.splitlines() if line.strip()]
+        if isinstance(value, list):
+            return [str(item).strip().strip("`'\"") for item in value if str(item).strip()]
+        return [str(value).strip()]
+
+
+class BrownfieldLocalizationOutput(BaseModel):
+    """Structured brownfield change-localization result produced before planning."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    understood_intent: str = Field(
+        default="",
+        description="Concise summary of what the user wants to change in this codebase.",
+    )
+    target_modules: List[str] = Field(
+        default_factory=list,
+        description="Module, package, or subproject directories where the change belongs.",
+    )
+    target_files: List[str] = Field(
+        default_factory=list,
+        description="Existing repository relative file paths to modify.",
+    )
+    new_files: List[str] = Field(
+        default_factory=list,
+        description="Proposed new relative file paths following existing repository conventions.",
+    )
+    reference_files: List[str] = Field(
+        default_factory=list,
+        description="Read-only existing caller, interface, or config files providing context.",
+    )
+    related_test_files: List[str] = Field(
+        default_factory=list,
+        description="Existing test files covering the target area that must be run or extended.",
+    )
+    conventions_observed: List[str] = Field(
+        default_factory=list,
+        description="Concrete code, architecture, DI, error-handling, or test conventions observed.",
+    )
+    ambiguous: bool = Field(
+        default=False,
+        description="True when requirements or target placement have genuine ambiguity needing user input.",
+    )
+    clarifying_questions: List[str] = Field(
+        default_factory=list,
+        description="Up to 3 concise, specific clarifying questions for the user when ambiguous is true.",
+    )
+    confidence: RefinementConfidence = Field(
+        default="MEDIUM",
+        description="Confidence in the localization: HIGH, MEDIUM, or LOW.",
+    )
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _coerce_loc_confidence(cls, value: Any) -> str:
+        raw = str(value or "MEDIUM").strip().upper()
+        return raw if raw in {"HIGH", "MEDIUM", "LOW"} else "MEDIUM"
+
+    @field_validator(
+        "target_modules",
+        "target_files",
+        "new_files",
+        "reference_files",
+        "related_test_files",
+        "conventions_observed",
+        "clarifying_questions",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_loc_lists(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [line.strip("- *`'\" ").strip() for line in value.splitlines() if line.strip()]
+        if isinstance(value, list):
+            return [str(item).strip().strip("`'\"") for item in value if str(item).strip()]
+        return [str(value).strip()]
+
+
+# ---------------------------------------------------------------------------
 # JSON Schema Normalization Helpers (Ollama / Gemini / Claude)
 # ---------------------------------------------------------------------------
 
