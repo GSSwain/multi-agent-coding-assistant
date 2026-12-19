@@ -20,7 +20,7 @@ from maca.permissions import (  # noqa: E402
     has_workspace_permission,
 )
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
-from maca.task_refiner import format_resume_command  # noqa: E402
+from maca.task_refiner import TaskTerminatedInterrupt, format_resume_command  # noqa: E402
 from maca.tech_discovery import is_workspace_empty  # noqa: E402
 
 console = Console()
@@ -33,7 +33,8 @@ def display_welcome(orch=None):
         " - [bold green]Simple Complexity[/bold green] -> [bold cyan]Local Gemma[/bold cyan] (via Ollama)\n"
         " - [bold yellow]Medium Complexity[/bold yellow] -> [bold cyan]Google Gemini[/bold cyan] (via API)\n"
         " - [bold red]Complex / Very Complex Complexity[/bold red] -> [bold cyan]Anthropic Claude[/bold cyan] (via API)\n\n"
-        "Type your task prompt directly, type [bold green]continue[/bold green] to resume a recent task, or use special slash commands:\n"
+        "Type your task prompt directly, type [bold green]continue[/bold green] (or [bold green]continue <id>[/bold green]) to resume a previous conversation, or use special slash commands:\n"
+        " - [bold magenta]/resume [id][/bold magenta] or [bold magenta]/continue [id][/bold magenta]: List previous conversations (10 per page) or resume by ID\n"
         " - [bold magenta]/exit[/bold magenta] or [bold magenta]/quit[/bold magenta]: Exit the assistant\n"
         " - [bold magenta]/status[/bold magenta]: Run live connection checks on all models\n"
         " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: gemma, gemini, claude, auto)\n"
@@ -210,70 +211,137 @@ def parse_interactive_command(prompt, parser):
 
     try:
         sub_args, unknown = parser.parse_known_args(tokens[start_idx:])
-        return sub_args.task, sub_args.model, True
+        if getattr(sub_args, "resume", None):
+            return f"resume {sub_args.resume}", sub_args.model, True
+        raw_task = sub_args.task
+        if isinstance(raw_task, list):
+            joined = " ".join(str(t) for t in raw_task if str(t).strip()).strip()
+            task_str: Optional[str] = joined or None
+        else:
+            task_str = raw_task
+        return task_str, sub_args.model, True
     except Exception:
         return None, None, False
 
 
-def handle_continue_intent(orch: Orchestrator, model_override: Optional[str] = None) -> bool:
-    """Identify recent task(s) in the working directory, confirm with the user, and resume."""
-    candidates = orch.task_store.get_recent_candidates()
-    if not candidates:
+def _truncate_cell(text: str, max_len: int = 64) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    return clean[: max_len - 1].rstrip() + "…"
+
+
+def handle_continue_intent(
+    orch: Orchestrator,
+    model_override: Optional[str] = None,
+    *,
+    target_id: Optional[str] = None,
+    page_size: int = 10,
+) -> bool:
+    """List all previous conversations in reverse chronological order (paginated) and resume one.
+
+    When ``target_id`` is provided, resumes that conversation directly by ID.
+    """
+    if target_id and str(target_id).strip():
+        return resume_task_by_id(orch, str(target_id).strip(), model_override=model_override)
+
+    all_tasks = orch.task_store.load_tasks()
+    if not all_tasks:
         console.print(
-            "[bold yellow]No previous tasks found in this working directory to continue.[/bold yellow]"
+            "[bold yellow]No previous conversations found in this working directory to continue.[/bold yellow]"
         )
         return False
 
-    if len(candidates) == 1:
-        selected_task = candidates[0]
-        console.print(
-            Panel(
-                f"[bold white]Task:[/bold white] {selected_task.get('task_description', '')}\n"
-                f"[bold white]Stage:[/bold white] {selected_task.get('stage', 'unknown')} | "
-                f"[bold white]Status:[/bold white] {selected_task.get('status', 'unknown')}\n"
-                f"[bold white]Last Updated:[/bold white] {selected_task.get('updated_at', 'unknown')}",
-                title="[bold cyan]Most Recent Task[/bold cyan]",
-                border_style="cyan",
+    eff_page_size = max(1, int(page_size))
+    total = len(all_tasks)
+    total_pages = (total + eff_page_size - 1) // eff_page_size
+    page = 1
+    selected_task = None
+
+    while selected_task is None:
+        start_idx = (page - 1) * eff_page_size
+        end_idx = min(start_idx + eff_page_size, total)
+        page_items = all_tasks[start_idx:end_idx]
+
+        table = Table(
+            title=(
+                f"Previous Conversations (Page {page}/{total_pages} — "
+                f"showing {start_idx + 1}-{end_idx} of {total}, newest first)"
             )
         )
-        confirm = Prompt.ask(
-            "[bold yellow]Continue this task? (y/n)[/bold yellow]",
-            choices=["y", "n"],
-            default="y",
-        )
-        if confirm.strip().lower() != "y":
-            console.print("[bold yellow]Continue cancelled.[/bold yellow]")
-            return False
-    else:
-        table = Table(title="Recent Tasks in This Working Directory")
         table.add_column("#", style="cyan")
+        table.add_column("ID", style="bold cyan")
         table.add_column("Task", style="white")
         table.add_column("Stage", style="yellow")
         table.add_column("Status", style="magenta")
         table.add_column("Last Updated", style="green")
 
-        for idx, task in enumerate(candidates, start=1):
+        for offset, task in enumerate(page_items):
+            row_num = start_idx + offset + 1
             table.add_row(
-                str(idx),
-                str(task.get("task_description", "")),
+                str(row_num),
+                str(task.get("task_id", "")),
+                _truncate_cell(str(task.get("task_description", ""))),
                 str(task.get("stage", "unknown")),
                 str(task.get("status", "unknown")),
                 str(task.get("updated_at", "unknown")),
             )
 
         console.print(table)
-        valid_choices = [str(i) for i in range(1, len(candidates) + 1)] + ["cancel"]
-        choice = Prompt.ask(
-            "[bold yellow]Multiple recent tasks found. Which task do you want to continue? (enter number or 'cancel')[/bold yellow]",
-            choices=valid_choices,
-            default="1",
-        )
-        if choice.strip().lower() == "cancel":
+
+        nav_parts = [f"number ({start_idx + 1}-{end_idx}) or conversation ID"]
+        if page < total_pages:
+            nav_parts.append("'n' next")
+        if page > 1:
+            nav_parts.append("'p' prev")
+        nav_parts.append("'cancel'")
+        prompt_text = f"[bold yellow]Select conversation ({', '.join(nav_parts)})[/bold yellow]"
+
+        try:
+            raw_choice = str(Prompt.ask(prompt_text, default=str(start_idx + 1))).strip()
+        except (KeyboardInterrupt, EOFError):
             console.print("[bold yellow]Continue cancelled.[/bold yellow]")
             return False
-        selected_task = candidates[int(choice) - 1]
 
-    orch.resume_task(selected_task, model_override=model_override)
+        choice_low = raw_choice.lower()
+        if choice_low in ("cancel", "q", "quit", "exit"):
+            console.print("[bold yellow]Continue cancelled.[/bold yellow]")
+            return False
+        if choice_low in ("n", "next"):
+            if page < total_pages:
+                page += 1
+            else:
+                console.print("[yellow]Already on the last page.[/yellow]")
+            continue
+        if choice_low in ("p", "prev", "previous"):
+            if page > 1:
+                page -= 1
+            else:
+                console.print("[yellow]Already on the first page.[/yellow]")
+            continue
+
+        if raw_choice.isdigit():
+            idx = int(raw_choice)
+            if 1 <= idx <= total:
+                selected_task = all_tasks[idx - 1]
+                break
+            console.print(
+                f"[bold red]Invalid selection '{raw_choice}'. Choose 1-{total}.[/bold red]"
+            )
+            continue
+
+        matched = orch.task_store.get_task_by_id(raw_choice)
+        if matched is not None:
+            selected_task = matched
+            break
+
+        console.print(
+            f"[bold red]Invalid selection '{raw_choice}'. Enter a row number, conversation ID, "
+            "'n'/'p' to paginate, or 'cancel'.[/bold red]"
+        )
+
+    with _install_termination_signal_handlers():
+        orch.resume_task(selected_task, model_override=model_override)
     return True
 
 
@@ -345,7 +413,12 @@ def launch_adk_web_ui(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
-    parser.add_argument("task", nargs="?", default=None, help="The coding task description")
+    parser.add_argument(
+        "task",
+        nargs="*",
+        default=None,
+        help="The coding task description (or 'continue [conversation_id]' / 'resume [conversation_id]')",
+    )
     parser.add_argument("--repo", default=".", help="Target repository directory path")
     parser.add_argument(
         "--allowed-dir",
@@ -404,24 +477,34 @@ def _verify_sandbox_access(repo_path: str) -> None:
 
 
 @contextmanager
-def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
-    """Convert SIGTERM into KeyboardInterrupt on main thread so tasks checkpoint & print resume info."""
-    if not hasattr(signal, "SIGTERM") or threading.current_thread() is not threading.main_thread():
+def _install_termination_signal_handlers() -> Iterator[None]:
+    """Convert SIGTERM/SIGHUP into TaskTerminatedInterrupt on main thread to checkpoint & print resume info."""
+    if threading.current_thread() is not threading.main_thread():
         yield
         return
 
-    def _handle_sigterm(_signum, _frame):
-        raise KeyboardInterrupt("Task terminated via SIGTERM")
+    managed_signals = [
+        sig for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if sig
+    ]
+    if not managed_signals:
+        yield
+        return
 
-    prev_handler = signal.getsignal(signal.SIGTERM)
+    def _handle_term(signum, _frame):
+        raise TaskTerminatedInterrupt(f"Task terminated by signal {signum}")
+
+    prev_handlers = {}
     try:
-        signal.signal(signal.SIGTERM, _handle_sigterm)
+        for sig in managed_signals:
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle_term)
         yield
     finally:
-        try:
-            signal.signal(signal.SIGTERM, prev_handler)
-        except Exception:
-            pass
+        for sig, prev in prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except Exception:
+                pass
 
 
 def resume_task_by_id(
@@ -433,10 +516,11 @@ def resume_task_by_id(
     record = orch.task_store.get_task_by_id(task_id)
     if record is None:
         console.print(
-            f"[bold red]No conversation/task found matching ID '{task_id}' in {orch.repo_path}.[/bold red]"
+            f"[bold red]No conversation/task found matching ID '{task_id}' in {orch.repo_path}.[/bold red]\n"
+            "[yellow]Run 'maca continue' to browse available conversations.[/yellow]"
         )
         return False
-    with _sigterm_as_keyboard_interrupt():
+    with _install_termination_signal_handlers():
         orch.resume_task(record, model_override=model_override)
     return True
 
@@ -449,7 +533,8 @@ def _execute_task_prompt(
 ) -> None:
     """Route a task prompt to continue-resume or full workflow execution."""
     if intent_classifier.identify(task_description) == INTENT_CONTINUE:
-        handle_continue_intent(orch, model_override=model_override)
+        target_id = intent_classifier.extract_continue_task_id(task_description)
+        handle_continue_intent(orch, model_override=model_override, target_id=target_id)
         return
 
     active_orch = orch
@@ -462,7 +547,7 @@ def _execute_task_prompt(
         )
         active_orch, task_description = _apply_target_input(orch, task_description, target)
 
-    with _sigterm_as_keyboard_interrupt():
+    with _install_termination_signal_handlers():
         active_orch.run_task(task_description, model_override=model_override)
 
 
@@ -483,6 +568,10 @@ def _handle_slash_command(
         return False, model_override
     if cmd == "/status":
         print_backends_status(orch, run_handshakes=True)
+        return False, model_override
+    if cmd in ("/resume", "/continue"):
+        target_id = parts[1].strip() if len(parts) > 1 else None
+        handle_continue_intent(orch, model_override=model_override, target_id=target_id)
         return False, model_override
     if cmd == "/clean":
         count, _ = orch.workspace.cleanup_tasks(staging_only=True)
@@ -579,12 +668,20 @@ def main():
     orch = Orchestrator(args.repo, allowed_directory=args.allowed_dir)
     intent_classifier = IntentClassifier()
 
+    raw_task_arg = args.task
+    if isinstance(raw_task_arg, list):
+        cli_task: Optional[str] = (
+            " ".join(str(t) for t in raw_task_arg if str(t).strip()).strip() or None
+        )
+    else:
+        cli_task = raw_task_arg
+
     if args.clean:
         count, _ = orch.workspace.cleanup_tasks()
         console.print(
             f"[bold green]✓ Cleaned {count} task artifact directories from .maca/[/bold green]"
         )
-        if not args.task and not args.resume:
+        if not cli_task and not args.resume:
             return
 
     if args.resume:
@@ -602,9 +699,9 @@ def main():
             console.print(f"[bold red]Error resuming task: {exc}[/bold red]")
         return
 
-    if args.task:
+    if cli_task:
         try:
-            _execute_task_prompt(orch, intent_classifier, args.task, args.model)
+            _execute_task_prompt(orch, intent_classifier, cli_task, args.model)
         except KeyboardInterrupt:
             tasks = orch.task_store.load_tasks()
             if tasks:
