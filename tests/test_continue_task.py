@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -575,6 +576,239 @@ class ContinueTaskTests(unittest.TestCase):
                 orch.resume_task(failed_task)
 
             self.assertTrue(os.path.exists(os.path.join(tmpdir, "api.py")))
+
+    def test_is_transient_llm_error_classification(self):
+        import urllib.error
+
+        from maca.adk_runner import is_transient_llm_error
+
+        # Transient errors
+        self.assertTrue(is_transient_llm_error(TimeoutError("read timed out")))
+        self.assertTrue(is_transient_llm_error(ConnectionResetError("reset by peer")))
+        wrapped = RuntimeError("Agent Reviewer failed during generation: timed out")
+        wrapped.__cause__ = TimeoutError("timed out")
+        self.assertTrue(is_transient_llm_error(wrapped))
+        self.assertTrue(
+            is_transient_llm_error(
+                RuntimeError(
+                    "Agent Reviewer failed during generation: Ollama HTTP request timed out after 180s"
+                )
+            )
+        )
+        http_503 = urllib.error.HTTPError("http://x", 503, "Service Unavailable", None, None)
+        http_429 = urllib.error.HTTPError("http://x", 429, "Too Many Requests", None, None)
+        self.assertTrue(is_transient_llm_error(http_503))
+        self.assertTrue(is_transient_llm_error(http_429))
+
+        # Permanent / non-transient errors (fail fast)
+        self.assertFalse(is_transient_llm_error(PermissionError("access denied")))
+        self.assertFalse(is_transient_llm_error(ValueError("bad schema")))
+        self.assertFalse(is_transient_llm_error(RuntimeError("Invalid API key provided")))
+        self.assertFalse(is_transient_llm_error(RuntimeError("model not found")))
+        http_401 = urllib.error.HTTPError("http://x", 401, "Unauthorized", None, None)
+        http_404 = urllib.error.HTTPError("http://x", 404, "Not Found", None, None)
+        self.assertFalse(is_transient_llm_error(http_401))
+        self.assertFalse(is_transient_llm_error(http_404))
+
+    def test_resume_from_qa_passed_jumps_directly_to_reviewer(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            task_desc = "Build a Rust API already past QA"
+            safe_name = "build-rust-qa-passed"
+            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            os.makedirs(task_dir, exist_ok=True)
+            plan_rel = f".maca/{safe_name}/plan.md"
+            spec_rel = f".maca/{safe_name}/spec.md"
+            with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
+                fh.write("1. Create lib.rs\n")
+            with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
+                fh.write("## Spec\n1. Create lib.rs\n")
+            orch.workspace.flush_to_staging(
+                safe_name, {"src/lib.rs": "pub fn ok() -> bool { true }\n"}
+            )
+            created = orch.task_store.create_task(
+                task_desc, task_name=safe_name, complexity="MEDIUM"
+            )
+            qa_passed_task = orch.task_store.update_task(
+                created["task_id"],
+                stage="qa_passed",
+                status="in_progress",
+                plan_file=plan_rel,
+                spec_file=spec_rel,
+                qa_report={"passed": True, "tests_run": 14, "summary": "All 14 test(s) passed."},
+            )
+
+            with (
+                mock.patch.object(orch, "_is_gemini_online", return_value=True),
+                mock.patch.object(orch, "_is_claude_online", return_value=False),
+                mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
+                mock.patch.object(
+                    orch,
+                    "_is_coder_done",
+                    side_effect=AssertionError("verify_completion should be skipped on qa_passed"),
+                ),
+                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            ):
+                qa_inst = mock_qa_cls.return_value
+                qa_inst.audit_test_coverage.side_effect = AssertionError(
+                    "QA coverage audit should be skipped on qa_passed resume"
+                )
+                qa_inst.run_tests.side_effect = AssertionError(
+                    "QA test run should be skipped on qa_passed resume"
+                )
+                reviewer_inst = mock_reviewer_cls.return_value
+                reviewer_inst.run.return_value = "APPROVED"
+                reviewer_inst.parse_files.return_value = {}
+                reviewer_inst.is_approved.return_value = True
+
+                res = orch.resume_task(qa_passed_task)
+
+            self.assertEqual(res.status, "completed")
+            self.assertTrue(res.is_approved)
+            reviewer_inst.run.assert_called_once()
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, "src", "lib.rs")))
+
+    def test_auto_recovery_on_transient_reviewer_timeout_succeeds_and_records_telemetry(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            task_desc = "Build API with transient review timeout"
+            safe_name = "build-api-transient-timeout"
+            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            os.makedirs(task_dir, exist_ok=True)
+            plan_rel = f".maca/{safe_name}/plan.md"
+            spec_rel = f".maca/{safe_name}/spec.md"
+            with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
+                fh.write("1. Create app.py\n")
+            with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
+                fh.write("## Spec\n1. Create app.py\n")
+            orch.workspace.flush_to_staging(safe_name, {"app.py": "def ok():\n    return True\n"})
+            created = orch.task_store.create_task(
+                task_desc, task_name=safe_name, complexity="MEDIUM"
+            )
+            qa_passed_task = orch.task_store.update_task(
+                created["task_id"],
+                stage="qa_passed",
+                status="in_progress",
+                plan_file=plan_rel,
+                spec_file=spec_rel,
+            )
+
+            seen_timeouts = []
+            orig_timeout = config.OLLAMA_TIMEOUT_SECONDS
+            orig_explicit = config.OLLAMA_TIMEOUT_EXPLICIT
+
+            def _flaky_review(*args, **kwargs):
+                seen_timeouts.append(config.OLLAMA_TIMEOUT_SECONDS)
+                if len(seen_timeouts) == 1:
+                    raise RuntimeError(
+                        "Agent Reviewer failed during generation: Ollama HTTP request timed out after 180s"
+                    )
+                return "APPROVED"
+
+            with (
+                mock.patch.object(config, "AUTO_RESUME_MAX_RETRIES", 2),
+                mock.patch.object(config, "AUTO_RESUME_BACKOFF_SECONDS", 0.0),
+                mock.patch.object(config, "AUTO_RESUME_TIMEOUT_STEP_SECONDS", 60.0),
+                mock.patch.object(orch, "_is_gemini_online", return_value=True),
+                mock.patch.object(orch, "_is_claude_online", return_value=False),
+                mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
+                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            ):
+                qa_inst = mock_qa_cls.return_value
+                qa_inst.run_tests.side_effect = AssertionError("QA should not re-run on recovery")
+                reviewer_inst = mock_reviewer_cls.return_value
+                reviewer_inst.run.side_effect = _flaky_review
+                reviewer_inst.parse_files.return_value = {}
+                reviewer_inst.is_approved.return_value = True
+
+                res = orch.resume_task(qa_passed_task)
+
+            self.assertEqual(res.status, "completed")
+            self.assertTrue(res.is_approved)
+            self.assertEqual(len(seen_timeouts), 2)
+            self.assertGreater(seen_timeouts[1], seen_timeouts[0])
+            # Original timeout settings restored cleanly in finally
+            self.assertEqual(config.OLLAMA_TIMEOUT_SECONDS, orig_timeout)
+            self.assertEqual(config.OLLAMA_TIMEOUT_EXPLICIT, orig_explicit)
+            self.assertEqual(len(res.auto_recoveries), 1)
+            self.assertEqual(res.auto_recoveries[0]["attempt"], 1)
+            self.assertEqual(res.auto_recoveries[0]["stage"], "staged")
+            # Recorded in progress.md and task.json
+            progress_md = os.path.join(task_dir, "progress.md")
+            self.assertTrue(os.path.exists(progress_md))
+            with open(progress_md, encoding="utf-8") as fh:
+                self.assertIn("AUTO_RECOVERY", fh.read())
+            task_json_path = os.path.join(task_dir, "task.json")
+            self.assertTrue(os.path.exists(task_json_path))
+            with open(task_json_path, encoding="utf-8") as fh:
+                saved_meta = json.load(fh)
+            self.assertIn("auto_recovery", saved_meta.get("stages") or {})
+            self.assertEqual(saved_meta["stages"]["auto_recovery"]["attempt"], 1)
+            self.assertEqual(
+                len((res.state.get("task_context") or {}).get("auto_recoveries") or []), 1
+            )
+
+    def test_auto_recovery_exhaustion_and_non_transient_fail_fast(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orch = Orchestrator(tmpdir)
+            task_desc = "Build API timeout exhaustion"
+            safe_name = "build-api-exhaustion"
+            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            os.makedirs(task_dir, exist_ok=True)
+            plan_rel = f".maca/{safe_name}/plan.md"
+            spec_rel = f".maca/{safe_name}/spec.md"
+            with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
+                fh.write("1. Create app.py\n")
+            with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
+                fh.write("## Spec\n1. Create app.py\n")
+            orch.workspace.flush_to_staging(safe_name, {"app.py": "x = 1\n"})
+            created = orch.task_store.create_task(
+                task_desc, task_name=safe_name, complexity="MEDIUM"
+            )
+            qa_passed_task = orch.task_store.update_task(
+                created["task_id"],
+                stage="qa_passed",
+                status="in_progress",
+                plan_file=plan_rel,
+                spec_file=spec_rel,
+            )
+
+            # 1) Exhausting transient retries stops after max_retries and persists checkpoint
+            with (
+                mock.patch.object(config, "AUTO_RESUME_MAX_RETRIES", 1),
+                mock.patch.object(config, "AUTO_RESUME_BACKOFF_SECONDS", 0.0),
+                mock.patch.object(orch, "_is_gemini_online", return_value=True),
+                mock.patch.object(orch, "_is_claude_online", return_value=False),
+                mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
+                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            ):
+                reviewer_inst = mock_reviewer_cls.return_value
+                reviewer_inst.run.side_effect = RuntimeError("Ollama HTTP request timed out")
+                with self.assertRaises(RuntimeError):
+                    orch.resume_task(qa_passed_task)
+                # 1 initial call + 1 auto-recovery retry = 2 calls
+                self.assertEqual(reviewer_inst.run.call_count, 2)
+
+            saved = orch.task_store.load_tasks()[-1]
+            self.assertEqual(saved["stage"], "staged")
+            self.assertEqual(saved["status"], "paused")
+
+            # 2) Non-transient error fails fast with 0 retries
+            with (
+                mock.patch.object(config, "AUTO_RESUME_MAX_RETRIES", 2),
+                mock.patch.object(config, "AUTO_RESUME_BACKOFF_SECONDS", 0.0),
+                mock.patch.object(orch, "_is_gemini_online", return_value=True),
+                mock.patch.object(orch, "_is_claude_online", return_value=False),
+                mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
+                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            ):
+                reviewer_inst = mock_reviewer_cls.return_value
+                reviewer_inst.run.side_effect = RuntimeError("Invalid API key")
+                with self.assertRaises(RuntimeError):
+                    orch.resume_task(qa_passed_task)
+                self.assertEqual(reviewer_inst.run.call_count, 1)
 
 
 if __name__ == "__main__":
