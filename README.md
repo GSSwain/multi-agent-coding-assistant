@@ -183,8 +183,9 @@ uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama 
 ```sh
 uv run maca                                                     # Interactive REPL
 uv run maca "write a hello world script in output.py"           # Single task
-uv run maca --model local "implement a custom tokenizer"        # Force best local Ollama model (options: local|gemma|qwen|phi|gemini|claude)
-uv run maca --model gemini "implement a custom tokenizer"       # Override model (local|gemma|qwen|phi|gemini|claude)
+uv run maca --model local "implement a custom tokenizer"        # Auto-select latest best local Ollama model
+uv run maca --model qwen4:35b-a3b "implement a custom tokenizer" # Select any specific Ollama <model>:<tag> (or family: gemma|qwen|phi)
+uv run maca --model gemini "implement a custom tokenizer"       # Override model (local|gemma|qwen|phi|gemini|claude|<model>:<tag>)
 uv run maca continue                                            # Browse all previous conversations (10 per page) & resume
 uv run maca continue <task_id>                                  # Resume a specific conversation directly by ID
 uv run maca --resume <task_id>                                  # Resume a specific conversation directly by ID flag

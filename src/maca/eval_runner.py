@@ -17,6 +17,7 @@ from google.adk.evaluation.eval_set import EvalSet
 from maca import maca_config as config
 from maca.agents.reviewer import ReviewerAgent
 from maca.intent import INTENT_CONTINUE, IntentClassifier
+from maca.local_model_selector import is_valid_model_override
 from maca.models.adk_bridge import run_adk_structured_agent
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
@@ -960,6 +961,16 @@ def print_eval_summary(summary: EvalSuiteSummary) -> None:
     )
 
 
+def _parse_eval_model_arg(value: str) -> str:
+    cleaned = (value or "").strip()
+    if is_valid_model_override(cleaned):
+        return cleaned.lower() if ":" not in cleaned else cleaned
+    raise argparse.ArgumentTypeError(
+        f"Invalid model '{value}'. Choose local, gemma, qwen, phi, gemini, claude, "
+        "or an explicit Ollama model tag (e.g. qwen4:35b-a3b)."
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Run MACA ADK 2 output quality eval suite.")
     parser.add_argument(
@@ -971,8 +982,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--model",
         default="local",
-        choices=["local", "gemma", "qwen", "phi", "gemini", "claude"],
-        help="Model backend to evaluate (default: local)",
+        type=_parse_eval_model_arg,
+        help="Model backend to evaluate (default: local; supports local|gemma|qwen|phi|gemini|claude or any Ollama <model>:<tag>)",
     )
     parser.add_argument(
         "--cases",

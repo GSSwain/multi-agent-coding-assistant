@@ -14,6 +14,7 @@ if package_root not in sys.path:
 
 from maca import maca_config as config  # noqa: E402
 from maca.intent import INTENT_CONTINUE, IntentClassifier  # noqa: E402
+from maca.local_model_selector import is_valid_model_override  # noqa: E402
 from maca.orchestrator import Orchestrator  # noqa: E402
 from maca.permissions import (  # noqa: E402
     grant_workspace_permission,
@@ -37,7 +38,7 @@ def display_welcome(orch=None):
         " - [bold magenta]/resume [id][/bold magenta] or [bold magenta]/continue [id][/bold magenta]: List previous conversations (10 per page) or resume by ID\n"
         " - [bold magenta]/exit[/bold magenta] or [bold magenta]/quit[/bold magenta]: Exit the assistant\n"
         " - [bold magenta]/status[/bold magenta]: Run live connection checks on all models\n"
-        " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: local, gemma, qwen, phi, gemini, claude, auto)\n"
+        " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: local, gemma, qwen, phi, gemini, claude, auto, or any Ollama <model>:<tag> e.g. qwen4:35b-a3b)\n"
         " - [bold magenta]/clean[/bold magenta]: Clean up staging directories under .maca/\n"
         " - [bold magenta]/help[/bold magenta]: Show this help message"
     )
@@ -411,6 +412,16 @@ def launch_adk_web_ui(
     return int(proc.returncode)
 
 
+def _parse_model_arg(value: str) -> str:
+    cleaned = (value or "").strip()
+    if is_valid_model_override(cleaned):
+        return cleaned.lower() if ":" not in cleaned else cleaned
+    raise argparse.ArgumentTypeError(
+        f"Invalid model '{value}'. Choose local, gemma, qwen, phi, gemini, claude, "
+        "or an explicit Ollama model tag (e.g. qwen4:35b-a3b)."
+    )
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
     parser.add_argument(
@@ -428,8 +439,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        choices=["local", "gemma", "qwen", "phi", "gemini", "claude"],
-        help="Force a specific model backend (use 'local' for auto-selected Ollama model, or a local family: gemma, qwen, phi)",
+        type=_parse_model_arg,
+        help=(
+            "Force a specific model backend ('local' auto-selects the latest best Ollama model; "
+            "use 'gemma'/'qwen'/'phi' for a family, 'gemini'/'claude' for cloud, or any specific "
+            "Ollama tag like 'qwen4:35b-a3b' or 'gemma4:26b-a4b-it-q8_0')"
+        ),
     )
     parser.add_argument(
         "--clean",
@@ -580,20 +595,23 @@ def _handle_slash_command(
     if cmd == "/model":
         if len(parts) <= 1:
             console.print(
-                "[bold red]Usage: /model <local|gemma|qwen|phi|gemini|claude|auto>[/bold red]"
+                "[bold red]Usage: /model <local|gemma|qwen|phi|gemini|claude|auto|model:tag>[/bold red]"
             )
             return False, model_override
-        val = parts[1].lower()
-        if val in ("local", "gemma", "qwen", "phi", "gemini", "claude"):
-            console.print(f"[bold green]Model override set to {val.upper()}[/bold green]")
-            return False, val
-        if val == "auto":
+        raw_val = parts[1].strip()
+        val_lower = raw_val.lower()
+        if val_lower == "auto":
             console.print(
                 "[bold green]Model routing set to AUTO (based on complexity)[/bold green]"
             )
             return False, None
+        if is_valid_model_override(raw_val):
+            selected = raw_val if ":" in raw_val else val_lower
+            display_val = selected if ":" in selected else selected.upper()
+            console.print(f"[bold green]Model override set to {display_val}[/bold green]")
+            return False, selected
         console.print(
-            "[bold red]Invalid model. Options: local, gemma, qwen, phi, gemini, claude, auto[/bold red]"
+            "[bold red]Invalid model. Options: local, gemma, qwen, phi, gemini, claude, auto, or an Ollama <model>:<tag>.[/bold red]"
         )
         return False, model_override
 

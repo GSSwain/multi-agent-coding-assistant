@@ -393,9 +393,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
             MODEL_PHI_14B,
             MODEL_PHI_MINI,
             MODEL_PHI_REASONING_14B,
+            MODEL_QWEN3_8B,
+            MODEL_QWEN3_14B,
             MODEL_QWEN4_35B,
-            MODEL_QWEN_7B,
-            MODEL_QWEN_14B,
             select_local_model,
         )
 
@@ -409,10 +409,10 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(qwen_32.num_ctx, 65536)
 
         qwen_16 = select_local_model(total_memory_gb=16.0, family="qwen")
-        self.assertEqual(qwen_16.model, MODEL_QWEN_14B)
+        self.assertEqual(qwen_16.model, MODEL_QWEN3_14B)
 
         qwen_8 = select_local_model(total_memory_gb=8.0, family="qwen")
-        self.assertEqual(qwen_8.model, MODEL_QWEN_7B)
+        self.assertEqual(qwen_8.model, MODEL_QWEN3_8B)
 
         phi_40 = select_local_model(total_memory_gb=40.0, family="phi")
         self.assertEqual(phi_40.family, "phi")
@@ -501,9 +501,22 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         from maca.main import _build_arg_parser, _handle_slash_command
 
         parser = _build_arg_parser()
-        for choice in ("local", "gemma", "qwen", "phi", "gemini", "claude"):
+        for choice in (
+            "local",
+            "gemma",
+            "qwen",
+            "phi",
+            "gemini",
+            "claude",
+            "qwen4:35b-a3b",
+            "gemma4:26b-a4b-it-q8_0",
+            "phi4-reasoning:14b",
+        ):
             args = parser.parse_args(["--model", choice, "fix bug"])
             self.assertEqual(args.model, choice)
+
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--model", "nonexistent_backend", "fix bug"])
 
         mock_orch = mock.MagicMock()
         should_exit, updated = _handle_slash_command("/model local", mock_orch, None)
@@ -515,6 +528,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
 
         _, updated_phi = _handle_slash_command("/model phi", mock_orch, None)
         self.assertEqual(updated_phi, "phi")
+
+        _, updated_tag = _handle_slash_command("/model qwen4:35b-a3b", mock_orch, None)
+        self.assertEqual(updated_tag, "qwen4:35b-a3b")
 
         _, updated_auto = _handle_slash_command("/model auto", mock_orch, "local")
         self.assertIsNone(updated_auto)

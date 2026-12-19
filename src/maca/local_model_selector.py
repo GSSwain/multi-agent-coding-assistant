@@ -36,14 +36,19 @@ MODEL_E2B: str = "gemma4:e2b-it-q4_K_M"
 MODEL_Q8_26B: str = "gemma4:26b-a4b-it-q8_0"
 MODEL_Q4_26B: str = MODEL_26B
 
-# Qwen MoE & Coder catalog tags
+# Qwen MoE & latest open-weight catalog tags (preferring Qwen 4 / Qwen 3 over legacy 2.5)
 MODEL_QWEN4_35B: str = "qwen4:35b-a3b"
 MODEL_QWEN36_35B: str = "qwen3.6:35b-a3b"
 MODEL_QWEN_30B: str = "qwen3-coder:30b"
 MODEL_QWEN_32B: str = "qwen2.5-coder:32b"
+MODEL_QWEN3_14B: str = "qwen3:14b"
+MODEL_QWEN3_8B: str = "qwen3:8b"
+MODEL_QWEN3_4B: str = "qwen3:4b"
 MODEL_QWEN_14B: str = "qwen2.5-coder:14b"
 MODEL_QWEN_7B: str = "qwen2.5-coder:7b"
 MODEL_QWEN_3B: str = "qwen2.5-coder:3b"
+
+NAMED_MODEL_OVERRIDES: Tuple[str, ...] = ("local", "gemma", "qwen", "phi", "gemini", "claude")
 
 # Microsoft Phi catalog tags
 MODEL_PHI_REASONING_14B: str = "phi4-reasoning:14b"
@@ -145,6 +150,27 @@ LOCAL_MODEL_PROFILES: Tuple[LocalModelProfile, ...] = (
 )
 
 _GENERIC_PROFILE = LOCAL_MODEL_PROFILES[-1]
+
+
+def is_valid_ollama_model_tag(value: str) -> bool:
+    """Return True if ``value`` looks like an explicit Ollama model tag (e.g. ``qwen4:35b-a3b``)."""
+    raw = (value or "").strip()
+    if ":" not in raw or any(ch.isspace() for ch in raw):
+        return False
+    name, tag = raw.split(":", 1)
+    if not name or not tag:
+        return False
+    allowed_name = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")
+    allowed_tag = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    return all(c in allowed_name for c in name) and all(c in allowed_tag for c in tag)
+
+
+def is_valid_model_override(value: str) -> bool:
+    """Return True for supported backend/family names or explicit Ollama ``<model>:<tag>`` specs."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    return raw.lower() in NAMED_MODEL_OVERRIDES or is_valid_ollama_model_tag(raw)
 
 
 def resolve_local_model_profile(model_tag: str) -> LocalModelProfile:
@@ -252,30 +278,30 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             tier="10-24GB",
             min_effective_gb=10.0,
             strict_greater=True,
-            model=MODEL_QWEN_14B,
+            model=MODEL_QWEN3_14B,
             num_ctx=32768,
-            quality_rank=68,
-            match_prefixes=("qwen2.5-coder:14b", "qwen3:14b"),
+            quality_rank=72,
+            match_prefixes=("qwen3:14b", "qwen2.5-coder:14b"),
         ),
         LocalModelTier(
             family="qwen",
             tier="8-10GB",
             min_effective_gb=8.0,
             strict_greater=False,
-            model=MODEL_QWEN_7B,
+            model=MODEL_QWEN3_8B,
             num_ctx=MIN_NUM_CTX,
-            quality_rank=48,
-            match_prefixes=("qwen2.5-coder:7b", "qwen3:8b"),
+            quality_rank=52,
+            match_prefixes=("qwen3:8b", "qwen2.5-coder:7b"),
         ),
         LocalModelTier(
             family="qwen",
             tier="6-8GB",
             min_effective_gb=MIN_SUPPORTED_MEMORY_GB,
             strict_greater=False,
-            model=MODEL_QWEN_3B,
+            model=MODEL_QWEN3_4B,
             num_ctx=MIN_NUM_CTX,
-            quality_rank=32,
-            match_prefixes=("qwen2.5-coder:3b", "qwen3:4b"),
+            quality_rank=36,
+            match_prefixes=("qwen3:4b", "qwen2.5-coder:3b"),
         ),
     ),
     "phi": (
