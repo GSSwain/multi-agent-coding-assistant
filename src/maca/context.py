@@ -132,6 +132,7 @@ class TaskContext:
     stage_timings: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     execution_stats: Dict[str, Any] = field(default_factory=dict)
     auto_recoveries: List[Dict[str, Any]] = field(default_factory=list)
+    review_disputes: List[Dict[str, Any]] = field(default_factory=list)
     history_summary: str = ""
     updated_at: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -710,6 +711,7 @@ class TaskContext:
             "stage_timings": self.stage_timings,
             "execution_stats": self.execution_stats,
             "auto_recoveries": self.auto_recoveries,
+            "review_disputes": self.review_disputes,
             "history_summary": self.history_summary,
             "updated_at": self.updated_at,
         }
@@ -761,6 +763,7 @@ class TaskContext:
             stage_timings=dict(data.get("stage_timings") or {}),
             execution_stats=dict(data.get("execution_stats") or {}),
             auto_recoveries=list(data.get("auto_recoveries") or []),
+            review_disputes=list(data.get("review_disputes") or []),
             history_summary=str(data.get("history_summary") or ""),
             updated_at=data.get("updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         )

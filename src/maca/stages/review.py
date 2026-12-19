@@ -78,6 +78,7 @@ class ReviewStage:
         file_blocks: Dict[str, Any],
         model_name: str,
         task_context: TaskContext,
+        resolved_disputes: str = "",
     ) -> Tuple[str, bool, Dict[str, str]]:
         effective_task = format_bootstrap_task_description(
             task_description,
@@ -97,6 +98,8 @@ class ReviewStage:
         }
         if task_context.qa_report and not _is_mock(reviewer_cls) and not _is_mock(reviewer):
             run_kwargs["qa_report"] = task_context.qa_report
+        if resolved_disputes and not _is_mock(reviewer_cls) and not _is_mock(reviewer):
+            run_kwargs["resolved_disputes"] = resolved_disputes
         reviewer_response = reviewer.run(
             effective_task,
             generated_files,

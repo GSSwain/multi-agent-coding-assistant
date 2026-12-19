@@ -32,6 +32,7 @@ class CodingStage:
 
     def __init__(self, orchestrator: Any):
         self.orch = orchestrator
+        self.last_coder_response: str = ""
 
     def collect_repo_files_content(
         self,
@@ -331,6 +332,7 @@ class CodingStage:
                 phase="fix",
                 attempt=attempt,
             )
+            self.last_coder_response = str(coder_response or "")
             if exclude_test_files and updated_files:
                 updated_files = {
                     fp: content

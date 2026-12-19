@@ -344,6 +344,11 @@ AUTO_RESUME_TIMEOUT_STEP_SECONDS: float = max(
     0.0, _parse_float_env(os.environ.get("MACA_AUTO_RESUME_TIMEOUT_STEP_SECONDS"), 60.0)
 )
 
+# Collaborative Coder <-> Reviewer rebuttal settings (max rounds per disputed finding)
+REVIEW_REBUTTAL_MAX_ROUNDS: int = max(
+    1, min(10, _parse_int_env(os.environ.get("MACA_REVIEW_REBUTTAL_MAX_ROUNDS"), 5))
+)
+
 
 def validate_config(complexity, selected_agent=None):
     """Validate that the selected agent has the required configuration.

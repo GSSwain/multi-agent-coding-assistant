@@ -289,7 +289,9 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         self.assertIn(("qa_test", "qa_fix_tests", "fix_tests"), edges)
         self.assertIn(("qa_test", "stage_pre_review", "passed"), edges)
         self.assertIn(("qa_test", "promote_and_finalize", "qa_failed"), edges)
-        self.assertIn(("coder_revision", "qa_test", None), edges)
+        self.assertIn(("coder_revision", "qa_test", "qa"), edges)
+        self.assertIn(("coder_revision", "review_dispute_hitl", "hitl"), edges)
+        self.assertIn(("review_dispute_hitl", "qa_test", None), edges)
 
     def test_reviewer_never_engaged_when_qa_gate_fails(self):
         config.QA_MAX_ATTEMPTS = 2
