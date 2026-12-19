@@ -399,6 +399,198 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
         self.assertEqual(attrs["maca.usage.total_tokens"], 430)
         self.assertEqual(attrs["maca.usage.source"], "provider")
 
+    def test_researcher_nested_attempt_deducts_from_parent_and_increments(self):
+        from maca.agents.researcher import ResearcherAgent
+
+        class _StubClient:
+            model = "gemma4:12b-it-q4_K_M"
+
+            def __init__(self) -> None:
+                self.last_usage: ModelUsage | None = None
+
+            def generate(self, prompt: str, system_instruction: str = "", **kwargs) -> str:
+                self.last_usage = ModelUsage(
+                    input_tokens=150,
+                    output_tokens=50,
+                    total_tokens=200,
+                    usage_source="provider",
+                )
+                return '{"summary": "Use Python 3.12", "recommendations": ["Use pytest"]}'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tc = TaskContext(task="Create CLI", task_name="create-cli", repo_path=tmp)
+            client = _StubClient()
+            researcher = ResearcherAgent(client, repo_path=tmp)
+            coder = _DummyAgent(client)
+
+            with (
+                bind_task_context(tc),
+                tc.track_stage("stage_2_coding_qa"),
+                mock.patch("maca.agents.researcher.search_authoritative_sources", return_value=[]),
+            ):
+                with tc.track_attempt("coding", 1, agent="DummyCoder") as code_att:
+                    researcher.research(
+                        "Python CLI layout",
+                        caller_agent="DummyCoder",
+                        stage="coding",
+                        task_name=tc.task_name,
+                        web_enabled=False,
+                    )
+                    researcher.research(
+                        "Pytest best practices",
+                        caller_agent="DummyCoder",
+                        stage="coding",
+                        task_name=tc.task_name,
+                        web_enabled=False,
+                    )
+                    coder.run("Write cli.py")
+                    code_att.status = "completed"
+
+        stats = tc.execution_stats
+        self.assertEqual(stats["total_model_calls"], 3)
+        self.assertEqual(stats["total_tokens"], 600)
+        self.assertEqual(stats["agent_summary"]["Researcher"]["runs"], 2)
+        self.assertEqual(stats["agent_summary"]["Researcher"]["llm_calls"], 2)
+        self.assertEqual(len(stats["attempt_history"]), 3)
+        self.assertEqual(stats["attempt_history"][0]["stage"], "research (coding)")
+        self.assertEqual(stats["attempt_history"][0]["attempt"], 1)
+        self.assertEqual(stats["attempt_history"][0]["total_tokens"], 200)
+        self.assertEqual(stats["attempt_history"][1]["stage"], "research (coding)")
+        self.assertEqual(stats["attempt_history"][1]["attempt"], 2)
+        self.assertEqual(stats["attempt_history"][1]["total_tokens"], 200)
+        self.assertEqual(stats["attempt_history"][2]["stage"], "coding")
+        self.assertEqual(stats["attempt_history"][2]["model_calls"], 1)
+        self.assertEqual(stats["attempt_history"][2]["total_tokens"], 200)
+        self.assertEqual(sum(a["total_tokens"] for a in stats["attempt_history"]), 600)
+
+        reloaded = TaskContext.from_dict(tc.to_dict())
+        self.assertEqual(reloaded.agent_runs.get("Researcher"), 2)
+        self.assertEqual(reloaded.attempt_history[0]["agents"], ["Researcher"])
+
+    def test_verifier_deterministic_fast_fail_records_run_with_zero_llm_calls(self):
+        from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+        from maca.test_runner import BuildTestResult
+
+        class _FailThenPassClient:
+            model = "gemma4:12b-it-q4_K_M"
+
+            def __init__(self) -> None:
+                self.last_usage: ModelUsage | None = None
+                self.calls = 0
+
+            def generate(self, prompt: str, system_instruction: str = "", **kwargs) -> str:
+                self.calls += 1
+                self.last_usage = ModelUsage(
+                    input_tokens=100,
+                    output_tokens=20,
+                    total_tokens=120,
+                    usage_source="provider",
+                )
+                return '{"done": true, "missing": []}'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tc = TaskContext(task="Greet", task_name="greet", repo_path=tmp)
+            client = _FailThenPassClient()
+            verifier = CodeCompletionVerifierAgent(client, repo_path=tmp)
+            failed_build = BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=False,
+                tests_run=1,
+                failures=1,
+                errors=0,
+                summary="1 failed",
+                stdout="AssertionError",
+                stderr="",
+            )
+            passed_build = BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=True,
+                tests_run=1,
+                failures=0,
+                errors=0,
+                summary="1 passed",
+                stdout="OK",
+                stderr="",
+            )
+
+            with bind_task_context(tc), tc.track_stage("stage_2_coding_qa"):
+                with (
+                    tc.track_attempt("verify_completion", 1, agent="CodeCompletionVerifier") as a1,
+                    mock.patch.object(
+                        verifier, "verify_build_and_tests", return_value=failed_build
+                    ),
+                ):
+                    ok1, _ = verifier.validate("Greet", "Spec", {"greet.py": "def greet(n): pass"})
+                    a1.status = "passed" if ok1 else "incomplete"
+                with (
+                    tc.track_attempt("verify_completion", 2, agent="CodeCompletionVerifier") as a2,
+                    mock.patch.object(
+                        verifier, "verify_build_and_tests", return_value=passed_build
+                    ),
+                ):
+                    ok2, _ = verifier.validate(
+                        "Greet", "Spec", {"greet.py": "def greet(n): return f'Hello, {n}'"}
+                    )
+                    a2.status = "passed" if ok2 else "incomplete"
+
+        self.assertFalse(ok1)
+        self.assertTrue(ok2)
+        self.assertEqual(client.calls, 1)
+        v_stats = tc.execution_stats["agent_summary"]["CodeCompletionVerifier"]
+        self.assertEqual(v_stats["runs"], 2)
+        self.assertEqual(v_stats["llm_calls"], 1)
+        self.assertEqual(v_stats["total_tokens"], 120)
+        self.assertEqual(tc.execution_stats["attempt_history"][0]["model_calls"], 0)
+        self.assertEqual(
+            tc.execution_stats["attempt_history"][0]["agents"], ["CodeCompletionVerifier"]
+        )
+        self.assertEqual(tc.execution_stats["attempt_history"][1]["model_calls"], 1)
+
+    def test_adk_bridge_populates_usage_metadata_from_client(self):
+        import asyncio
+
+        from google.adk.models.llm_request import LlmRequest
+        from google.genai import types
+
+        from maca.models.adk_bridge import MacaAdkLlm
+
+        class _UsageClient:
+            model = "gemma4:12b-it-q4_K_M"
+
+            def __init__(self) -> None:
+                self.last_usage: ModelUsage | None = None
+
+            def generate(self, prompt: str, system_instruction: str = "", **kwargs) -> str:
+                self.last_usage = ModelUsage(
+                    input_tokens=42,
+                    output_tokens=18,
+                    thinking_tokens=7,
+                    total_tokens=60,
+                    usage_source="provider",
+                )
+                return '{"ok": true}'
+
+        llm = MacaAdkLlm(model="gemma4:12b-it-q4_K_M", client=_UsageClient())
+        req = LlmRequest(
+            model="gemma4:12b-it-q4_K_M",
+            contents=[types.Content(role="user", parts=[types.Part(text="ping")])],
+        )
+
+        async def _collect():
+            return [resp async for resp in llm.generate_content_async(req)]
+
+        responses = asyncio.run(_collect())
+        self.assertEqual(len(responses), 1)
+        meta = responses[0].usage_metadata
+        self.assertIsNotNone(meta)
+        assert meta is not None
+        self.assertEqual(meta.prompt_token_count, 42)
+        self.assertEqual(meta.candidates_token_count, 18)
+        self.assertEqual(meta.thoughts_token_count, 7)
+        self.assertEqual(meta.total_token_count, 60)
+
 
 if __name__ == "__main__":
     unittest.main()
