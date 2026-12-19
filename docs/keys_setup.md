@@ -3,8 +3,9 @@
 MACA reads `GEMINI_API_KEY` and `CLAUDE_API_KEY` from the process environment. Use your OS keyring/credential store rather than plain-text shell files.
 
 ## 1. Acquire Keys
-- **Google Gemini:** [Google AI Studio](https://aistudio.google.com/) → **Get API key** → **Create API key**.
+- **Google Gemini:** [Google AI Studio](https://aistudio.google.com/) → **Get API key** → **Create API key** (also enables Gemini Google Search grounding for `ResearcherAgent` official-docs discovery).
 - **Anthropic Claude:** [Anthropic Console](https://console.anthropic.com/) → **API Keys** → **Create Key**.
+- **Google Programmable Search (Optional, for `ResearcherAgent` official docs search):** Create a [Programmable Search Engine](https://programmablesearchengine.google.com/) (`GOOGLE_SEARCH_CX`) and a [Custom Search JSON API key](https://developers.google.com/custom-search/v1/introduction) (`GOOGLE_SEARCH_API_KEY`). If unset, `ResearcherAgent` automatically falls back to Gemini Google Search grounding when `GEMINI_API_KEY` is configured.
 
 ## 2. Linux (`secret-tool` / GNOME Keyring)
 1. Install `secret-tool` (`sudo apt install libsecret-tools` or `sudo dnf install libsecret`).

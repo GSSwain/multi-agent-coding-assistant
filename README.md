@@ -19,7 +19,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
 - **9-Agent autonomous workflow with point-to-point research & mandatory QA gate:**
   - **Task Classifier** (`SIMPLE` / `MEDIUM` / `COMPLEX` / `VERY_COMPLEX`)
   - **Clarifier & Agentic Brownfield Discovery** (`TechDiscoveryAgent` analyzes file-type counts, build files, `AGENTS.md`/`CLAUDE.md`/`README.md`, and on-demand dependency manifests/lockfiles to identify primary tech & frameworks, cached in `.maca/repo-tech.md` with strict version fidelity and user confirmation on ambiguous prompts; greenfield framework Q&A uses 24h-cached `~/.maca/knowledge/` with full build-wrapper scaffolding)
-  - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries via `httpx` + `markitdown` without permission prompts, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
+  - **Researcher** (direct HTTPS lookups against allowlisted official docs/registries plus Google Search official-documentation discovery & URL following for both allowlisted deep docs and any other technology/framework via `httpx` + `markitdown` with SSRF/third-party filtering, traced in `.maca/<task>/research_trace.json`, mandatory on local LLMs via `MACA_RESEARCHER_MODE=auto|always|off`)
   - **Planner** (AST/regex repo map → `plan.md`) & **Spec** (`spec.md` + `QAEngineer` `Automated Testing Specification` + human approval gate for `MEDIUM`+)
   - **Coder** (`SimpleCoder` / `SpecCoder`) ↔ **Code Completion Verifier** (iterative completion loop)
   - **QA Engineer** (`QAEngineerAgent` writes tests, can request Coder testability revisions, consults `Researcher` for testing best practices/commands, and executes isolated subprocess compile + build + test checks in `.maca/<task>/test_report.md` before Reviewer is ever engaged)
@@ -148,6 +148,9 @@ export MACA_LLM_TEMPERATURE="0.1"                   # Default sampling temperatu
 export MACA_KNOWLEDGE_DIR="$HOME/.maca/knowledge"
 export MACA_KNOWLEDGE_TTL_HOURS="24"
 export MACA_MODEL_KNOWLEDGE_CUTOFF="2026-03-01"     # Optional override
+export GOOGLE_SEARCH_API_KEY="your-google-cse-key"  # Optional Google Programmable Search API key for official docs
+export GOOGLE_SEARCH_CX="your-search-engine-id"     # Optional Google Programmable Search Engine ID (falls back to GEMINI_API_KEY Google Search grounding)
+export MACA_RESEARCHER_GOOGLE_SEARCH_ENABLED="true" # Enable Google Search official-docs discovery & URL following
 ```
 
 ### 5. Local Build, Tests & Static Analysis

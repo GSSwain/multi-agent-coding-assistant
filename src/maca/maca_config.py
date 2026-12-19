@@ -32,6 +32,16 @@ def get_claude_api_key():
     return _claude_key
 
 
+def get_google_search_api_key() -> str:
+    """Return optional Google Programmable Search (Custom Search JSON API) key."""
+    return os.environ.get("GOOGLE_SEARCH_API_KEY", "").strip()
+
+
+def get_google_search_cx() -> str:
+    """Return optional Google Programmable Search Engine ID (cx)."""
+    return os.environ.get("GOOGLE_SEARCH_CX", "").strip()
+
+
 def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     """Resolve local Ollama model and runtime settings.
 
@@ -269,6 +279,22 @@ RESEARCHER_MODE: str = (
 
 _raw_researcher_web = os.environ.get("MACA_RESEARCHER_WEB_ENABLED", "true").strip().lower()
 RESEARCHER_WEB_ENABLED: bool = _raw_researcher_web not in {"false", "0", "no", "off"}
+
+_raw_researcher_google_search = (
+    os.environ.get("MACA_RESEARCHER_GOOGLE_SEARCH_ENABLED", "true").strip().lower()
+)
+RESEARCHER_GOOGLE_SEARCH_ENABLED: bool = _raw_researcher_google_search not in {
+    "false",
+    "0",
+    "no",
+    "off",
+}
+RESEARCHER_GOOGLE_SEARCH_MAX_RESULTS: int = max(
+    1, _parse_int_env(os.environ.get("MACA_RESEARCHER_GOOGLE_SEARCH_MAX_RESULTS"), 5)
+)
+RESEARCHER_GOOGLE_SEARCH_MAX_FOLLOW: int = max(
+    1, _parse_int_env(os.environ.get("MACA_RESEARCHER_GOOGLE_SEARCH_MAX_FOLLOW"), 2)
+)
 
 RESEARCHER_HTTP_TIMEOUT_SECONDS: float = _parse_float_env(
     os.environ.get("MACA_RESEARCHER_HTTP_TIMEOUT_SECONDS"), 5.0
