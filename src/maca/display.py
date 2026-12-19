@@ -413,3 +413,41 @@ class OrchestratorDisplay:
                 border_style="yellow",
             )
         )
+
+    def show_brownfield_localization(self, localization: Dict[str, Any]) -> None:
+        """Render discovered brownfield target modules, files, references, and tests."""
+        if not isinstance(localization, dict) or not localization:
+            return
+        lines: List[str] = []
+        intent = str(localization.get("understood_intent") or "").strip()
+        if intent:
+            lines.append(f"[bold white]Understood Intent:[/bold white] {intent}")
+        modules = list(localization.get("target_modules") or [])
+        if modules:
+            lines.append(f"[bold white]Target Modules:[/bold white] {', '.join(modules[:6])}")
+        targets = list(localization.get("target_files") or [])
+        if targets:
+            lines.append(
+                f"[bold green]Target Files ([MODIFY]):[/bold green] {', '.join(targets[:8])}"
+            )
+        new_files = list(localization.get("new_files") or [])
+        if new_files:
+            lines.append(
+                f"[bold cyan]Proposed New Files ([NEW]):[/bold cyan] {', '.join(new_files[:6])}"
+            )
+        refs = list(localization.get("reference_files") or [])
+        if refs:
+            lines.append(f"[bold yellow]Reference / Callers:[/bold yellow] {', '.join(refs[:6])}")
+        tests = list(localization.get("related_test_files") or [])
+        if tests:
+            lines.append(
+                f"[bold magenta]Related Existing Tests:[/bold magenta] {', '.join(tests[:6])}"
+            )
+        if lines:
+            self.console.print(
+                Panel(
+                    "\n".join(lines),
+                    title="[bold cyan]Brownfield Codebase Localization[/bold cyan]",
+                    border_style="cyan",
+                )
+            )

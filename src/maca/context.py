@@ -121,6 +121,7 @@ class TaskContext:
     agent_updates: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     bootstrap_config: Dict[str, str] = field(default_factory=dict)
     tech_context: Dict[str, Any] = field(default_factory=dict)
+    brownfield_localization: Dict[str, Any] = field(default_factory=dict)
     model_coverage: Dict[str, Any] = field(default_factory=dict)
     version_examples: Dict[str, str] = field(default_factory=dict)
     subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
@@ -697,6 +698,7 @@ class TaskContext:
             "agent_updates": self.agent_updates,
             "bootstrap_config": self.bootstrap_config,
             "tech_context": self.tech_context,
+            "brownfield_localization": self.brownfield_localization,
             "model_coverage": self.model_coverage,
             "version_examples": self.version_examples,
             "subtask_executions": self.subtask_executions,
@@ -746,6 +748,7 @@ class TaskContext:
             agent_updates=data.get("agent_updates", {}),
             bootstrap_config=data.get("bootstrap_config", {}),
             tech_context=dict(data.get("tech_context") or {}),
+            brownfield_localization=dict(data.get("brownfield_localization") or {}),
             model_coverage=dict(data.get("model_coverage") or {}),
             version_examples=dict(data.get("version_examples") or {}),
             subtask_executions=list(data.get("subtask_executions") or []),

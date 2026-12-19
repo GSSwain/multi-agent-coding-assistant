@@ -415,7 +415,8 @@ def format_bootstrap_task_description(
     task_context: Optional[TaskContext] = None,
     role: str = "general",
 ) -> str:
-    """Append resolved technology/bootstrap configuration, build requirements, and version examples."""
+    """Append resolved technology/bootstrap configuration, build requirements, version examples, and brownfield localization."""
+    result = task_description
     if task_context is not None and (
         task_context.tech_context or task_context.bootstrap_config or task_context.version_examples
     ):
@@ -430,33 +431,46 @@ def format_bootstrap_task_description(
             include_root_layout=eff_root_layout,
         )
         if block:
-            return f"{task_description}\n\n{block}"
-        return task_description
+            result = f"{task_description}\n\n{block}"
+    elif bootstrap_config:
+        bootstrap_block = _format_bootstrap_config_section(
+            bootstrap_config, include_root_layout=include_root_layout
+        )
+        formatted = f"{task_description}\n\n{bootstrap_block}"
+        build_spec = get_build_system_requirements(
+            build_tool=str(bootstrap_config.get("build_tool") or ""),
+            language=str(bootstrap_config.get("language") or ""),
+            framework=str(bootstrap_config.get("framework") or ""),
+            package_manager=str(bootstrap_config.get("package_manager") or ""),
+            bundler=str(bootstrap_config.get("bundler") or ""),
+        )
+        req_files = build_spec.get("required_files") or []
+        reqs = build_spec.get("requirements") or []
+        if req_files or reqs:
+            extra_lines = []
+            if req_files:
+                extra_lines.append("- Required Build & Wrapper Files: " + ", ".join(req_files))
+            for req in reqs:
+                extra_lines.append(f"- Build Requirement: {req}")
+            formatted += "\n\n[Technology & Build Context]:\n" + "\n".join(extra_lines)
+        result = formatted
 
-    if not bootstrap_config:
-        return task_description
+    if (
+        task_context is not None
+        and task_context.brownfield_localization
+        and not task_context.bootstrap_config
+        and "[Codebase Localization & Brownfield Scope]:" not in result
+        and role in ("code", "tests", "verify", "review")
+    ):
+        from maca.agents.codebase_explorer import format_localization_context
 
-    bootstrap_block = _format_bootstrap_config_section(
-        bootstrap_config, include_root_layout=include_root_layout
-    )
-    formatted = f"{task_description}\n\n{bootstrap_block}"
-    build_spec = get_build_system_requirements(
-        build_tool=str(bootstrap_config.get("build_tool") or ""),
-        language=str(bootstrap_config.get("language") or ""),
-        framework=str(bootstrap_config.get("framework") or ""),
-        package_manager=str(bootstrap_config.get("package_manager") or ""),
-        bundler=str(bootstrap_config.get("bundler") or ""),
-    )
-    req_files = build_spec.get("required_files") or []
-    reqs = build_spec.get("requirements") or []
-    if req_files or reqs:
-        extra_lines = []
-        if req_files:
-            extra_lines.append("- Required Build & Wrapper Files: " + ", ".join(req_files))
-        for req in reqs:
-            extra_lines.append(f"- Build Requirement: {req}")
-        formatted += "\n\n[Technology & Build Context]:\n" + "\n".join(extra_lines)
-    return formatted
+        loc_block = format_localization_context(
+            task_context.brownfield_localization, include_excerpts=False
+        )
+        if loc_block:
+            result = f"{result}\n\n{loc_block}"
+
+    return result
 
 
 def record_step_progress(
