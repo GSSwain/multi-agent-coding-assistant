@@ -26,7 +26,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Reviewer** (audits both source and test code in `.maca/<task>/staging/` ↔ revision + QA re-verification loop → atomic workspace promotion)
 - **Structured control & triage schemas (Pydantic + ADK):** classification, intent detection, completion verification, QA failure triage, DAG simplification, and review verdicts use Pydantic v2 `input_schema`/`output_schema` contracts forwarded natively to Ollama (`format`), Gemini (`responseSchema`), and Claude (`output_config`), while full-file code and test generation stays in raw unescaped `[FILE: path]` blocks.
 - **Modular stack-aware skills & cutoff awareness:** dynamically loads language/framework guidance (`src/maca/tech_skills/` for Python, Go, Java/Kotlin/Spring Boot, Node/TS, and Rust) per detected stack and agent role, compares both greenfield and detected brownfield versions against the active model's training cutoff, injects concise version-specific official examples when post-cutoff, compacts older conversation turns, and enforces head+tail context budgets via Ollama `/api/show` and configurable cloud windows.
-- **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, and dry-run fallback on read-only paths.
+- **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, dry-run fallback on read-only paths, and mid-task interrupt (`Ctrl+C`) pause/refine/stop support (`TaskRefinerAgent` analyzes `plan.md`/`spec.md` unified diffs and user instructions to understand the delta and intent, double-checks with the user when needed, applies targeted updates, or stops with either saved WIP + resume command or full WIP cleanup).
 
 ---
 
@@ -182,6 +182,7 @@ uv run maca                                                     # Interactive RE
 uv run maca "write a hello world script in output.py"           # Single task
 uv run maca --model gemini "implement a custom tokenizer"       # Override model (gemma|gemini|claude)
 uv run maca continue                                            # Resume recent task (.maca/tasks.json)
+uv run maca --resume <task_id>                                  # Resume a specific task directly by ID
 uv run maca --clean                                             # Prune .maca/ task artifacts
 uv run maca-eval                                                # Live output quality evals (local Gemma by default)
 uv run maca-eval --model gemini                                 # Live output quality evals on Gemini

@@ -32,6 +32,7 @@ from maca.stages.planning import PlanningStage
 from maca.stages.qa import QAStage
 from maca.stages.review import ReviewStage
 from maca.task_dag import parse_spec_subtasks
+from maca.task_refiner import WorkflowCheckpoint, format_resume_command
 from maca.telemetry import trace_node_span
 
 console = Console()
@@ -60,10 +61,80 @@ class _WorkflowRuntime:
     review_stage: ReviewStage
     client: Any = None
     model_name: str = ""
+    checkpoint: WorkflowCheckpoint = field(default_factory=WorkflowCheckpoint)
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
 _RUNTIME_REGISTRY: Dict[str, _WorkflowRuntime] = {}
+
+
+def get_workflow_runtime(run_id: str) -> Optional[_WorkflowRuntime]:
+    """Return the live ``_WorkflowRuntime`` for ``run_id``, if registered."""
+    return _RUNTIME_REGISTRY.get(run_id)
+
+
+def get_workflow_checkpoint(run_id: str) -> Optional[WorkflowCheckpoint]:
+    """Return the live ``WorkflowCheckpoint`` for ``run_id``, if registered."""
+    rt = _RUNTIME_REGISTRY.get(run_id)
+    return rt.checkpoint if rt is not None else None
+
+
+def _sync_checkpoint(
+    ctx: Context,
+    rt: _WorkflowRuntime,
+    *,
+    stage: Optional[str] = None,
+    tc: Optional[TaskContext] = None,
+) -> None:
+    """Keep ``rt.checkpoint`` synchronized with the active workflow state for safe interrupts."""
+    cp = rt.checkpoint
+    if stage:
+        cp.stage = stage
+    if ctx.state.get("task_id"):
+        cp.task_id = str(ctx.state["task_id"])
+    if tc is not None:
+        cp.task_name = tc.task_name
+        cp.task_description = tc.task
+        if tc.complexity:
+            cp.complexity = tc.complexity
+        if tc.plan:
+            cp.plan = tc.plan
+        if tc.spec:
+            cp.spec = tc.spec
+        if tc.subtask_executions:
+            cp.subtask_executions = list(tc.subtask_executions)
+        cp.task_context_dict = tc.to_dict()
+    else:
+        if ctx.state.get("task_name"):
+            cp.task_name = str(ctx.state["task_name"])
+        if ctx.state.get("task_description"):
+            cp.task_description = str(ctx.state["task_description"])
+    if ctx.state.get("complexity"):
+        cp.complexity = str(ctx.state["complexity"])
+    if ctx.state.get("model_name") or rt.model_name:
+        cp.model_name = str(ctx.state.get("model_name") or rt.model_name)
+    if "model_override" in ctx.state:
+        cp.model_override = ctx.state.get("model_override")
+    if ctx.state.get("plan"):
+        cp.plan = str(ctx.state["plan"])
+    if ctx.state.get("plan_file"):
+        cp.plan_file = str(ctx.state["plan_file"])
+    if ctx.state.get("spec"):
+        cp.spec = str(ctx.state["spec"])
+    if ctx.state.get("spec_file"):
+        cp.spec_file = str(ctx.state["spec_file"])
+    if ctx.state.get("repo_files") is not None:
+        cp.repo_files = list(ctx.state.get("repo_files") or [])
+    if ctx.state.get("repo_files_content"):
+        cp.repo_files_content = dict(ctx.state["repo_files_content"])
+    if ctx.state.get("generated_files"):
+        cp.generated_files = dict(ctx.state["generated_files"])
+    if ctx.state.get("deleted_files"):
+        cp.deleted_files = list(ctx.state["deleted_files"])
+    if ctx.state.get("file_blocks"):
+        cp.file_blocks = dict(ctx.state["file_blocks"])
+    if isinstance(ctx.state.get("task_record"), dict):
+        cp.task_record = dict(ctx.state["task_record"])
 
 
 def register_workflow_runtime(
@@ -360,6 +431,7 @@ def classify_and_route_node(ctx: Context):
         rt.model_name = ""
         model_name, _ = _ensure_model_client(ctx, rt)
         rt.orchestrator.display.show_model_selection(model_name, model_override)
+        _sync_checkpoint(ctx, rt, stage="classified", tc=tc)
 
         return {
             "stage": "classified",
@@ -411,6 +483,14 @@ def clarify_node(ctx: Context):
                 version_examples=tc.version_examples,
             )
         _save_task_context(ctx, tc)
+        _sync_checkpoint(
+            ctx,
+            rt,
+            stage="clarified"
+            if bootstrap_config
+            else ("discovered" if tc.tech_context else "clarified"),
+            tc=tc,
+        )
         return {
             "stage": "clarified"
             if bootstrap_config
@@ -437,8 +517,10 @@ def plan_node(ctx: Context):
     with trace_node_span(
         "maca.node.plan", {"maca.task_name": tc.task_name, "maca.complexity": complexity}
     ):
+        force_replan = bool(ctx.state.get("force_replan", False))
+        refinement_ctx = str(ctx.state.get("refinement_planning_context") or "").strip()
         with tc.track_stage("stage_1_planning"), bind_task_context(tc):
-            if is_resume and os.path.exists(abs_plan_path):
+            if is_resume and not force_replan and os.path.exists(abs_plan_path):
                 rt.orchestrator.display.show_step_header(
                     "Step 1: Resuming with saved implementation plan...",
                     plan_rel_path,
@@ -447,11 +529,19 @@ def plan_node(ctx: Context):
                 tc.plan = plan
                 repo_files = [] if tc.bootstrap_config else rt.orchestrator.workspace.list_files()
             else:
+                planner_task = (
+                    f"{tc.task}\n\n{refinement_ctx}"
+                    if (force_replan and refinement_ctx)
+                    else tc.task
+                )
                 with tc.track_attempt(
                     "plan", 1, workflow_stage="stage_1_planning", agent="Planner"
                 ) as plan_att:
-                    plan, repo_files = rt.planning_stage.plan_task(tc.task, tc, client, model_name)
+                    plan, repo_files = rt.planning_stage.plan_task(
+                        planner_task, tc, client, model_name
+                    )
                     plan_att.status = "completed"
+                ctx.state["force_replan"] = False
                 _update_store(
                     rt, ctx.state.get("task_id"), stage="planned", plan_file=plan_rel_path
                 )
@@ -477,6 +567,7 @@ def plan_node(ctx: Context):
                 )
 
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="planned", tc=tc)
         if complexity == "SIMPLE":
             yield Event(
                 actions=EventActions(route="simple"),
@@ -506,7 +597,9 @@ def spec_node(ctx: Context):
     abs_spec_path = os.path.join(rt.orchestrator.repo_path, spec_rel_path)
 
     with trace_node_span("maca.node.spec", {"maca.task_name": tc.task_name}):
-        if is_resume and os.path.exists(abs_spec_path):
+        force_respec = bool(ctx.state.get("force_respec", False))
+        refinement_ctx = str(ctx.state.get("refinement_planning_context") or "").strip()
+        if is_resume and not force_respec and os.path.exists(abs_spec_path):
             rt.orchestrator.display.show_step_header(
                 "Step 1.5: Resuming with saved technical specification...",
                 spec_rel_path,
@@ -516,12 +609,16 @@ def spec_node(ctx: Context):
             ctx.state["spec"] = spec
             ctx.state["spec_file"] = spec_rel_path
             _save_task_context(ctx, tc)
+            _sync_checkpoint(ctx, rt, stage="spec_ready", tc=tc)
             yield Event(
                 actions=EventActions(route="approved"),
                 output={"stage": "spec_resumed", "spec_file": spec_rel_path},
             )
             return
 
+        spec_task_desc = (
+            f"{tc.task}\n\n{refinement_ctx}" if (force_respec and refinement_ctx) else tc.task
+        )
         with (
             tc.track_stage("stage_1_planning"),
             tc.track_attempt(
@@ -530,12 +627,15 @@ def spec_node(ctx: Context):
             bind_task_context(tc),
         ):
             spec, written_rel_path = rt.planning_stage.generate_spec(
-                tc.task, plan, complexity, client, model_name, tc
+                spec_task_desc, plan, complexity, client, model_name, tc
             )
             spec_att.status = "completed"
+        ctx.state["force_respec"] = False
+        ctx.state["refinement_planning_context"] = ""
         ctx.state["spec"] = spec
         ctx.state["spec_file"] = written_rel_path
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="spec_generated", tc=tc)
         yield Event(
             actions=EventActions(route="await_approval"),
             output={"stage": "spec_generated", "spec_file": written_rel_path},
@@ -587,12 +687,19 @@ def spec_approval_hitl_node(ctx: Context):
                     stage="spec_ready",
                     spec_file=spec_rel_path,
                 )
+                if task_id and hasattr(rt.orchestrator.display, "show_resume_hint"):
+                    rt.orchestrator.display.show_resume_hint(
+                        format_resume_command(str(task_id), rt.orchestrator.repo_path),
+                        task_id=str(task_id),
+                        reason="Task paused during specification review",
+                    )
                 ctx.state["cancelled"] = True
                 ctx.state["status"] = "cancelled"
                 ctx.state["final_summary"] = (
                     f"Task paused/cancelled during specification review ({spec_rel_path})."
                 )
                 _save_task_context(ctx, tc)
+                _sync_checkpoint(ctx, rt, stage="spec_ready", tc=tc)
                 yield Event(actions=EventActions(route="cancelled"))
                 return
 
@@ -613,6 +720,7 @@ def spec_approval_hitl_node(ctx: Context):
             )
             _update_store(rt, task_id, stage="spec_ready", spec_file=spec_rel_path)
             _save_task_context(ctx, tc)
+            _sync_checkpoint(ctx, rt, stage="spec_ready", tc=tc)
             yield Event(actions=EventActions(route="approved"))
             return
 
@@ -637,6 +745,10 @@ _POST_CODING_RESUME_STAGES = frozenset(
         "qa_failed",
         "reviewed",
         "revision_failed",
+        "paused",
+        "refined_coder",
+        "refined_qa",
+        "refined_review",
     }
 )
 
@@ -719,6 +831,16 @@ def _run_initial_coder_pass(
             "Step 2: Executing Sub-Task Dependency DAG...",
             subtitle=f"{len(subtasks)} sub-task(s) routed by per-task complexity",
         )
+
+        def _on_subtask_done(
+            sub_gen: Dict[str, str], sub_blocks: Dict[str, Any], sub_execs: List[Dict[str, Any]]
+        ) -> None:
+            rt.checkpoint.stage = "coding_dag"
+            rt.checkpoint.generated_files = dict(sub_gen)
+            rt.checkpoint.file_blocks = dict(sub_blocks)
+            rt.checkpoint.subtask_executions = list(sub_execs)
+            rt.checkpoint.task_context_dict = tc.to_dict()
+
         generated_files, file_blocks, _ = rt.coding_stage.execute_subtask_dag(
             task_description=effective_task,
             plan=plan,
@@ -730,6 +852,7 @@ def _run_initial_coder_pass(
             model_override=ctx.state.get("model_override"),
             subtasks=subtasks,
             deleted_files=deleted_files,
+            on_subtask_complete=_on_subtask_done,
         )
         ctx.state["subtask_executions"] = list(tc.subtask_executions)
         _update_store(
@@ -822,11 +945,32 @@ def coder_node(ctx: Context):
                 role="code",
             )
 
+            skip_to_stage = str(ctx.state.get("skip_to_stage") or "").strip().lower()
+            is_refinement_nudge = bool(ctx.state.get("refinement_nudge", False))
+            if skip_to_stage in ("qa", "review") and generated_files and not nudge_prompt:
+                _save_task_context(ctx, tc)
+                _sync_checkpoint(ctx, rt, stage="coded", tc=tc)
+                return {
+                    "stage": "coded_skipped",
+                    "files": sorted(generated_files.keys()),
+                    "is_nudge": False,
+                }
+
             if nudge_prompt:
                 compact_nudge_spec = spec[:3000] if len(spec) > 3000 else spec
                 nudge_attempt = max(1, int(ctx.state.get("verify_attempt", 1)))
+                nudge_banner = (
+                    "[bold cyan]Applying user refinement delta on top of staged files...[/bold cyan]"
+                    if is_refinement_nudge
+                    else "[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]"
+                )
+                nudge_spinner = (
+                    "[bold cyan]Coder Agent is applying the refined requirements..."
+                    if is_refinement_nudge
+                    else "[bold yellow]Coder Agent is continuing implementation based on todo list..."
+                )
                 with tc.track_attempt(
-                    "coder_nudge",
+                    "coder_refinement" if is_refinement_nudge else "coder_nudge",
                     nudge_attempt,
                     workflow_stage="stage_2_coding_qa",
                     agent="SimpleCoder" if coder_type == "SIMPLE" else "SpecCoder",
@@ -839,19 +983,27 @@ def coder_node(ctx: Context):
                         generated_files=generated_files,
                         file_blocks=file_blocks,
                         repo_files_content=repo_files_content,
-                        feedback_text=str(ctx.state.get("verify_feedback") or ""),
+                        feedback_text=str(
+                            ctx.state.get("verify_feedback")
+                            or (nudge_prompt if is_refinement_nudge else "")
+                        ),
                         nudge_prompt=str(nudge_prompt),
                         client=client,
                         model_name=model_name,
                         task_context=tc,
-                        banner="[bold yellow]Nudging Coder Agent to finish the task...[/bold yellow]",
-                        spinner_text="[bold yellow]Coder Agent is continuing implementation based on todo list...",
-                        summary_label="finish the task",
+                        banner=nudge_banner,
+                        spinner_text=nudge_spinner,
+                        summary_label=(
+                            "apply user refinement delta"
+                            if is_refinement_nudge
+                            else "finish the task"
+                        ),
                         attempt=nudge_attempt,
                         deleted_files=deleted_files,
                     )
                     nudge_tracker.status = "completed"
                 ctx.state["nudge_prompt"] = None
+                ctx.state["refinement_nudge"] = False
             else:
                 if not generated_files:
                     generated_files, file_blocks = _reload_staged_files_for_resume(
@@ -878,6 +1030,7 @@ def coder_node(ctx: Context):
         ctx.state["file_blocks"] = file_blocks
         ctx.state["coder_type"] = coder_type
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="coded", tc=tc)
         return {
             "stage": "coded",
             "files": sorted(generated_files.keys()),
@@ -900,6 +1053,17 @@ def verify_completion_node(ctx: Context):
         "maca.node.verify_completion",
         {"maca.task_name": tc.task_name, "maca.attempt": attempt + 1},
     ):
+        skip_to_stage = str(ctx.state.get("skip_to_stage") or "").strip().lower()
+        if skip_to_stage in ("qa", "review") and generated_files:
+            if skip_to_stage == "qa":
+                ctx.state["skip_to_stage"] = ""
+            _sync_checkpoint(ctx, rt, stage="verified", tc=tc)
+            yield Event(
+                actions=EventActions(route="done"),
+                output={"stage": "verified_skipped", "is_done": True, "attempt": attempt},
+            )
+            return
+
         with (
             tc.track_stage("stage_2_coding_qa"),
             tc.track_attempt(
@@ -964,6 +1128,7 @@ def verify_completion_node(ctx: Context):
                 ctx.state.get("task_id"),
                 **store_updates,
             )
+            _sync_checkpoint(ctx, rt, stage="verified", tc=tc)
             yield Event(
                 actions=EventActions(route="done"),
                 output={
@@ -1175,6 +1340,16 @@ def qa_test_node(ctx: Context):
         "maca.node.qa_test",
         {"maca.task_name": tc.task_name, "maca.attempt": qa_attempt + 1},
     ):
+        skip_to_stage = str(ctx.state.get("skip_to_stage") or "").strip().lower()
+        if skip_to_stage == "review" and generated_files:
+            ctx.state["skip_to_stage"] = ""
+            _sync_checkpoint(ctx, rt, stage="qa_passed", tc=tc)
+            yield Event(
+                actions=EventActions(route="passed"),
+                output={"stage": "qa_skipped_to_review", "attempt": qa_attempt},
+            )
+            return
+
         with (
             tc.track_stage("stage_2_coding_qa"),
             tc.track_attempt(
@@ -1225,6 +1400,12 @@ def qa_test_node(ctx: Context):
         if test_result is not None:
             ctx.state["qa_report"] = test_result.to_dict()
         _save_task_context(ctx, tc)
+        _sync_checkpoint(
+            ctx,
+            rt,
+            stage="qa_passed" if verdict == "passed" else "qa_verification",
+            tc=tc,
+        )
 
         if verdict == "passed":
             console.print(
@@ -1398,6 +1579,7 @@ def coder_qa_fix_node(ctx: Context):
         ctx.state["generated_files"] = generated_files
         ctx.state["deleted_files"] = deleted_files
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="qa_verification", tc=tc)
         return {"stage": "qa_code_fixed", "files": sorted(generated_files.keys())}
 
 
@@ -1420,6 +1602,7 @@ def stage_pre_review_node(ctx: Context):
             subtitle="Reviewing modified file and line blocks...",
         )
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="staged", tc=tc)
         return {"stage": "staged", "files": sorted(generated_files.keys())}
 
 
@@ -1497,6 +1680,7 @@ def reviewer_node(ctx: Context):
                 generated_files=list(generated_files.keys()),
             )
             _save_task_context(ctx, tc)
+            _sync_checkpoint(ctx, rt, stage="reviewed", tc=tc)
             yield Event(
                 actions=EventActions(route="done"),
                 output={
@@ -1584,6 +1768,7 @@ def coder_revision_node(ctx: Context):
         ctx.state["qa_stagnant_coder_attempts"] = 0
         ctx.state["qa_last_coder_failure_sig"] = ""
         _save_task_context(ctx, tc)
+        _sync_checkpoint(ctx, rt, stage="reviewed", tc=tc)
         return {"stage": "revised", "files": sorted(generated_files.keys())}
 
 
