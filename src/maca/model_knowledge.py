@@ -19,9 +19,18 @@ MODEL_KNOWLEDGE_CUTOFF_ENV = "MACA_MODEL_KNOWLEDGE_CUTOFF"
 # model backend does not report explicit metadata and no env override is supplied.
 # Unknown models return None so MACA conservatively provides official examples.
 _MODEL_FAMILY_CUTOFFS: Tuple[Tuple[str, date], ...] = (
-    ("gemma3", date(2025, 3, 1)),
     ("gemma4", date(2026, 3, 1)),
+    ("gemma3", date(2025, 3, 1)),
     ("gemma2", date(2024, 6, 1)),
+    ("qwen3", date(2025, 4, 1)),
+    ("qwen2.5-coder", date(2024, 11, 1)),
+    ("qwen2.5", date(2024, 9, 1)),
+    ("phi4-reasoning", date(2025, 5, 1)),
+    ("phi-4-reasoning", date(2025, 5, 1)),
+    ("phi4-mini", date(2025, 2, 1)),
+    ("phi4", date(2024, 12, 1)),
+    ("phi-4", date(2024, 12, 1)),
+    ("deepseek-r1", date(2025, 1, 1)),
     ("gemini-4", date(2026, 3, 1)),
     ("gemini-3", date(2025, 11, 1)),
     ("gemini-2.5", date(2025, 3, 1)),
@@ -97,7 +106,7 @@ def get_client_model_info(model_client: Any) -> Tuple[str, Optional[date], bool]
         return "unknown", resolve_model_knowledge_cutoff(""), False
 
     cls_name = type(model_client).__name__.lower()
-    is_local = "localgemma" in cls_name or "ollama" in cls_name
+    is_local = "localgemma" in cls_name or "localllm" in cls_name or "ollama" in cls_name
     model_id = str(getattr(model_client, "model", "") or type(model_client).__name__)
 
     cutoff: Optional[date] = None

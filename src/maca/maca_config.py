@@ -6,7 +6,7 @@ from maca.local_model_selector import (
     OS_HEADROOM_GB,
     LocalModelSelection,
     load_local_model_config,
-    select_gemma_model,
+    select_local_model,
 )
 from maca.thinking_policy import ThinkingLevel, parse_thinking_level
 
@@ -48,7 +48,7 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     Precedence:
     1. Explicit environment variables (`OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, etc.)
     2. Persisted local model config (`~/.maca/local_model.env` or `MACA_LOCAL_MODEL_CONFIG`)
-    3. Automatic memory-aware Gemma 4 selection (`select_gemma_model()`)
+    3. Automatic memory-aware multi-family local model selection (`select_local_model()`)
     """
     persisted = load_local_model_config()
     try:
@@ -56,12 +56,18 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     except ValueError:
         headroom_gb = OS_HEADROOM_GB
 
+    preferred_family = (
+        os.environ.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
+        or persisted.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
+        or "auto"
+    )
+
     selection: Optional[LocalModelSelection] = None
 
     def _get_selection() -> LocalModelSelection:
         nonlocal selection
         if selection is None:
-            selection = select_gemma_model(headroom_gb=headroom_gb)
+            selection = select_local_model(headroom_gb=headroom_gb, family=preferred_family)
         return selection
 
     model = (
@@ -102,6 +108,11 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
 
 
 OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://localhost:11434")
+LOCAL_MODEL_FAMILY = (
+    os.environ.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
+    or load_local_model_config().get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
+    or "auto"
+)
 OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KV_CACHE_TYPE, OLLAMA_FLASH_ATTENTION = (
     _resolve_ollama_settings()
 )
@@ -332,8 +343,12 @@ def validate_config(complexity, selected_agent=None):
                         (e.g. "GEMINI", "CLAUDE"). If None, falls back to
                         legacy behaviour of requiring Gemini for non-SIMPLE tasks.
     """
-    if complexity == "SIMPLE" or selected_agent == "GEMMA":
-        return  # Local Gemma, no API key needed
+    local_agents = {"LOCAL", "GEMMA", "QWEN", "PHI"}
+    if complexity == "SIMPLE" or (
+        isinstance(selected_agent, str)
+        and (selected_agent.upper() in local_agents or selected_agent.upper().startswith("LOCAL"))
+    ):
+        return  # Local Ollama model, no cloud API key needed
 
     if selected_agent == "CLAUDE":
         if not get_claude_api_key():

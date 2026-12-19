@@ -387,5 +387,145 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             mock_open.assert_called_once_with(req_remote, timeout=3)
 
 
+class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
+    def test_select_local_model_across_gemma_qwen_and_phi_families(self):
+        from maca.local_model_selector import (
+            MODEL_PHI_14B,
+            MODEL_PHI_MINI,
+            MODEL_PHI_REASONING_14B,
+            MODEL_QWEN_7B,
+            MODEL_QWEN_14B,
+            MODEL_QWEN_30B,
+            MODEL_QWEN_32B,
+            select_local_model,
+        )
+
+        qwen_48 = select_local_model(total_memory_gb=48.0, family="qwen")
+        self.assertEqual(qwen_48.family, "qwen")
+        self.assertEqual(qwen_48.model, MODEL_QWEN_30B)
+        self.assertEqual(qwen_48.num_ctx, 131072)
+
+        qwen_32 = select_local_model(total_memory_gb=32.0, family="qwen")
+        self.assertEqual(qwen_32.model, MODEL_QWEN_32B)
+        self.assertEqual(qwen_32.num_ctx, 65536)
+
+        qwen_16 = select_local_model(total_memory_gb=16.0, family="qwen")
+        self.assertEqual(qwen_16.model, MODEL_QWEN_14B)
+
+        qwen_8 = select_local_model(total_memory_gb=8.0, family="qwen")
+        self.assertEqual(qwen_8.model, MODEL_QWEN_7B)
+
+        phi_40 = select_local_model(total_memory_gb=40.0, family="phi")
+        self.assertEqual(phi_40.family, "phi")
+        self.assertEqual(phi_40.model, MODEL_PHI_REASONING_14B)
+
+        phi_16 = select_local_model(total_memory_gb=16.0, family="phi")
+        self.assertEqual(phi_16.model, MODEL_PHI_14B)
+
+        phi_8 = select_local_model(total_memory_gb=8.0, family="phi")
+        self.assertEqual(phi_8.model, MODEL_PHI_MINI)
+
+    def test_select_local_model_prefers_best_fitting_installed_open_model(self):
+        from maca.local_model_selector import select_local_model
+
+        # On 48 GB with qwen3-coder:30b installed (and no Gemma), auto picks installed Qwen 3 Coder
+        sel_48 = select_local_model(
+            total_memory_gb=48.0,
+            family="auto",
+            installed_models=["phi4:14b", "qwen3-coder:30b"],
+        )
+        self.assertEqual(sel_48.model, "qwen3-coder:30b")
+        self.assertEqual(sel_48.family, "qwen")
+
+        # On 16 GB, qwen3-coder:30b does not fit -> selects fitting installed phi4:14b instead
+        sel_16 = select_local_model(
+            total_memory_gb=16.0,
+            family="auto",
+            installed_models=["qwen3-coder:30b", "phi4:14b"],
+        )
+        self.assertEqual(sel_16.model, "phi4:14b")
+        self.assertEqual(sel_16.family, "phi")
+
+    def test_profile_driven_thinking_flag_and_cutoffs(self):
+        from maca.local_model_selector import resolve_local_model_profile
+        from maca.model_knowledge import resolve_model_knowledge_cutoff
+        from maca.models.local_llm import LocalOllamaClient
+
+        self.assertTrue(resolve_local_model_profile("gemma4:26b-a4b-it-q8_0").supports_think)
+        self.assertTrue(resolve_local_model_profile("qwen3-coder:30b").supports_think)
+        self.assertFalse(resolve_local_model_profile("qwen2.5-coder:14b").supports_think)
+        self.assertTrue(resolve_local_model_profile("phi4-reasoning:14b").supports_think)
+        self.assertFalse(resolve_local_model_profile("phi4:14b").supports_think)
+
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen3-coder:30b"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("qwen2.5-coder:14b"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-reasoning:14b"))
+
+        captured = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return json.dumps({"response": "ok"}).encode("utf-8")
+
+        def _fake_open(req, timeout=10):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        # Non-thinking open model (qwen2.5-coder:14b) omits `think` when no global override is set
+        qwen_client = LocalOllamaClient(model="qwen2.5-coder:14b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            qwen_client.generate("hello", think="medium")
+        self.assertNotIn("think", captured[-1])
+
+        # Thinking-capable open model (qwen3-coder:30b) forwards `think`
+        qwen3_client = LocalOllamaClient(model="qwen3-coder:30b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            qwen3_client.generate("hello", think="medium")
+        self.assertEqual(captured[-1].get("think"), "medium")
+
+    def test_cli_and_slash_command_accept_local_and_open_model_families(self):
+        from maca.main import _build_arg_parser, _handle_slash_command
+
+        parser = _build_arg_parser()
+        for choice in ("local", "gemma", "qwen", "phi", "gemini", "claude"):
+            args = parser.parse_args(["--model", choice, "fix bug"])
+            self.assertEqual(args.model, choice)
+
+        mock_orch = mock.MagicMock()
+        should_exit, updated = _handle_slash_command("/model local", mock_orch, None)
+        self.assertFalse(should_exit)
+        self.assertEqual(updated, "local")
+
+        _, updated_qwen = _handle_slash_command("/model qwen", mock_orch, None)
+        self.assertEqual(updated_qwen, "qwen")
+
+        _, updated_phi = _handle_slash_command("/model phi", mock_orch, None)
+        self.assertEqual(updated_phi, "phi")
+
+        _, updated_auto = _handle_slash_command("/model auto", mock_orch, "local")
+        self.assertIsNone(updated_auto)
+
+    def test_selector_cli_family_flag_outputs_family_json(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = main(["--memory-gb", "32", "--family", "qwen", "--format", "json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["family"], "qwen")
+        self.assertEqual(data["model"], "qwen2.5-coder:32b")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,28 @@
+import re
 from typing import Any, Optional
 
 from maca import maca_config as config
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
+
+_LOCAL_PAREN_TAG_RE = re.compile(r"^LOCAL\s*\(([^)]+)\)$", re.IGNORECASE)
 
 
 def get_model_client(model_name: Optional[str] = None, complexity: Optional[str] = None) -> Any:
     """Instantiate and return the appropriate model client based on model name and complexity."""
     if not model_name:
-        return LocalGemmaClient()
+        return LocalOllamaClient()
 
-    name = model_name.upper()
+    raw = model_name.strip()
+    name = raw.upper()
     if "GEMINI" in name:
         return GeminiClient(model=config.resolve_gemini_model(complexity))
     if "CLAUDE" in name:
         return ClaudeClient()
-    return LocalGemmaClient()
+    m = _LOCAL_PAREN_TAG_RE.match(raw)
+    if m:
+        tag = m.group(1).strip()
+        if tag and tag.upper() != "LOCAL":
+            return LocalOllamaClient(model=tag)
+    return LocalOllamaClient()

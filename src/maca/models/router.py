@@ -2,14 +2,35 @@ from typing import Any, Callable, Optional, Tuple
 
 from maca import maca_config as config
 from maca.health import BackendHealthService
+from maca.local_model_selector import resolve_local_model_profile, select_local_model
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
+
+_LOCAL_FAMILY_OVERRIDES = frozenset({"GEMMA", "QWEN", "PHI"})
+
+
+def format_local_model_label(model_tag: Optional[str] = None) -> str:
+    """Format the standardized ``LOCAL`` label including the resolved Ollama model tag."""
+    tag = (model_tag or "").strip()
+    return f"LOCAL ({tag})" if tag else "LOCAL"
+
+
+def _instantiate_local_client(family_override: Optional[str] = None) -> LocalOllamaClient:
+    """Instantiate a local Ollama client, optionally targeting a specific open-model family."""
+    fam = (family_override or "").strip().lower()
+    if fam and fam != "auto":
+        current_model = str(getattr(config, "OLLAMA_MODEL", "") or "").strip()
+        if current_model and resolve_local_model_profile(current_model).family == fam:
+            return LocalOllamaClient(model=current_model)
+        selection = select_local_model(family=fam)
+        if selection.supported and selection.model:
+            return LocalOllamaClient(model=selection.model)
+    return LocalOllamaClient()
 
 
 class ModelRouter:
     """Selects the optimal model client based on complexity, backend availability,
-
     and user-specified overrides.
     """
 
@@ -22,22 +43,30 @@ class ModelRouter:
     ) -> Tuple[str, Any]:
         """Returns (model_name, client_instance)."""
         if model_override:
-            model_name = model_override.upper()
+            model_name = model_override.strip().upper()
             if model_name.startswith("GEMINI"):
                 config.validate_config(complexity, selected_agent="GEMINI")
                 return model_name, GeminiClient(model=config.resolve_gemini_model(complexity))
-            elif model_name.startswith("CLAUDE"):
+            if model_name.startswith("CLAUDE"):
                 config.validate_config(complexity, selected_agent="CLAUDE")
                 return model_name, ClaudeClient()
-            elif model_name.startswith("GEMMA"):
-                config.validate_config(complexity, selected_agent="GEMMA")
-                return model_name, LocalGemmaClient()
-            else:
-                config.validate_config(complexity, selected_agent="GEMMA")
-                return model_name, LocalGemmaClient()
+            if model_name == "LOCAL" or model_name.startswith("LOCAL "):
+                config.validate_config(complexity, selected_agent="LOCAL")
+                client = _instantiate_local_client()
+                return format_local_model_label(client.model), client
+            if model_name in _LOCAL_FAMILY_OVERRIDES:
+                config.validate_config(complexity, selected_agent="LOCAL")
+                client = _instantiate_local_client(family_override=model_name.lower())
+                return format_local_model_label(client.model), client
+            # Treat explicit Ollama tags (e.g. "qwen3-coder:30b") or unknown names as local override
+            config.validate_config(complexity, selected_agent="LOCAL")
+            explicit_tag = model_override.strip() if ":" in model_override else None
+            client = LocalOllamaClient(model=explicit_tag)
+            return format_local_model_label(client.model), client
 
         if complexity == "SIMPLE":
-            return "GEMMA (LOCAL)", LocalGemmaClient()
+            client = _instantiate_local_client()
+            return format_local_model_label(client.model), client
 
         check_gemini = is_gemini_online_fn or BackendHealthService.is_gemini_online
         check_claude = is_claude_online_fn or BackendHealthService.is_claude_online
@@ -51,21 +80,20 @@ class ModelRouter:
                 return "GEMINI (REMOTE)", GeminiClient(
                     model=config.resolve_gemini_model(complexity)
                 )
-            elif claude_online:
-                config.validate_config(complexity, selected_agent="CLAUDE")
-                return "CLAUDE (REMOTE)", ClaudeClient()
-            else:
-                config.validate_config(complexity, selected_agent="GEMMA")
-                return "GEMMA (LOCAL)", LocalGemmaClient()
-        else:  # COMPLEX and VERY_COMPLEX
             if claude_online:
                 config.validate_config(complexity, selected_agent="CLAUDE")
                 return "CLAUDE (REMOTE)", ClaudeClient()
-            elif gemini_online:
-                config.validate_config(complexity, selected_agent="GEMINI")
-                return "GEMINI (REMOTE)", GeminiClient(
-                    model=config.resolve_gemini_model(complexity)
-                )
-            else:
-                config.validate_config(complexity, selected_agent="GEMMA")
-                return "GEMMA (LOCAL)", LocalGemmaClient()
+            config.validate_config(complexity, selected_agent="LOCAL")
+            client = _instantiate_local_client()
+            return format_local_model_label(client.model), client
+
+        # COMPLEX and VERY_COMPLEX
+        if claude_online:
+            config.validate_config(complexity, selected_agent="CLAUDE")
+            return "CLAUDE (REMOTE)", ClaudeClient()
+        if gemini_online:
+            config.validate_config(complexity, selected_agent="GEMINI")
+            return "GEMINI (REMOTE)", GeminiClient(model=config.resolve_gemini_model(complexity))
+        config.validate_config(complexity, selected_agent="LOCAL")
+        client = _instantiate_local_client()
+        return format_local_model_label(client.model), client

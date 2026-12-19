@@ -314,14 +314,15 @@ def _check_subtask_dag(
         simple_recs = [e for e in executions if str(e.get("complexity") or "").upper() == "SIMPLE"]
         if simple_recs and all(
             str(e.get("coder_type") or "").upper() == "SPEC"
-            and "GEMMA" in str(e.get("model_name") or "").upper()
+            and (
+                "LOCAL" in str(e.get("model_name") or "").upper()
+                or "GEMMA" in str(e.get("model_name") or "").upper()
+            )
             for e in simple_recs
         ):
             passed += 1
         else:
-            issues.append(
-                f"Expected SIMPLE spec sub-tasks to use local GEMMA SpecCoder: {simple_recs}"
-            )
+            issues.append(f"Expected SIMPLE spec sub-tasks to use local SpecCoder: {simple_recs}")
 
     if expected_dag.get("require_escalated_subtask"):
         checks += 1
@@ -752,10 +753,10 @@ def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
     *,
-    model_override: Optional[str] = "gemma",
+    model_override: Optional[str] = "local",
     case_ids: Optional[List[str]] = None,
 ) -> EvalSuiteSummary:
-    """Execute ADK 2 EvalSet cases against a real model (local Gemma by default)."""
+    """Execute ADK 2 EvalSet cases against a real model (local Ollama model by default)."""
     eval_set = load_eval_set(evalset_path)
     eval_cfg = load_eval_config(config_path)
     thresholds: Dict[str, float] = {
@@ -764,7 +765,7 @@ def run_eval_suite(
         if isinstance(v, (int, float))
     }
 
-    effective_model = model_override or "gemma"
+    effective_model = model_override or "local"
     selected_ids = {cid.strip() for cid in (case_ids or []) if cid and cid.strip()}
     cases_to_run = (
         [c for c in eval_set.eval_cases if c.eval_id in selected_ids]
@@ -969,9 +970,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--model",
-        default="gemma",
-        choices=["gemma", "gemini", "claude"],
-        help="Model backend to evaluate (default: gemma)",
+        default="local",
+        choices=["local", "gemma", "qwen", "phi", "gemini", "claude"],
+        help="Model backend to evaluate (default: local)",
     )
     parser.add_argument(
         "--cases",

@@ -30,14 +30,14 @@ def display_welcome(orch=None):
     welcome_text = (
         "[bold cyan]Welcome to the Multi-Agent Coding Assistant (MACA)![/bold cyan]\n"
         "MACA classifies your coding task complexity and routes it to the best model:\n"
-        " - [bold green]Simple Complexity[/bold green] -> [bold cyan]Local Gemma[/bold cyan] (via Ollama)\n"
+        " - [bold green]Simple Complexity[/bold green] -> [bold cyan]Local LLM[/bold cyan] (via Ollama — auto-selects best local model)\n"
         " - [bold yellow]Medium Complexity[/bold yellow] -> [bold cyan]Google Gemini[/bold cyan] (via API)\n"
         " - [bold red]Complex / Very Complex Complexity[/bold red] -> [bold cyan]Anthropic Claude[/bold cyan] (via API)\n\n"
         "Type your task prompt directly, type [bold green]continue[/bold green] (or [bold green]continue <id>[/bold green]) to resume a previous conversation, or use special slash commands:\n"
         " - [bold magenta]/resume [id][/bold magenta] or [bold magenta]/continue [id][/bold magenta]: List previous conversations (10 per page) or resume by ID\n"
         " - [bold magenta]/exit[/bold magenta] or [bold magenta]/quit[/bold magenta]: Exit the assistant\n"
         " - [bold magenta]/status[/bold magenta]: Run live connection checks on all models\n"
-        " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: gemma, gemini, claude, auto)\n"
+        " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: local, gemma, qwen, phi, gemini, claude, auto)\n"
         " - [bold magenta]/clean[/bold magenta]: Clean up staging directories under .maca/\n"
         " - [bold magenta]/help[/bold magenta]: Show this help message"
     )
@@ -428,8 +428,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        choices=["gemma", "gemini", "claude"],
-        help="Force a specific model",
+        choices=["local", "gemma", "qwen", "phi", "gemini", "claude"],
+        help="Force a specific model backend (use 'local' for auto-selected Ollama model, or a local family: gemma, qwen, phi)",
     )
     parser.add_argument(
         "--clean",
@@ -579,10 +579,12 @@ def _handle_slash_command(
         return False, model_override
     if cmd == "/model":
         if len(parts) <= 1:
-            console.print("[bold red]Usage: /model <gemma|gemini|claude|auto>[/bold red]")
+            console.print(
+                "[bold red]Usage: /model <local|gemma|qwen|phi|gemini|claude|auto>[/bold red]"
+            )
             return False, model_override
         val = parts[1].lower()
-        if val in ("gemma", "gemini", "claude"):
+        if val in ("local", "gemma", "qwen", "phi", "gemini", "claude"):
             console.print(f"[bold green]Model override set to {val.upper()}[/bold green]")
             return False, val
         if val == "auto":
@@ -590,7 +592,9 @@ def _handle_slash_command(
                 "[bold green]Model routing set to AUTO (based on complexity)[/bold green]"
             )
             return False, None
-        console.print("[bold red]Invalid model. Options: gemma, gemini, claude, auto[/bold red]")
+        console.print(
+            "[bold red]Invalid model. Options: local, gemma, qwen, phi, gemini, claude, auto[/bold red]"
+        )
         return False, model_override
 
     console.print(f"[bold red]Unknown command: {cmd}[/bold red]")

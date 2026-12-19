@@ -6,7 +6,8 @@ from maca.models.claude import ClaudeClient
 from maca.models.factory import get_model_client
 from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
-from maca.models.router import ModelRouter
+from maca.models.local_llm import LocalLLMClient, LocalOllamaClient
+from maca.models.router import ModelRouter, format_local_model_label
 
 
 class TestModelRouter(unittest.TestCase):
@@ -42,15 +43,43 @@ class TestModelRouter(unittest.TestCase):
             self.assertEqual(name, "CLAUDE")
             self.assertIsInstance(client, ClaudeClient)
 
-    def test_override_gemma(self):
-        name, client = ModelRouter.select_model("COMPLEX", model_override="gemma")
-        self.assertEqual(name, "GEMMA")
+    def test_override_local_and_family_aliases(self):
+        name, client = ModelRouter.select_model("COMPLEX", model_override="local")
+        self.assertEqual(name, format_local_model_label(client.model))
+        self.assertTrue(name.startswith("LOCAL"))
+        self.assertIsInstance(client, LocalOllamaClient)
+        self.assertIsInstance(client, LocalLLMClient)
         self.assertIsInstance(client, LocalGemmaClient)
 
-    def test_simple_defaults_to_gemma(self):
+        # Backwards-compatible gemma alias
+        gemma_name, gemma_client = ModelRouter.select_model("COMPLEX", model_override="gemma")
+        self.assertTrue(gemma_name.startswith("LOCAL"))
+        self.assertIsInstance(gemma_client, LocalOllamaClient)
+        self.assertEqual(gemma_client.family, "gemma")
+
+        # Open-model family overrides (qwen, phi) select family-appropriate tags
+        with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=32.0):
+            qwen_name, qwen_client = ModelRouter.select_model("COMPLEX", model_override="qwen")
+            self.assertIn("qwen", qwen_client.model.lower())
+            self.assertEqual(qwen_client.family, "qwen")
+            self.assertEqual(qwen_name, format_local_model_label(qwen_client.model))
+
+            phi_name, phi_client = ModelRouter.select_model("COMPLEX", model_override="phi")
+            self.assertIn("phi", phi_client.model.lower())
+            self.assertEqual(phi_client.family, "phi")
+            self.assertEqual(phi_name, format_local_model_label(phi_client.model))
+
+        # Explicit Ollama tag override
+        tag_name, tag_client = ModelRouter.select_model("COMPLEX", model_override="qwen3-coder:30b")
+        self.assertEqual(tag_name, "LOCAL (qwen3-coder:30b)")
+        self.assertEqual(tag_client.model, "qwen3-coder:30b")
+        self.assertEqual(tag_client.family, "qwen")
+
+    def test_simple_defaults_to_local(self):
         name, client = ModelRouter.select_model("SIMPLE")
-        self.assertEqual(name, "GEMMA (LOCAL)")
-        self.assertIsInstance(client, LocalGemmaClient)
+        self.assertEqual(name, format_local_model_label(client.model))
+        self.assertTrue(name.startswith("LOCAL"))
+        self.assertIsInstance(client, LocalOllamaClient)
 
     def test_medium_picks_gemini_when_online(self):
         with mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"):
@@ -95,16 +124,17 @@ class TestModelRouter(unittest.TestCase):
                 self.assertIsInstance(client, GeminiClient)
                 self.assertEqual(client.model, config.GEMINI_COMPLEX_MODEL)
 
-    def test_complex_falls_back_to_gemma_when_both_offline(self):
+    def test_complex_falls_back_to_local_when_both_offline(self):
         name, client = ModelRouter.select_model(
             "COMPLEX",
             is_gemini_online_fn=lambda: False,
             is_claude_online_fn=lambda: False,
         )
-        self.assertEqual(name, "GEMMA (LOCAL)")
-        self.assertIsInstance(client, LocalGemmaClient)
+        self.assertEqual(name, format_local_model_label(client.model))
+        self.assertTrue(name.startswith("LOCAL"))
+        self.assertIsInstance(client, LocalOllamaClient)
 
-    def test_factory_respects_complexity_for_gemini(self):
+    def test_factory_respects_complexity_for_gemini_and_local_tag(self):
         medium_client = get_model_client("GEMINI (REMOTE)", complexity="MEDIUM")
         self.assertIsInstance(medium_client, GeminiClient)
         self.assertEqual(medium_client.model, config.GEMINI_MODEL)
@@ -116,6 +146,11 @@ class TestModelRouter(unittest.TestCase):
         very_complex_client = get_model_client("GEMINI", complexity="VERY_COMPLEX")
         self.assertIsInstance(very_complex_client, GeminiClient)
         self.assertEqual(very_complex_client.model, config.GEMINI_COMPLEX_MODEL)
+
+        local_tagged = get_model_client("LOCAL (qwen3-coder:30b)")
+        self.assertIsInstance(local_tagged, LocalOllamaClient)
+        self.assertEqual(local_tagged.model, "qwen3-coder:30b")
+        self.assertEqual(local_tagged.family, "qwen")
 
 
 if __name__ == "__main__":
