@@ -1118,11 +1118,7 @@ def search_authoritative_sources(
     web_tool: Optional[WebAccessTool] = None,
 ) -> List[Dict[str, str]]:
     """Gather official documentation links and (when enabled) latest official registry versions."""
-    use_web = (
-        bool(web_enabled)
-        if web_enabled is not None
-        else (config.RESEARCHER_WEB_ENABLED and not config.MOCK_GEMMA_FALLBACK)
-    )
+    use_web = bool(web_enabled) if web_enabled is not None else bool(config.RESEARCHER_WEB_ENABLED)
     tool = web_tool or WebAccessTool(
         timeout=timeout,
         permissions_file=permissions_file,
@@ -1190,11 +1186,7 @@ def lookup_manifest_artifacts(
     Preserves major-version awareness (``same_major_version``) so Researcher can recommend
     upgrading outdated plugins/dependencies within the project's target major line.
     """
-    use_web = (
-        bool(web_enabled)
-        if web_enabled is not None
-        else (config.RESEARCHER_WEB_ENABLED and not config.MOCK_GEMMA_FALLBACK)
-    )
+    use_web = bool(web_enabled) if web_enabled is not None else bool(config.RESEARCHER_WEB_ENABLED)
     if not use_web or not artifacts:
         return []
 

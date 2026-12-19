@@ -1,4 +1,6 @@
 import json
+import os
+import ssl
 import urllib.error
 import urllib.request
 from datetime import date
@@ -38,10 +40,6 @@ class ClaudeClient:
     ):
         self.last_usage = None
         if not self.api_key:
-            if config.MOCK_GEMMA_FALLBACK:
-                mock_text = self._generate_mock(prompt, system_instruction)
-                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
-                return mock_text
             raise ValueError("CLAUDE_API_KEY is not set.")
 
         url = "https://api.anthropic.com/v1/messages"
@@ -71,15 +69,17 @@ class ClaudeClient:
             "anthropic-version": "2023-06-01",
         }
 
-        # Setup secure SSL context using certifi if available
-        import ssl
+        # Respect custom CA bundles (SSL_CERT_FILE / REQUESTS_CA_BUNDLE) before certifi
+        cafile = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+        if cafile and os.path.isfile(cafile):
+            ssl_context = ssl.create_default_context(cafile=cafile)
+        else:
+            try:
+                import certifi
 
-        try:
-            import certifi
-
-            ssl_context = ssl.create_default_context(cafile=certifi.where())
-        except ImportError:
-            ssl_context = ssl.create_default_context()
+                ssl_context = ssl.create_default_context(cafile=certifi.where())
+            except ImportError:
+                ssl_context = ssl.create_default_context()
 
         def _post_claude(body: dict[str, Any]) -> str:
             req = urllib.request.Request(
@@ -143,22 +143,8 @@ class ClaudeClient:
                 err_msg = f"{err_type}: {msg}"
             except Exception:
                 err_msg = error_body
-            if config.MOCK_GEMMA_FALLBACK:
-                mock_text = self._generate_mock(prompt, system_instruction)
-                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
-                return mock_text
             self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Claude API request failed (HTTP {e.code}): {err_msg}")
         except Exception as e:
-            if config.MOCK_GEMMA_FALLBACK:
-                mock_text = self._generate_mock(prompt, system_instruction)
-                self.last_usage = estimate_usage(prompt, system_instruction, mock_text)
-                return mock_text
             self.last_usage = estimate_usage(prompt, system_instruction, "")
             raise RuntimeError(f"Claude API request failed: {e}")
-
-    def _generate_mock(self, prompt, system_instruction=""):
-        """Delegate test-only offline mock generation to ``_test_mocks``."""
-        from maca.models._test_mocks import generate_test_mock_response
-
-        return generate_test_mock_response("claude", prompt, system_instruction)

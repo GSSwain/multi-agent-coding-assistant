@@ -158,7 +158,6 @@ class QAStage:
             and not qa_feedback
             and not force_generate_tests
             and existing_tests
-            and not config.MOCK_GEMMA_FALLBACK
             and not _is_mock(qa_client)
             and not _is_mock(qa_agent)
         ):
@@ -226,33 +225,21 @@ class QAStage:
                 return "fix_code", None, diagnosis, updated_files
 
         # Step 2: Run isolated compile, build, and automated tests in a separate process
-        has_python_files = any(fp.endswith(".py") for fp in generated_files)
-        # In offline --mock mode, non-Python stacks (e.g., mocked Spring Boot Java) have no external
-        # registry/network access for Maven/Gradle, so enforce compile/test run strictly on Python and live runs.
-        skip_external_runner = bool(config.MOCK_GEMMA_FALLBACK and not has_python_files)
         with console.status(
             f"[bold cyan]QA Engineer is running isolated build & test verification (Attempt {attempt})...",
             spinner="dots",
         ):
-            if skip_external_runner:
-                result = BuildTestResult(
-                    compiled=True,
-                    built=True,
-                    tests_passed=True,
-                    summary="Offline mock mode: verified staged test artifacts without external build network.",
-                )
-            else:
-                result = qa_agent.run_tests(
-                    repo_path=self.orch.repo_path,
-                    generated_files=generated_files,
-                    spec_text=spec,
-                    tech_context=task_context.tech_context,
-                    timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
-                    require_tests_run=True,
-                    deleted_files=deleted_files,
-                )
+            result = qa_agent.run_tests(
+                repo_path=self.orch.repo_path,
+                generated_files=generated_files,
+                spec_text=spec,
+                tech_context=task_context.tech_context,
+                timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
+                require_tests_run=True,
+                deleted_files=deleted_files,
+            )
 
-        if result.passed and not skip_external_runner:
+        if result.passed:
             stripped_tests = find_unannotated_test_files(generated_files)
             if stripped_tests:
                 result = replace(

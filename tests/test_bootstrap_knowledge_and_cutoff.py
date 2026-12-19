@@ -35,7 +35,6 @@ from maca.model_knowledge import (
     get_client_model_info,
     resolve_model_knowledge_cutoff,
 )
-from maca.models._test_mocks import generate_test_mock_response
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
 from maca.models.local_gemma import LocalGemmaClient
@@ -47,6 +46,7 @@ from maca.stages.common import (
 )
 from maca.stages.planning import PlanningStage
 from maca.stages.review import ReviewStage
+from tests.fake_llm import generate_fake_response as generate_test_mock_response
 
 
 class _StubModelClient:

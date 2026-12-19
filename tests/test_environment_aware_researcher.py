@@ -10,7 +10,6 @@ from unittest import mock
 
 import httpx
 
-from maca import maca_config as config
 from maca.agents.research_registry import lookup_manifest_artifacts
 from maca.agents.researcher import ResearcherAgent
 from maca.toolchain_probe import (
@@ -25,12 +24,9 @@ from maca.tools.web_access import WebAccessTool, is_authoritative_url
 class TestToolchainProbeAndManifestExtraction(unittest.TestCase):
     def setUp(self):
         clear_toolchain_cache()
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
 
     def tearDown(self):
         clear_toolchain_cache()
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
 
     def test_extract_declared_artifacts_across_all_supported_ecosystems(self):
         files = {
@@ -76,7 +72,7 @@ class TestToolchainProbeAndManifestExtraction(unittest.TestCase):
         self.assertEqual(by_key[("crates", "serde")], "1.0.210")
         self.assertEqual(by_key[("crates", "tokio")], "1.40.0")
 
-    def test_probe_local_toolchain_caches_and_skips_in_mock_mode(self):
+    def test_probe_local_toolchain_caches_results(self):
         fake_proc = mock.MagicMock(stdout="Gradle 9.0.0\nBuild time: 2025\n", stderr="")
         with (
             mock.patch("maca.toolchain_probe._find_binary", return_value="/usr/bin/gradle"),
@@ -89,19 +85,13 @@ class TestToolchainProbeAndManifestExtraction(unittest.TestCase):
         # Each probed binary runs once and is served from cache afterwards
         self.assertEqual(run_mock.call_count, 3)  # java, gradle, mvn
 
-        config.MOCK_GEMMA_FALLBACK = True
-        self.assertEqual(probe_local_toolchain(["build.gradle.kts"]), {})
-
 
 class TestManifestRegistryLookupAndResearcherIntegration(unittest.TestCase):
     def setUp(self):
         clear_toolchain_cache()
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
 
     def tearDown(self):
         clear_toolchain_cache()
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
 
     def test_gradle_plugin_portal_domain_is_authoritative_and_resolves_same_major(self):
         self.assertTrue(

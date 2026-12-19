@@ -292,10 +292,7 @@ def _append_unique(items: List[str], value: str) -> None:
 
 def _is_mock_client(client: Any) -> bool:
     return (
-        client is None
-        or bool(getattr(config, "MOCK_GEMMA_FALLBACK", False))
-        or hasattr(client, "mock_calls")
-        or "mock" in type(client).__name__.lower()
+        client is None or hasattr(client, "mock_calls") or "mock" in type(client).__name__.lower()
     )
 
 
@@ -737,7 +734,7 @@ class TechDiscoveryAgent(BaseAgent):
 
 
 # ---------------------------------------------------------------------------
-# Compact deterministic static fallback (used only for offline / --mock / fallback)
+# Compact deterministic static fallback (used when LLM discovery is unavailable)
 # ---------------------------------------------------------------------------
 
 

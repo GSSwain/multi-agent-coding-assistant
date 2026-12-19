@@ -15,7 +15,6 @@ from unittest import mock
 
 from pydantic import ValidationError
 
-from maca import maca_config as config
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.qa import QAEngineerAgent
 from maca.agents.reviewer import ReviewerAgent
@@ -114,13 +113,6 @@ class TestSchemaConversionsAndParsers(unittest.TestCase):
 
 
 class TestProviderNativeSchemaForwarding(unittest.TestCase):
-    def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-
-    def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
-
     def test_ollama_client_forwards_format_schema_and_falls_back_on_http_400(self):
         sent_bodies: list[dict[str, Any]] = []
 
@@ -217,13 +209,6 @@ class TestProviderNativeSchemaForwarding(unittest.TestCase):
 
 
 class TestAdkBridgeAndMigratedAgents(unittest.TestCase):
-    def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-
-    def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
-
     def test_adk_bridge_validates_input_schema_and_forwards_output_schema_hybrid(self):
         class CapturingClient:
             model = "fake-gemma"

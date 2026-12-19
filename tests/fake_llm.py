@@ -1,16 +1,22 @@
-"""Test-only offline mock responses for MACA model clients (`MOCK_GEMMA_FALLBACK=true`).
+"""Test-only deterministic fake LLM harness for MACA unit tests and offline CI evals.
 
-This module exists strictly for automated unit tests and offline `--mock` CLI
-smoke tests. Production model clients (`LocalGemmaClient`, `GeminiClient`,
-`ClaudeClient`) delegate here only when `MOCK_GEMMA_FALLBACK` is explicitly enabled.
-Contains zero hardcoded framework/runtime release versions.
+Replaces the removed production ``MOCK_GEMMA_FALLBACK`` / ``--mock`` mode with
+explicit, test-scoped ``unittest.mock`` patching so zero mock logic ships in
+``src/maca/``.
 """
 
-import json
-import re
-from typing import Any, Dict, List, Optional
+from __future__ import annotations
 
+import contextlib
+import json
+import os
+import re
+from typing import Any, Dict, Iterator, List, Optional
+from unittest import mock
+
+from maca import maca_config as config
 from maca.clarifier import FrameworkBootstrapClarifier, _extract_version_from_prompt
+from maca.models.usage import estimate_usage
 
 
 def _extract_prompt_version(prompt: str, pattern: str, fallback: str) -> str:
@@ -22,7 +28,7 @@ def _extract_prompt_version(prompt: str, pattern: str, fallback: str) -> str:
     return fallback
 
 
-def _render_spring_boot_mock_files(prompt: str) -> str:
+def _render_spring_boot_fake_files(prompt: str) -> str:
     prompt_lower = prompt.lower()
     boot_ver = _extract_prompt_version(
         prompt,
@@ -176,7 +182,7 @@ public class DemoApplication {
     return build_files + "\n\n" + java_file
 
 
-def _render_spring_boot_mock_plan(prompt: str, label: Optional[str] = None) -> str:
+def _render_spring_boot_fake_plan(prompt: str, label: Optional[str] = None) -> str:
     prompt_lower = prompt.lower()
     suffix = f" ({label})" if label else ""
     if "gradle" in prompt_lower:
@@ -192,7 +198,7 @@ def _render_spring_boot_mock_plan(prompt: str, label: Optional[str] = None) -> s
 """
 
 
-def _generate_mock_clarifier_json(task_description: str) -> str:
+def _generate_fake_clarifier_json(task_description: str) -> str:
     framework = FrameworkBootstrapClarifier.detect_framework(task_description)
     if not framework:
         return json.dumps(
@@ -267,13 +273,13 @@ def _generate_mock_clarifier_json(task_description: str) -> str:
     )
 
 
-def generate_test_mock_response(provider: str, prompt: str, system_instruction: str = "") -> str:
-    """Return deterministic offline responses for unit tests and `--mock` mode."""
+def generate_fake_response(provider: str, prompt: str, system_instruction: str = "") -> str:
+    """Return deterministic offline responses for unit tests and offline CI evals."""
     prompt_lower = prompt.lower()
     sys_lower = system_instruction.lower()
     provider_l = (provider or "gemma").strip().lower()
-    provider_label = {"gemma": "", "gemini": "Gemini Mocked", "claude": "Claude Mocked"}.get(
-        provider_l, f"{provider} Mocked"
+    provider_label = {"gemma": "", "gemini": "Gemini Fake", "claude": "Claude Fake"}.get(
+        provider_l, f"{provider} Fake"
     )
     default_py_file = f"output_{provider_l}.py"
 
@@ -281,8 +287,23 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
     is_spring_framework = "spring" in prompt_lower and not is_spring_boot
     is_plain_java = "java" in prompt_lower and not (is_spring_boot or is_spring_framework)
 
+    if "task routing agent" in sys_lower or "classify the user task" in sys_lower:
+        from maca.evaluator import ComplexityEvaluator
+
+        task_text = prompt
+        if "Input JSON:" in prompt:
+            raw_json = prompt.split("Input JSON:", 1)[1].strip()
+            try:
+                parsed_in = json.loads(raw_json)
+                if isinstance(parsed_in, dict) and parsed_in.get("task_description"):
+                    task_text = str(parsed_in["task_description"])
+            except Exception:
+                pass
+        level = ComplexityEvaluator._heuristic_evaluate(ComplexityEvaluator(), task_text)
+        return json.dumps({"complexity": level, "reason": "Deterministic fake classification."})
+
     if "clarifier" in sys_lower:
-        return _generate_mock_clarifier_json(prompt)
+        return _generate_fake_clarifier_json(prompt)
 
     if "compatibility" in sys_lower:
         return json.dumps(
@@ -291,7 +312,7 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
                 "compatible_build_tool_version": "",
                 "issues": [],
                 "recommended_adjustments": {},
-                "notes": ["Mock test compatibility check passed."],
+                "notes": ["Fake compatibility check passed."],
             }
         )
 
@@ -300,7 +321,7 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
             return json.dumps(
                 {
                     "target": "CODER",
-                    "root_cause": "Mock diagnosed failure in generated source code.",
+                    "root_cause": "Fake diagnosed failure in generated source code.",
                     "fix_instructions": "Fix the syntax or logic error reported in stderr.",
                 }
             )
@@ -328,7 +349,10 @@ def generate_test_mock_response(provider: str, prompt: str, system_instruction: 
 ```java
 package com.example.demo;
 
+import org.junit.jupiter.api.Test;
+
 class DemoApplicationTests {
+    @Test
     void contextLoads() {}
 }
 ```"""
@@ -345,6 +369,9 @@ class TestGeneratedSuite(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 ```"""
+
+    if "code completion verifier" in sys_lower or "completely implemented" in prompt_lower:
+        return json.dumps({"done": True, "missing": []})
 
     if "researcher" in sys_lower:
         return (
@@ -413,7 +440,7 @@ if __name__ == "__main__":
 
     if "coder" in sys_lower:
         if is_spring_boot:
-            return _render_spring_boot_mock_files(prompt)
+            return _render_spring_boot_fake_files(prompt)
         if is_spring_framework:
             return """[FILE: pom.xml]
 ```xml
@@ -463,14 +490,14 @@ public class Main {
         return f"""[FILE: {default_py_file}]
 ```python
 def main():
-    print("Hello from test mock agent!")
+    print("Hello from fake test agent!")
 
 if __name__ == "__main__":
     main()
 ```"""
 
     if is_spring_boot:
-        return _render_spring_boot_mock_plan(prompt, label=provider_label or None)
+        return _render_spring_boot_fake_plan(prompt, label=provider_label or None)
     if is_spring_framework:
         build_item = "build.gradle" if "gradle" in prompt_lower else "pom.xml"
         header = (
@@ -500,3 +527,138 @@ if __name__ == "__main__":
 1. [NEW] Create `{default_py_file}` with code logic.
 2. Run sanity check.
 """
+
+
+def _fake_generate(provider: str):
+    def _impl(self: Any, prompt: str, system_instruction: str = "", **_kwargs: Any) -> str:
+        text = generate_fake_response(provider, prompt, system_instruction)
+        self.last_usage = estimate_usage(prompt, system_instruction, text)
+        return text
+
+    return _impl
+
+
+def _fake_get_context_window(_self: Any) -> int:
+    raw = os.environ.get("OLLAMA_NUM_CTX", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return int(config.CONTEXT_TOKEN_BUDGET)
+
+
+@contextlib.contextmanager
+def patch_fake_llm(
+    *,
+    online_cloud: bool = True,
+    skip_non_python_build: bool = True,
+    disable_web: bool = True,
+    static_tech_discovery: bool = True,
+) -> Iterator[None]:
+    """Patch MACA model clients and offline external probes strictly inside tests/evals."""
+    from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+    from maca.agents.qa import QAEngineerAgent
+    from maca.test_runner import BuildTestResult
+
+    orig_qa_run_tests = QAEngineerAgent.run_tests
+    orig_verify_build = CodeCompletionVerifierAgent.verify_build_and_tests
+
+    def _qa_run_tests_offline(
+        self: Any,
+        repo_path: str,
+        generated_files: Dict[str, str],
+        **kwargs: Any,
+    ) -> BuildTestResult:
+        has_python_files = any(fp.endswith(".py") for fp in generated_files)
+        if skip_non_python_build and not has_python_files:
+            return BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=True,
+                tests_run=1,
+                summary="Offline test harness: non-Python fake scaffold build skipped",
+            )
+        return orig_qa_run_tests(self, repo_path, generated_files, **kwargs)
+
+    def _verify_build_offline(
+        self: Any,
+        spec: str,
+        generated_files: Dict[str, str],
+        **kwargs: Any,
+    ) -> Optional[BuildTestResult]:
+        has_python_files = any(fp.endswith(".py") for fp in generated_files)
+        if skip_non_python_build and not has_python_files:
+            return None
+        return orig_verify_build(self, spec, generated_files, **kwargs)
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            mock.patch(
+                "maca.models.local_gemma.LocalGemmaClient.generate",
+                new=_fake_generate("gemma"),
+            )
+        )
+        stack.enter_context(
+            mock.patch(
+                "maca.models.local_gemma.LocalGemmaClient.get_context_window",
+                new=_fake_get_context_window,
+            )
+        )
+        stack.enter_context(
+            mock.patch(
+                "maca.models.gemini.GeminiClient.generate",
+                new=_fake_generate("gemini"),
+            )
+        )
+        stack.enter_context(
+            mock.patch(
+                "maca.models.claude.ClaudeClient.generate",
+                new=_fake_generate("claude"),
+            )
+        )
+        stack.enter_context(
+            mock.patch(
+                "maca.test_runner._maybe_wrap_python_with_uv",
+                side_effect=lambda cmd, _sandbox_dir: cmd,
+            )
+        )
+        stack.enter_context(
+            mock.patch("maca.toolchain_probe.probe_local_toolchain", return_value={})
+        )
+        stack.enter_context(
+            mock.patch("maca.agents.researcher.probe_local_toolchain", return_value={})
+        )
+        if online_cloud:
+            stack.enter_context(
+                mock.patch(
+                    "maca.health.BackendHealthService.is_gemini_online",
+                    side_effect=lambda _self=None: bool(config.get_gemini_api_key()),
+                )
+            )
+            stack.enter_context(
+                mock.patch(
+                    "maca.health.BackendHealthService.is_claude_online",
+                    side_effect=lambda _self=None: bool(config.get_claude_api_key()),
+                )
+            )
+        if disable_web:
+            stack.enter_context(mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False))
+        if static_tech_discovery:
+            stack.enter_context(
+                mock.patch("maca.tech_discovery._is_mock_client", return_value=True)
+            )
+        if skip_non_python_build:
+            stack.enter_context(
+                mock.patch.object(QAEngineerAgent, "run_tests", new=_qa_run_tests_offline)
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    CodeCompletionVerifierAgent,
+                    "verify_build_and_tests",
+                    new=_verify_build_offline,
+                )
+            )
+        yield

@@ -650,8 +650,7 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
                     )
 
             client = _TwoTurnDiscoveryClient()
-            with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-                discovered = load_or_discover_repo_tech_stack(str(root), client=client)
+            discovered = load_or_discover_repo_tech_stack(str(root), client=client)
 
             self.assertEqual(len(client.prompts), 2)
             # Turn 1 prompt included file counts, build files, and AGENTS.md/CLAUDE.md/README.md
@@ -678,8 +677,7 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertTrue(get_repo_tech_path(str(root)).is_file())
 
             # Subsequent prompt hits .maca/repo-tech.md with ZERO LLM calls
-            with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-                cached = load_or_discover_repo_tech_stack(str(root), client=client)
+            cached = load_or_discover_repo_tech_stack(str(root), client=client)
             self.assertEqual(len(client.prompts), 2)
             self.assertEqual(cached["framework"], "Litestar")
 

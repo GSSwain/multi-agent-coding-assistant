@@ -752,10 +752,10 @@ def run_eval_suite(
     evalset_path: Path = DEFAULT_EVALSET_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
     *,
-    mock_mode: bool = True,
     model_override: Optional[str] = "gemma",
+    case_ids: Optional[List[str]] = None,
 ) -> EvalSuiteSummary:
-    """Execute all ADK 2 EvalSet cases and evaluate output quality against thresholds."""
+    """Execute ADK 2 EvalSet cases against a real model (local Gemma by default)."""
     eval_set = load_eval_set(evalset_path)
     eval_cfg = load_eval_config(config_path)
     thresholds: Dict[str, float] = {
@@ -764,16 +764,23 @@ def run_eval_suite(
         if isinstance(v, (int, float))
     }
 
-    old_mock = config.MOCK_GEMMA_FALLBACK
+    effective_model = model_override or "gemma"
+    selected_ids = {cid.strip() for cid in (case_ids or []) if cid and cid.strip()}
+    cases_to_run = (
+        [c for c in eval_set.eval_cases if c.eval_id in selected_ids]
+        if selected_ids
+        else list(eval_set.eval_cases)
+    )
+    if selected_ids and not cases_to_run:
+        raise ValueError(f"No eval cases matched --cases filter: {sorted(selected_ids)}")
+
     old_perm_env = os.environ.get(PERMISSIONS_FILE_ENV)
     old_researcher_mode = config.RESEARCHER_MODE
-    if mock_mode:
-        config.MOCK_GEMMA_FALLBACK = True
-        config.RESEARCHER_MODE = "off"
+    config.RESEARCHER_MODE = "off"
 
     case_scores: List[EvalCaseScore] = []
     try:
-        for case in eval_set.eval_cases:
+        for case in cases_to_run:
             state_cfg = dict(case.session_input.state or {}) if case.session_input else {}
             prompt = ""
             if case.conversation:
@@ -800,7 +807,7 @@ def run_eval_suite(
                 t0 = time.monotonic()
                 result = orch.run_task(
                     prompt,
-                    model_override=model_override,
+                    model_override=effective_model,
                     skip_permission_gate=bool(state_cfg.get("skip_permission_gate", True)),
                     interactive=bool(state_cfg.get("interactive", False)),
                     auto_approve_spec=bool(state_cfg.get("auto_approve_spec", False)),
@@ -895,7 +902,6 @@ def run_eval_suite(
                     )
                 )
     finally:
-        config.MOCK_GEMMA_FALLBACK = old_mock
         config.RESEARCHER_MODE = old_researcher_mode
         if old_perm_env is None:
             os.environ.pop(PERMISSIONS_FILE_ENV, None)
@@ -962,18 +968,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Path to ADK EvalConfig JSON"
     )
     parser.add_argument(
-        "--live",
-        action="store_true",
-        help="Run against live Ollama/cloud models instead of deterministic mock mode",
+        "--model",
+        default="gemma",
+        choices=["gemma", "gemini", "claude"],
+        help="Model backend to evaluate (default: gemma)",
     )
-    parser.add_argument("--model", default="gemma", help="Model override (default: gemma)")
+    parser.add_argument(
+        "--cases",
+        default="",
+        help="Optional comma-separated subset of eval_id names to run",
+    )
     args = parser.parse_args(argv)
+    case_ids = [c.strip() for c in args.cases.split(",") if c.strip()] if args.cases else None
 
     summary = run_eval_suite(
         evalset_path=args.evalset,
         config_path=args.config,
-        mock_mode=not args.live,
         model_override=args.model,
+        case_ids=case_ids,
     )
     print_eval_summary(summary)
     return 0 if summary.passed else 1

@@ -186,8 +186,10 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             root = Path(tmp)
             (root / "pyproject.toml").write_text('requires-python = ">=3.11"\n', encoding="utf-8")
 
+            from tests.fake_llm import patch_fake_llm
+
             with (
-                mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True),
+                patch_fake_llm(),
                 mock.patch.object(config, "RESEARCHER_MODE", "auto"),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
             ):
@@ -343,10 +345,11 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
 
     def test_researcher_direct_consultation_records_trace(self):
         from maca.agents.researcher import ResearcherAgent
+        from tests.fake_llm import patch_fake_llm
 
         with tempfile.TemporaryDirectory() as tmp:
             with (
-                mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True),
+                patch_fake_llm(),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
             ):
                 researcher = ResearcherAgent(LocalGemmaClient(), repo_path=tmp)

@@ -12,6 +12,7 @@ from maca.eval_runner import (
 from maca.eval_runner import (
     main as eval_main,
 )
+from tests.fake_llm import patch_fake_llm
 
 
 class TestAdk2Evals(unittest.TestCase):
@@ -28,14 +29,16 @@ class TestAdk2Evals(unittest.TestCase):
         self.assertEqual(eval_cfg.criteria["structured_schema_accuracy_score"], 1.0)
 
     def test_run_eval_suite_passes_all_quality_thresholds(self):
-        summary = run_eval_suite(mock_mode=True, model_override="gemma")
+        with patch_fake_llm():
+            summary = run_eval_suite(model_override="gemma")
         self.assertTrue(summary.passed)
         self.assertEqual(summary.overall_pass_rate, 1.0)
         for case in summary.case_scores:
             self.assertTrue(case.passed, msg=f"{case.eval_id} failed: {case.details}")
 
     def test_eval_cli_returns_zero_on_pass(self):
-        exit_code = eval_main([])
+        with patch_fake_llm():
+            exit_code = eval_main(["--model", "gemma"])
         self.assertEqual(exit_code, 0)
 
 

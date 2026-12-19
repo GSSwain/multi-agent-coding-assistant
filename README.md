@@ -26,7 +26,7 @@ MACA is a **local-first, hybrid AI coding assistant** that routes work by comple
   - **Reviewer** (audits both source and test code in `.maca/<task>/staging/` ↔ revision + QA re-verification loop → atomic workspace promotion)
 - **Structured control & triage schemas (Pydantic + ADK):** classification, intent detection, completion verification, QA failure triage, DAG simplification, and review verdicts use Pydantic v2 `input_schema`/`output_schema` contracts forwarded natively to Ollama (`format`), Gemini (`responseSchema`), and Claude (`output_config`), while full-file code and test generation stays in raw unescaped `[FILE: path]` blocks.
 - **Modular stack-aware skills & cutoff awareness:** dynamically loads language/framework guidance (`src/maca/tech_skills/` for Python, Go, Java/Kotlin/Spring Boot, Node/TS, and Rust) per detected stack and agent role, compares both greenfield and detected brownfield versions against the active model's training cutoff, injects concise version-specific official examples when post-cutoff, compacts older conversation turns, and enforces head+tail context budgets via Ollama `/api/show` and configurable cloud windows.
-- **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, dry-run fallback on read-only paths, and `--mock` offline simulation.
+- **Resilience & safety:** sandboxed read/write boundaries, pre-review staging, and dry-run fallback on read-only paths.
 
 ---
 
@@ -101,7 +101,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 
 Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run checks, and configure Ollama/Gemma:
 
-- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Gemma only: `./local/scripts/setup_gemma.sh`; legacy wrappers `install_mac.sh` / `run_mac.sh` still delegate)
+- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Gemma only: `./local/scripts/setup_gemma.sh`)
 - **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Gemma only: `.\local\scripts\setup_gemma.ps1`)
 - **Manual `uv` (any OS):** `uv sync --locked` (or `--no-dev`) then `uv run maca --help`
 
@@ -181,11 +181,10 @@ uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama 
 uv run maca                                                     # Interactive REPL
 uv run maca "write a hello world script in output.py"           # Single task
 uv run maca --model gemini "implement a custom tokenizer"       # Override model (gemma|gemini|claude)
-uv run maca --mock "create an event logging class in python"    # Offline simulated run
 uv run maca continue                                            # Resume recent task (.maca/tasks.json)
 uv run maca --clean                                             # Prune .maca/ task artifacts
-uv run maca-eval                                                # Deterministic output quality evals
-uv run maca-eval --live --model gemma                           # Live output quality evals
+uv run maca-eval                                                # Live output quality evals (local Gemma by default)
+uv run maca-eval --model gemini                                 # Live output quality evals on Gemini
 ```
 
 - **Tracing, Usage & Sessions:** Resumable sessions persist in `.maca/adk_sessions.db`; OpenTelemetry spans (including token usage attributes) record to `.maca/traces.db` (`MACA_TRACE_DB`, disable with `MACA_TELEMETRY_ENABLED=false`). Per-agent token counts, per-attempt timings, and stage-level execution summaries are persisted in `.maca/<task>/task.json` & `.maca/<task>/progress.md` and printed in the CLI at task completion or failure.

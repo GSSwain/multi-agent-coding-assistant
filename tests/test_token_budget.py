@@ -225,14 +225,13 @@ class TestTokenBudget(unittest.TestCase):
         client = LocalGemmaClient()
         payload = {"model_info": {"gemma2.context_length": 8192}}
 
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-            with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("OLLAMA_NUM_CTX", None)
-                with mock.patch(
-                    "urllib.request.urlopen", return_value=_make_json_response(payload)
-                ) as mock_urlopen:
-                    first = client.get_context_window()
-                    second = client.get_context_window()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_NUM_CTX", None)
+            with mock.patch(
+                "urllib.request.urlopen", return_value=_make_json_response(payload)
+            ) as mock_urlopen:
+                first = client.get_context_window()
+                second = client.get_context_window()
 
         self.assertEqual(first, 8192)
         self.assertEqual(second, 8192)
@@ -250,64 +249,46 @@ class TestTokenBudget(unittest.TestCase):
         }
 
         resp = _make_json_response(payload)
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-            with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("OLLAMA_NUM_CTX", None)
-                with mock.patch("urllib.request.urlopen", return_value=resp):
-                    self.assertEqual(client.get_context_window(), 4096)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_NUM_CTX", None)
+            with mock.patch("urllib.request.urlopen", return_value=resp):
+                self.assertEqual(client.get_context_window(), 4096)
 
     def test_local_gemma_caps_discovered_window_with_ollama_num_ctx_env(self):
         client = LocalGemmaClient()
         payload = {"model_info": {"gemma2.context_length": 8192}}
         resp = _make_json_response(payload)
 
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-            with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "2048"}, clear=False):
-                with mock.patch("urllib.request.urlopen", return_value=resp):
-                    self.assertEqual(client.get_context_window(), 2048)
+        with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "2048"}, clear=False):
+            with mock.patch("urllib.request.urlopen", return_value=resp):
+                self.assertEqual(client.get_context_window(), 2048)
 
     def test_local_gemma_caps_large_model_window_with_config_ollama_num_ctx(self):
         client = LocalGemmaClient()
         payload = {"model_info": {"gemma4.context_length": 262144}}
         resp = _make_json_response(payload)
 
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-            with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("OLLAMA_NUM_CTX", None)
-                with mock.patch("urllib.request.urlopen", return_value=resp) as mock_urlopen:
-                    with mock.patch.object(config, "OLLAMA_NUM_CTX", 32768):
-                        self.assertEqual(client.get_context_window(), 32768)
-                    with mock.patch.object(config, "OLLAMA_NUM_CTX", 16384):
-                        self.assertEqual(client.get_context_window(), 16384)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OLLAMA_NUM_CTX", None)
+            with mock.patch("urllib.request.urlopen", return_value=resp) as mock_urlopen:
+                with mock.patch.object(config, "OLLAMA_NUM_CTX", 32768):
+                    self.assertEqual(client.get_context_window(), 32768)
+                with mock.patch.object(config, "OLLAMA_NUM_CTX", 16384):
+                    self.assertEqual(client.get_context_window(), 16384)
         mock_urlopen.assert_called_once()
-
-    def test_local_gemma_mock_mode_skips_http(self):
-        client = LocalGemmaClient()
-
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", True):
-            with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 12345):
-                with mock.patch("urllib.request.urlopen") as mock_urlopen:
-                    with mock.patch.dict(os.environ, {}, clear=False):
-                        os.environ.pop("OLLAMA_NUM_CTX", None)
-                        self.assertEqual(client.get_context_window(), 12345)
-                    with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "4096"}, clear=False):
-                        self.assertEqual(client.get_context_window(), 4096)
-
-        mock_urlopen.assert_not_called()
 
     def test_local_gemma_offline_fallback_uses_ollama_num_ctx_or_config(self):
         client = LocalGemmaClient()
 
-        with mock.patch.object(config, "MOCK_GEMMA_FALLBACK", False):
-            with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 16384):
-                with mock.patch("urllib.request.urlopen", side_effect=RuntimeError("offline")):
-                    with mock.patch.dict(os.environ, {}, clear=False):
-                        os.environ.pop("OLLAMA_NUM_CTX", None)
-                        self.assertEqual(client.get_context_window(), 16384)
+        with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 16384):
+            with mock.patch("urllib.request.urlopen", side_effect=RuntimeError("offline")):
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("OLLAMA_NUM_CTX", None)
+                    self.assertEqual(client.get_context_window(), 16384)
 
-                    LocalGemmaClient.clear_context_window_cache()
-                    with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "6144"}, clear=False):
-                        self.assertEqual(client.get_context_window(), 6144)
+                LocalGemmaClient.clear_context_window_cache()
+                with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "6144"}, clear=False):
+                    self.assertEqual(client.get_context_window(), 6144)
 
     def test_base_agent_preflight_noop_for_short_prompt(self):
         mock_client = mock.MagicMock()

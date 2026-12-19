@@ -131,9 +131,6 @@ class CodeCompletionVerifierAgent(BaseAgent):
         """Compile and execute any existing automated tests in an isolated sandbox."""
         if not generated_files:
             return None
-        has_python_files = any(fp.endswith(".py") for fp in generated_files)
-        if config.MOCK_GEMMA_FALLBACK and not has_python_files:
-            return None
         has_tests = has_test_files(generated_files, self.repo_path)
         return run_build_and_tests(
             self.repo_path,
@@ -159,79 +156,76 @@ class CodeCompletionVerifierAgent(BaseAgent):
         """Validate that generated files compile, pass existing tests, and satisfy the spec."""
         self._record_agent_run()
         build_result: Optional[BuildTestResult] = None
-        if config.MOCK_GEMMA_FALLBACK and not getattr(self.model_client, "api_key", None):
-            is_done, response = True, "Mock Coder finished."
+        # 1. Deterministic compile/build + unit-test gate first (fast, zero LLM cost)
+        if run_build_check and generated_files:
+            build_result = self.verify_build_and_tests(
+                spec,
+                generated_files,
+                tech_context=tech_context,
+                deleted_files=deleted_files,
+            )
+        if build_result is not None and not build_result.passed:
+            err_output = extract_concise_failure_output(
+                build_result.stdout, build_result.stderr, max_chars=2500
+            )
+            failure_kind = (
+                "Compilation/Build FAILED"
+                if (not build_result.compiled or not build_result.built)
+                else "Automated unit tests FAILED"
+            )
+            is_done = False
+            response = (
+                f"NO - {failure_kind} ({build_result.summary}). "
+                f"Fix all compiler/build/test errors before proceeding:\n{err_output}"
+            )
+        elif run_build_check and find_unannotated_test_files(generated_files):
+            stripped = find_unannotated_test_files(generated_files)
+            is_done = False
+            response = (
+                "NO - Test file(s) are missing executable test annotations (@Test / def test_): "
+                + ", ".join(stripped)
+                + ". Restore executable test annotations and fix the underlying bug instead of disabling tests."
+            )
         else:
-            # 1. Deterministic compile/build + unit-test gate first (fast, zero LLM cost)
-            if run_build_check and generated_files:
-                build_result = self.verify_build_and_tests(
+            try:
+                passed_summary = build_result.summary if build_result is not None else ""
+                ver_in = VerificationInput(
+                    task_description=task_description,
+                    spec=spec,
+                    generated_files=generated_files,
+                    build_summary=passed_summary,
+                )
+                rendered_prompt = self._build_prompt(
+                    task_description,
                     spec,
                     generated_files,
-                    tech_context=tech_context,
-                    deleted_files=deleted_files,
+                    build_summary=passed_summary,
                 )
-            if build_result is not None and not build_result.passed:
-                err_output = extract_concise_failure_output(
-                    build_result.stdout, build_result.stderr, max_chars=2500
-                )
-                failure_kind = (
-                    "Compilation/Build FAILED"
-                    if (not build_result.compiled or not build_result.built)
-                    else "Automated unit tests FAILED"
-                )
-                is_done = False
-                response = (
-                    f"NO - {failure_kind} ({build_result.summary}). "
-                    f"Fix all compiler/build/test errors before proceeding:\n{err_output}"
-                )
-            elif run_build_check and find_unannotated_test_files(generated_files):
-                stripped = find_unannotated_test_files(generated_files)
-                is_done = False
-                response = (
-                    "NO - Test file(s) are missing executable test annotations (@Test / def test_): "
-                    + ", ".join(stripped)
-                    + ". Restore executable test annotations and fix the underlying bug instead of disabling tests."
-                )
-            else:
-                try:
-                    passed_summary = build_result.summary if build_result is not None else ""
-                    ver_in = VerificationInput(
+                parsed_out, raw_resp = self._generate_structured(
+                    input_schema=VerificationInput,
+                    output_schema=VerificationOutput,
+                    input_data=ver_in,
+                    system_instruction=self._build_system_instruction(
                         task_description=task_description,
-                        spec=spec,
                         generated_files=generated_files,
-                        build_summary=passed_summary,
-                    )
-                    rendered_prompt = self._build_prompt(
-                        task_description,
-                        spec,
-                        generated_files,
-                        build_summary=passed_summary,
-                    )
-                    parsed_out, raw_resp = self._generate_structured(
-                        input_schema=VerificationInput,
-                        output_schema=VerificationOutput,
-                        input_data=ver_in,
-                        system_instruction=self._build_system_instruction(
-                            task_description=task_description,
-                            generated_files=generated_files,
-                        ),
-                        rendered_prompt=rendered_prompt,
-                        phase="verify",
-                    )
-                    if parsed_out is not None:
-                        is_done = bool(parsed_out.done)
-                        if is_done:
-                            response = "YES - All specification steps implemented."
-                        elif parsed_out.missing:
-                            bullets = "\n".join(f"- {item}" for item in parsed_out.missing)
-                            response = f"NO\n{bullets}"
-                        else:
-                            response = "NO - Incomplete implementation."
+                    ),
+                    rendered_prompt=rendered_prompt,
+                    phase="verify",
+                )
+                if parsed_out is not None:
+                    is_done = bool(parsed_out.done)
+                    if is_done:
+                        response = "YES - All specification steps implemented."
+                    elif parsed_out.missing:
+                        bullets = "\n".join(f"- {item}" for item in parsed_out.missing)
+                        response = f"NO\n{bullets}"
                     else:
-                        response = raw_resp.strip()
-                        is_done = response.upper().startswith("YES")
-                except Exception as e:
-                    is_done, response = True, f"Error validating completion: {e}"
+                        response = "NO - Incomplete implementation."
+                else:
+                    response = raw_resp.strip()
+                    is_done = response.upper().startswith("YES")
+            except Exception as e:
+                is_done, response = True, f"Error validating completion: {e}"
 
         if task_name:
             box = "x" if is_done else " "

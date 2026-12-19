@@ -250,37 +250,30 @@ class TestCrossOsSubprocessAndHealth(unittest.TestCase):
         self.assertEqual(second_kwargs.get("encoding"), "utf-8")
 
     def test_local_gemma_unreachable_logs_error_without_cli_fallback(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
-        config.MOCK_GEMMA_FALLBACK = False
-        try:
-            client = LocalGemmaClient()
-            with ExitStack() as stack:
-                stack.enter_context(
-                    mock.patch("urllib.request.urlopen", side_effect=OSError("offline"))
-                )
-                mock_run = stack.enter_context(mock.patch("subprocess.run"))
-                logs = stack.enter_context(
-                    self.assertLogs("maca.models.local_gemma", level="ERROR")
-                )
-                with self.assertRaises(RuntimeError) as ctx:
-                    client.generate("Say ✓ hello")
+        client = LocalGemmaClient()
+        with ExitStack() as stack:
+            stack.enter_context(
+                mock.patch("urllib.request.urlopen", side_effect=OSError("offline"))
+            )
+            mock_run = stack.enter_context(mock.patch("subprocess.run"))
+            logs = stack.enter_context(self.assertLogs("maca.models.local_gemma", level="ERROR"))
+            with self.assertRaises(RuntimeError) as ctx:
+                client.generate("Say ✓ hello")
 
-            mock_run.assert_not_called()
-            self.assertIn("Ollama is not running", str(ctx.exception))
-            self.assertIn("ollama serve", str(ctx.exception))
-            self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
-        finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
+        mock_run.assert_not_called()
+        self.assertIn("Ollama is not running", str(ctx.exception))
+        self.assertIn("ollama serve", str(ctx.exception))
+        self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
 
 
 class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
     def test_adk_workflow_unicode_roundtrip(self):
-        old_mock = config.MOCK_GEMMA_FALLBACK
+        from tests.fake_llm import patch_fake_llm
+
         old_researcher = config.RESEARCHER_MODE
-        config.MOCK_GEMMA_FALLBACK = True
         config.RESEARCHER_MODE = "off"
         try:
-            with tempfile.TemporaryDirectory() as tmpdir:
+            with patch_fake_llm(), tempfile.TemporaryDirectory() as tmpdir:
                 orch = Orchestrator(repo_path=tmpdir)
                 res = orch.run_task(
                     "Create ✓ café λ helper in app.py",
@@ -293,7 +286,6 @@ class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
                 self.assertIn(res.complexity, ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"))
                 self.assertTrue(os.path.exists(os.path.join(tmpdir, ".maca", "adk_sessions.db")))
         finally:
-            config.MOCK_GEMMA_FALLBACK = old_mock
             config.RESEARCHER_MODE = old_researcher
 
     def test_apply_target_input_handles_windows_relative_directory(self):
@@ -314,7 +306,6 @@ class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
         parser.add_argument("task", nargs="?", default=None)
         parser.add_argument("--repo", default=".")
         parser.add_argument("--model", default=None)
-        parser.add_argument("--mock", action="store_true")
 
         task, model, is_cmd = parse_interactive_command(
             'python3 -m maca.main --model gemma "Create app.py"', parser

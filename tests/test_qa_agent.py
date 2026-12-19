@@ -259,18 +259,20 @@ class TestQAEngineerAgentUnit(unittest.TestCase):
 
 class TestQAWorkflowGateIntegration(unittest.TestCase):
     def setUp(self):
-        self.old_mock = config.MOCK_GEMMA_FALLBACK
+        from tests.fake_llm import patch_fake_llm
+
         self.old_perm_env = os.environ.get(PERMISSIONS_FILE_ENV)
         self.old_researcher = config.RESEARCHER_MODE
         self.old_max_qa = config.QA_MAX_ATTEMPTS
-        config.MOCK_GEMMA_FALLBACK = True
         config.RESEARCHER_MODE = "off"
+        self._fake_ctx = patch_fake_llm()
+        self._fake_ctx.__enter__()
         self.tmpdir = tempfile.TemporaryDirectory(prefix="maca-qa-wf-")
         self.repo = Path(self.tmpdir.name)
         os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".maca" / "perms.json")
 
     def tearDown(self):
-        config.MOCK_GEMMA_FALLBACK = self.old_mock
+        self._fake_ctx.__exit__(None, None, None)
         config.RESEARCHER_MODE = self.old_researcher
         config.QA_MAX_ATTEMPTS = self.old_max_qa
         if self.old_perm_env is None:

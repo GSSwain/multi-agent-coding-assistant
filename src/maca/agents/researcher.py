@@ -138,7 +138,7 @@ _COMMON_PROMPT_WORDS = frozenset(
 def _should_use_web(web_enabled: Optional[bool]) -> bool:
     if web_enabled is not None:
         return bool(web_enabled)
-    return bool(config.RESEARCHER_WEB_ENABLED and not config.MOCK_GEMMA_FALLBACK)
+    return bool(config.RESEARCHER_WEB_ENABLED)
 
 
 def _is_mock_client(client: Any) -> bool:

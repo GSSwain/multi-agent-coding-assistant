@@ -12,10 +12,10 @@
 ## Validation
 Dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv`; if `pyproject.toml` changes, run `uv lock` and commit `uv.lock`.
 
-Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: Ruff lint/format, Mypy, Bandit, `unittest`, output quality evals, Ollama readiness gate, and live E2E without `--mock`) identically across **Linux, macOS, and Windows** via `poethepoet` (`pyproject.toml`):
+Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: Ruff lint/format, Mypy, Bandit, `unittest`, live output quality evals, Ollama readiness gate, and live Ollama E2E) identically across **Linux, macOS, and Windows** via `poethepoet` (`pyproject.toml`):
 
 - **Full CI-parity build (all OS):** `uv run poe build` (wrappers: `./local/scripts/build.sh` or `.\local\scripts\build.ps1`)
-- **Fast loop without E2E (all OS):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
+- **Fast loop without live LLM calls (all OS):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
 
 Individual tasks (any OS):
 ```sh
@@ -28,4 +28,4 @@ uv run poe eval
 uv run poe e2e
 ```
 
-> **Flags & offline fallback:** Target a specific Ollama model with `uv run poe e2e --model <name> --pull` (or `--model <name> --pull` on `build.sh`, `-Model <name> -Pull` on `build.ps1`). Only in strictly offline environments where Ollama cannot run, smoke-test CLI wiring with `printf "y\n" | uv run --no-sync python -m maca.main --repo ./output --mock "Create a simple greeting function in greet.py"`. Live E2E is required whenever Ollama is available and always runs in CI.
+> **Flags:** Target a specific Ollama model with `uv run poe e2e --model <name> --pull` (or `--model <name> --pull` on `build.sh`, `-Model <name> -Pull` on `build.ps1`). Run live output quality evals with `uv run poe eval` (defaults to local Gemma; filter with `--cases <id1,id2>` or override with `--model gemma|gemini|claude`). Live Ollama E2E and Gemma evals always run in CI.
