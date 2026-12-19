@@ -4,7 +4,8 @@ Discovery is model-driven by default (``TechDiscoveryAgent``):
 1. Collects a lightweight, bounded, sandbox-contained snapshot of the workspace:
    file extensions and counts, top-level files/directories, nested build/config
    paths, and bounded excerpts of project guidance docs (``AGENTS.md``,
-   ``CLAUDE.md``, ``README.md``, ``CONTRIBUTING.md``).
+   ``AGENTS.override.md``, ``CLAUDE.md``, ``GEMINI.md``, ``README.md``,
+   ``CONTRIBUTING.md``).
 2. Prompts the active model to identify the **primary** language, frameworks,
    build/dependency system, test/lint tooling, conventions, and run commands.
    In Turn 1 the agent may request up to 4 workspace files (e.g. dependency
@@ -46,7 +47,14 @@ _MAX_TOTAL_DOC_CHARS = 6000
 _MAX_SCAN_DEPTH = 2
 _MAX_SCAN_FILES = 400
 
-_GUIDANCE_DOC_NAMES = ("AGENTS.md", "CLAUDE.md", "README.md", "CONTRIBUTING.md")
+_GUIDANCE_DOC_NAMES = (
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "README.md",
+    "CONTRIBUTING.md",
+)
 
 _IGNORED_DIRS: Set[str] = {
     ".git",
@@ -602,14 +610,14 @@ class TechDiscoveryAgent(BaseAgent):
         return (
             "You are MACA's Repository Tech Discovery Agent.\n"
             "Analyze the workspace snapshot (file extensions & counts, build/config files, "
-            "and project documentation such as AGENTS.md, CLAUDE.md, README.md) to determine "
+            "and project documentation such as AGENTS.md, CLAUDE.md, GEMINI.md, README.md) to determine "
             "the repository's PRIMARY technology stack and frameworks.\n\n"
             "RULES:\n"
             "1. Focus on the PRIMARY language and PRIMARY application framework(s) — ignore minor "
             "helper scripts or low-level transitive utility libraries.\n"
             "2. Strict Version Fidelity: report ONLY versions actually declared/pinned in the "
             "repository's files — NEVER guess or upgrade to newer versions.\n"
-            "3. Extract build/run/test commands when documented in AGENTS.md/CLAUDE.md/README.md.\n"
+            "3. Extract build/run/test commands when documented in AGENTS.md/CLAUDE.md/GEMINI.md/README.md.\n"
             "4. Respond strictly with valid JSON — no prose outside JSON.\n\n"
             f"{need_files_rule}"
             "{\n"
