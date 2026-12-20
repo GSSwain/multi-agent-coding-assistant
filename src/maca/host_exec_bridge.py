@@ -32,8 +32,8 @@ import argparse
 import hmac
 import json
 import os
+import re
 import secrets
-import shlex
 import shutil
 import signal
 import subprocess
@@ -47,59 +47,62 @@ MAX_REQUEST_BYTES = 65_536
 MAX_OUTPUT_CHARS = 512_000
 MAX_TIMEOUT_SECONDS = 300.0
 DEFAULT_TIMEOUT_SECONDS = 60.0
+MAX_CMD_ARGS = 128
+MAX_ARG_LENGTH = 512
+
+# Strict safe CLI argument pattern (rejects shell metacharacters, control chars, and newlines).
+_SAFE_CLI_ARG_RE = re.compile(r"^[A-Za-z0-9_./:=,@+\-\[\]<>~^]+$")
+
+# Static canonical lookup maps so resolved executable names come exclusively from constants.
+_CANONICAL_BINARIES: Dict[str, str] = {
+    "python": "python",
+    "python3": "python3",
+    "pytest": "pytest",
+    "uv": "uv",
+    "node": "node",
+    "npm": "npm",
+    "npx": "npx",
+    "pnpm": "pnpm",
+    "yarn": "yarn",
+    "tsc": "tsc",
+    "go": "go",
+    "cargo": "cargo",
+    "rustc": "rustc",
+    "java": "java",
+    "javac": "javac",
+    "mvn": "mvn",
+    "gradle": "gradle",
+    "dotnet": "dotnet",
+    "ctest": "ctest",
+    "cmake": "cmake",
+    "make": "make",
+    "ruby": "ruby",
+    "bundle": "bundle",
+    "php": "php",
+    "composer": "composer",
+    "mix": "mix",
+    "dart": "dart",
+    "flutter": "flutter",
+    "swift": "swift",
+}
+
+_CANONICAL_WRAPPERS: Dict[str, str] = {
+    "./mvnw": "mvnw",
+    "mvnw": "mvnw",
+    "./gradlew": "gradlew",
+    "gradlew": "gradlew",
+    "./node_modules/.bin/tsc": "node_modules/.bin/tsc",
+    "node_modules/.bin/tsc": "node_modules/.bin/tsc",
+    "./node_modules/.bin/vitest": "node_modules/.bin/vitest",
+    "node_modules/.bin/vitest": "node_modules/.bin/vitest",
+    "./node_modules/.bin/jest": "node_modules/.bin/jest",
+    "node_modules/.bin/jest": "node_modules/.bin/jest",
+}
 
 ALLOWED_HOST_BINARIES: FrozenSet[str] = frozenset(
-    {
-        "python",
-        "python3",
-        "pytest",
-        "uv",
-        "node",
-        "npm",
-        "npx",
-        "pnpm",
-        "yarn",
-        "tsc",
-        "go",
-        "cargo",
-        "rustc",
-        "java",
-        "javac",
-        "mvn",
-        "./mvnw",
-        "mvnw",
-        "gradle",
-        "./gradlew",
-        "gradlew",
-        "dotnet",
-        "ctest",
-        "cmake",
-        "make",
-        "ruby",
-        "bundle",
-        "php",
-        "composer",
-        "mix",
-        "dart",
-        "flutter",
-        "swift",
-    }
+    set(_CANONICAL_BINARIES.keys()) | set(_CANONICAL_WRAPPERS.keys())
 )
-
-_WORKSPACE_RELATIVE_WRAPPERS: FrozenSet[str] = frozenset(
-    {
-        "./mvnw",
-        "mvnw",
-        "./gradlew",
-        "gradlew",
-        "./node_modules/.bin/tsc",
-        "node_modules/.bin/tsc",
-        "./node_modules/.bin/vitest",
-        "node_modules/.bin/vitest",
-        "./node_modules/.bin/jest",
-        "node_modules/.bin/jest",
-    }
-)
+_WORKSPACE_RELATIVE_WRAPPERS: FrozenSet[str] = frozenset(_CANONICAL_WRAPPERS.keys())
 
 _BLOCKED_PYTHON_FLAGS: FrozenSet[str] = frozenset({"-c", "--command"})
 _BLOCKED_NODE_FLAGS: FrozenSet[str] = frozenset({"-e", "--eval", "-p", "--print"})
@@ -122,22 +125,41 @@ def _base_binary_name(binary: str) -> str:
     return base
 
 
-def _is_allowlisted_binary_name(binary: str) -> bool:
+def _lookup_canonical_binary(binary: str) -> Optional[str]:
+    """Return a static constant binary name if ``binary`` is allowlisted, else ``None``."""
     raw = (binary or "").strip()
     if not raw or "\x00" in raw:
-        return False
+        return None
     norm = raw.replace("\\", "/")
-    if norm in _WORKSPACE_RELATIVE_WRAPPERS:
-        return True
+    if norm in _CANONICAL_WRAPPERS:
+        return _CANONICAL_WRAPPERS[norm]
     if "/" in norm or "\\" in raw:
-        return False
-    base = norm.lower()
-    base_no_ext = _base_binary_name(base)
-    return base in ALLOWED_HOST_BINARIES or base_no_ext in ALLOWED_HOST_BINARIES
+        return None
+    base_no_ext = _base_binary_name(norm)
+    return _CANONICAL_BINARIES.get(base_no_ext)
 
 
-def validate_command_args(cmd: Sequence[str], *, strict_host_mode: bool = False) -> None:
-    """Validate command binary and arguments against dangerous inline-eval or global-install flags."""
+def _is_allowlisted_binary_name(binary: str) -> bool:
+    return _lookup_canonical_binary(binary) is not None
+
+
+def _sanitize_cli_args(args: Sequence[str]) -> List[str]:
+    """Validate and return safe CLI arguments without shell metacharacters or control bytes."""
+    if len(args) > MAX_CMD_ARGS:
+        raise ValueError(f"Too many command arguments (max {MAX_CMD_ARGS}).")
+    sanitized: List[str] = []
+    for raw in args:
+        arg = str(raw)
+        if not arg or len(arg) > MAX_ARG_LENGTH or not _SAFE_CLI_ARG_RE.match(arg):
+            raise PermissionError(f"Command argument contains disallowed characters: {arg!r}")
+        sanitized.append(arg)
+    return sanitized
+
+
+def validate_command_args(
+    cmd: Sequence[str], *, strict_host_mode: bool = False
+) -> Tuple[str, List[str]]:
+    """Validate command binary and arguments, returning ``(canonical_head, sanitized_args)``."""
     if not isinstance(cmd, (list, tuple)) or not cmd:
         raise ValueError("cmd must be a non-empty list of strings.")
     str_cmd = [str(part) for part in cmd]
@@ -145,15 +167,15 @@ def validate_command_args(cmd: Sequence[str], *, strict_host_mode: bool = False)
         raise ValueError("Null bytes are not permitted in command arguments.")
 
     head = str_cmd[0].strip()
-    if not _is_allowlisted_binary_name(head):
+    canonical = _lookup_canonical_binary(head)
+    if canonical is None:
         raise PermissionError(f"Executable is not allowlisted: {head}")
 
+    args = _sanitize_cli_args(str_cmd[1:])
     if not strict_host_mode:
-        return
+        return canonical, args
 
-    base = _base_binary_name(head)
-    args = str_cmd[1:]
-
+    base = _base_binary_name(canonical)
     if base in ("python", "python3"):
         for arg in args:
             if arg in _BLOCKED_PYTHON_FLAGS or arg.startswith("-c"):
@@ -172,6 +194,7 @@ def validate_command_args(cmd: Sequence[str], *, strict_host_mode: bool = False)
                 raise PermissionError(
                     "Global package installation (-g/--global) is blocked in hardened host-tools mode."
                 )
+    return canonical, args
 
 
 def _harden_host_command_args(binary_name: str, args: List[str]) -> List[str]:
@@ -193,57 +216,61 @@ def _harden_host_command_args(binary_name: str, args: List[str]) -> List[str]:
 
 def resolve_contained_cwd(workspace_root: Path, rel_cwd: str) -> Path:
     """Resolve ``rel_cwd`` under ``workspace_root``, rejecting escapes or absolute paths."""
-    root = workspace_root.resolve()
+    root_str = os.path.realpath(str(workspace_root))
     normalized = _normalize_rel_path(rel_cwd)
     if normalized == ".":
-        return root
-    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        return Path(root_str)
+    if (
+        normalized.startswith("/")
+        or os.path.isabs(normalized)
+        or (len(normalized) >= 2 and normalized[1] == ":")
+    ):
         raise PermissionError("Absolute paths are not permitted for rel_cwd.")
-    candidate = (root / normalized).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise PermissionError(f"Requested directory escapes workspace root: {rel_cwd}") from exc
-    if not candidate.is_dir():
+    fullpath = os.path.normpath(os.path.realpath(os.path.join(root_str, normalized)))
+    if fullpath != root_str and not fullpath.startswith(root_str + os.sep):
+        raise PermissionError(f"Requested directory escapes workspace root: {rel_cwd}")
+    if not os.path.isdir(fullpath):
         raise FileNotFoundError(f"Working directory does not exist on host: {rel_cwd}")
-    return candidate
+    return Path(fullpath)
 
 
 def _resolve_allowed_binary(binary: str, cwd: Path, workspace_root: Path) -> Optional[str]:
     """Validate ``binary`` against the allowlist and resolve its executable path on the host."""
     raw = (binary or "").strip()
-    if not _is_allowlisted_binary_name(raw):
-        return None
     norm = raw.replace("\\", "/")
+    root_str = os.path.realpath(str(workspace_root))
+    cwd_str = os.path.realpath(str(cwd))
+    if cwd_str != root_str and not cwd_str.startswith(root_str + os.sep):
+        return None
 
-    # Allow project-local wrappers strictly contained inside workspace_root.
-    if norm in _WORKSPACE_RELATIVE_WRAPPERS:
-        rel = norm[2:] if norm.startswith("./") else norm
-        candidate = (cwd / rel).resolve()
-        root = workspace_root.resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError:
+    # Allow project-local wrappers strictly contained inside workspace_root using static rel literals.
+    wrapper_rel = _CANONICAL_WRAPPERS.get(norm)
+    if wrapper_rel is not None:
+        full_cand = os.path.normpath(os.path.realpath(os.path.join(cwd_str, wrapper_rel)))
+        if not full_cand.startswith(root_str + os.sep):
             return None
         if os.name == "nt":
             for suffix in (".cmd", ".bat", ".exe", ""):
-                win_cand = candidate.with_name(candidate.name + suffix)
-                if win_cand.is_file():
-                    return str(win_cand)
+                win_path = full_cand + suffix
+                if win_path.startswith(root_str + os.sep) and os.path.isfile(win_path):
+                    return win_path
             return None
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        if os.path.isfile(full_cand) and os.access(full_cand, os.X_OK):
+            return full_cand
         return None
 
-    found = shutil.which(raw)
+    canonical = _lookup_canonical_binary(raw)
+    if canonical is None:
+        return None
+
+    found = shutil.which(canonical)
     if found:
         return found
-    base_no_ext = _base_binary_name(norm)
-    if base_no_ext == "python3" and os.name == "nt":
+    if canonical == "python3" and os.name == "nt":
         found = shutil.which("python")
         if found:
             return found
-    if base_no_ext == "uv":
+    if canonical == "uv":
         uv_name = "uv.exe" if os.name == "nt" else "uv"
         home = Path.home()
         for candidate in (home / ".local" / "bin" / uv_name, home / ".cargo" / "bin" / uv_name):
@@ -362,6 +389,16 @@ def _run_popen_captured(
         raise
 
 
+def _safe_container_cwd(workspace_root: Path, resolved_cwd: Path, target_workdir: str) -> str:
+    root_str = os.path.realpath(str(workspace_root))
+    cwd_str = os.path.realpath(str(resolved_cwd))
+    base_wd = target_workdir.rstrip("/") or "/workspace"
+    if cwd_str == root_str:
+        return base_wd
+    rel_posix = os.path.relpath(cwd_str, root_str).replace("\\", "/")
+    return f"{base_wd}/{rel_posix}"
+
+
 def which_devcontainer_binary(
     workspace_root: Path,
     target_container: str,
@@ -372,26 +409,52 @@ def which_devcontainer_binary(
 ) -> Optional[str]:
     """Check whether an allowlisted ``binary`` exists inside ``target_container``."""
     raw = (binary or "").strip()
-    if not _is_allowlisted_binary_name(raw):
+    norm = raw.replace("\\", "/")
+    canonical = _lookup_canonical_binary(raw)
+    if canonical is None:
         return None
-    resolve_contained_cwd(workspace_root, rel_cwd)
+    resolved_cwd = resolve_contained_cwd(workspace_root, rel_cwd)
     docker_bin = shutil.which("docker")
     if not docker_bin:
         return None
 
-    norm_rel = _normalize_rel_path(rel_cwd)
-    base_wd = target_workdir.rstrip("/") or "/workspace"
-    container_cwd = base_wd if norm_rel == "." else f"{base_wd}/{norm_rel}"
-    norm_bin = raw.replace("\\", "/")
-
-    if norm_bin in _WORKSPACE_RELATIVE_WRAPPERS:
-        rel_bin = norm_bin[2:] if norm_bin.startswith("./") else norm_bin
-        probe = f"test -x {shlex.quote(rel_bin)} && printf '%s\\n' {shlex.quote(norm_bin)}"
-    else:
-        probe = f"command -v {shlex.quote(norm_bin)}"
+    container_cwd = _safe_container_cwd(workspace_root, resolved_cwd, target_workdir)
+    wrapper_rel = _CANONICAL_WRAPPERS.get(norm)
+    if wrapper_rel is not None:
+        probe_cmd = [
+            docker_bin,
+            "exec",
+            "-w",
+            container_cwd,
+            target_container,
+            "test",
+            "-x",
+            wrapper_rel,
+        ]
+        proc = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8.0,
+            check=False,
+        )
+        return f"./{wrapper_rel}" if proc.returncode == 0 else None
 
     proc = subprocess.run(
-        [docker_bin, "exec", "-w", container_cwd, target_container, "sh", "-lc", probe],
+        [
+            docker_bin,
+            "exec",
+            "-w",
+            container_cwd,
+            target_container,
+            "sh",
+            "-c",
+            'command -v "$1"',
+            "_",
+            canonical,
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -414,18 +477,17 @@ def execute_devcontainer_command(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """Execute an allowlisted command inside ``target_container`` via ``docker exec``."""
-    validate_command_args(cmd, strict_host_mode=False)
-    str_cmd = [str(part) for part in cmd]
-    resolve_contained_cwd(workspace_root, rel_cwd)
+    canonical_head, safe_args = validate_command_args(cmd, strict_host_mode=False)
+    resolved_cwd = resolve_contained_cwd(workspace_root, rel_cwd)
 
     docker_bin = shutil.which("docker")
     if not docker_bin:
         raise RuntimeError("docker CLI not found on host for Dev Container mediation.")
 
-    norm_rel = _normalize_rel_path(rel_cwd)
-    base_wd = target_workdir.rstrip("/") or "/workspace"
-    container_cwd = base_wd if norm_rel == "." else f"{base_wd}/{norm_rel}"
+    container_cwd = _safe_container_cwd(workspace_root, resolved_cwd, target_workdir)
     effective_timeout = max(1.0, min(float(timeout_seconds), MAX_TIMEOUT_SECONDS))
+    raw_head_norm = str(cmd[0]).strip().replace("\\", "/")
+    dc_head = f"./{canonical_head}" if raw_head_norm in _CANONICAL_WRAPPERS else canonical_head
 
     exec_cmd = [
         docker_bin,
@@ -439,14 +501,15 @@ def execute_devcontainer_command(
         "-e",
         "PYTHONIOENCODING=utf-8",
         target_container,
-        *str_cmd,
+        dc_head,
+        *safe_args,
     ]
     return _run_popen_captured(
         exec_cmd,
         cwd=workspace_root,
         env=os.environ.copy(),
         timeout_seconds=effective_timeout,
-        display_cmd=str_cmd,
+        display_cmd=[dc_head, *safe_args],
     )
 
 
@@ -459,16 +522,17 @@ def execute_host_command(
     sandbox_host: bool = True,
 ) -> Dict[str, Any]:
     """Execute an allowlisted command on the host inside ``workspace_root / rel_cwd``."""
-    validate_command_args(cmd, strict_host_mode=True)
-    str_cmd = [str(part) for part in cmd]
+    canonical_head, safe_args = validate_command_args(cmd, strict_host_mode=True)
 
     cwd = resolve_contained_cwd(workspace_root, rel_cwd)
-    resolved_exe = _resolve_allowed_binary(str_cmd[0], cwd, workspace_root)
+    resolved_exe = _resolve_allowed_binary(str(cmd[0]), cwd, workspace_root)
     if not resolved_exe:
-        raise PermissionError(f"Executable is not allowlisted or not found on host: {str_cmd[0]}")
+        raise PermissionError(
+            f"Executable is not allowlisted or not found on host: {canonical_head}"
+        )
 
     effective_timeout = max(1.0, min(float(timeout_seconds), MAX_TIMEOUT_SECONDS))
-    hardened_args = _harden_host_command_args(str_cmd[0], str_cmd[1:])
+    hardened_args = _harden_host_command_args(canonical_head, safe_args)
 
     # Isolate host tool caches inside the workspace so host ~/.gradle, ~/.npm, etc. stay untouched.
     tool_cache_dir = (workspace_root.resolve() / ".maca" / ".tool-cache").resolve()
@@ -490,13 +554,15 @@ def execute_host_command(
     env["GOPATH"] = str(go_cache)
     env["CARGO_HOME"] = str(cargo_cache)
     env["TMPDIR"] = str(tmp_cache)
-    if os.path.basename(str_cmd[0]).lower() in ("uv", "uv.exe"):
+    if canonical_head == "uv":
         env.pop("VIRTUAL_ENV", None)
 
-    extra_paths = [str(cwd)]
-    src_dir = cwd / "src"
-    if src_dir.is_dir():
-        extra_paths.insert(0, str(src_dir))
+    root_str = os.path.realpath(str(workspace_root))
+    cwd_str = os.path.realpath(str(cwd))
+    extra_paths = [cwd_str]
+    src_dir_str = os.path.normpath(os.path.join(cwd_str, "src"))
+    if src_dir_str.startswith(root_str + os.sep) and os.path.isdir(src_dir_str):
+        extra_paths.insert(0, src_dir_str)
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([existing_pp] if existing_pp else []))
 
@@ -516,7 +582,7 @@ def execute_host_command(
             cwd=cwd,
             env=env,
             timeout_seconds=effective_timeout,
-            display_cmd=str_cmd,
+            display_cmd=[canonical_head, *hardened_args],
         )
     finally:
         if profile_path is not None:
