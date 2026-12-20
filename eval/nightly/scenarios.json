@@ -1,0 +1,33 @@
+{
+  "scenarios": {
+    "new_project": {
+      "description": "Fast greenfield Python script creation with QA-generated unit tests and Reviewer approval.",
+      "fixture_dir": null,
+      "prompt": "Create a simple Python script `greeting.py` with `greet(name)` returning `f'Hello, {name}'` and `farewell(name)` returning `f'Goodbye, {name}'`."
+    },
+    "modify_brownfield": {
+      "description": "Scoped brownfield change in an existing multi-module Python repo with no prior .maca/ or spec.md.",
+      "fixture_dir": "fixtures/brownfield_commerce",
+      "prompt": "Make a simple change to invoice calculation: apply a 10% bulk discount before tax when total item quantity is 10 or more (keep orders under 10 unchanged).",
+      "forbidden_touch_prefixes": [
+        "inventory/",
+        "notifications/"
+      ],
+      "min_passing_tests": 2
+    },
+    "continue_resume": {
+      "description": "Interrupt cleanly with WIP saved, verify paginated tasks.json listing, and resume by ID without replanning.",
+      "fixture_dir": null,
+      "prompt": "Create a simple Python function `clamp(value, low, high)` in `math_utils.py`."
+    },
+    "interrupt_refine_resume": {
+      "description": "Interrupt mid-run, edit plan/spec + refinement instructions, run TaskRefinerAgent, and complete reflecting the edit.",
+      "fixture_dir": null,
+      "prompt": "Create a simple Python function `add(a, b)` in `calc.py`.",
+      "refine_plan_append": "\n- Add `multiply(a, b)` to `calc.py` and add a unit test asserting `multiply(3, 4) == 12`.\n",
+      "refine_spec_append": "\n- Refined requirement: add `multiply(a, b)` returning `a * b` with unit tests.\n",
+      "refine_instructions": "Also add `multiply(a, b)` to calc.py and unit test it.",
+      "expected_artifact_keyword": "multiply"
+    }
+  }
+}

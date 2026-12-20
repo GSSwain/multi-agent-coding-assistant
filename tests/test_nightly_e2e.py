@@ -47,8 +47,12 @@ class TestNightlyModelMatrixAndParsing(unittest.TestCase):
             "gemma4:12b-it-q4_K_M",
         )
         self.assertEqual(
-            nightly.select_nightly_model_for_family("gemma", memory_gb=8.0),
+            nightly.select_nightly_model_for_family("gemma", memory_gb=10.0),
             "gemma4:e4b-it-q4_K_M",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("gemma", memory_gb=8.0),
+            "gemma4:e2b-it-q4_K_M",
         )
 
         # Qwen tiers
@@ -201,15 +205,30 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
             self.assertTrue((bf_art / "repo-tech.md").is_file())
             self.assertEqual(len(results), 4)
 
+    def test_checked_in_scenarios_json_and_brownfield_fixture(self):
+        scenarios = nightly.load_nightly_scenarios()
+        for sid in nightly.SCENARIO_IDS:
+            self.assertIn(sid, scenarios)
+            self.assertTrue(str(scenarios[sid].get("prompt") or "").strip())
+
+        bf_path = Path(str(scenarios["modify_brownfield"]["fixture_path"]))
+        self.assertTrue(bf_path.is_dir())
+        self.assertFalse((bf_path / ".maca").exists())
+        self.assertFalse((bf_path / "spec.md").exists())
+        tests_run, tests_passed, output = nightly._compile_and_run_python_tests(bf_path)
+        self.assertTrue(tests_passed, f"Baseline brownfield fixture tests failed:\n{output}")
+        self.assertGreaterEqual(tests_run, 2)
+
     def test_nightly_workflow_yaml_structure(self):
         self.assertTrue(WORKFLOW_PATH.is_file(), ".github/workflows/nightly-e2e.yml must exist")
         text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
-        # Triggers, Ubuntu-only runner & inputs
+        # Triggers, Ubuntu-only runner, 30-min cap & inputs
         self.assertIn("schedule:", text)
         self.assertIn("cron:", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("runs-on: ubuntu-latest", text)
+        self.assertIn("timeout-minutes: 30", text)
         self.assertNotIn("macos", text.lower())
         self.assertNotIn("windows", text.lower())
         for scenario in nightly.SCENARIO_IDS:
@@ -217,7 +236,7 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
 
         # Model matrix defaults & fail-fast: false
         self.assertIn("fail-fast: false", text)
-        self.assertIn("gemma4:e4b-it-q4_K_M", text)
+        self.assertIn("gemma4:e2b-it-q4_K_M", text)
         self.assertIn("qwen3:4b-q4_K_M", text)
         self.assertIn("phi4-mini:3.8b-q4_K_M", text)
 
@@ -226,7 +245,7 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         self.assertIn("upload-artifact@v7", text)
         self.assertIn("if: always()", text)
         self.assertIn("run_nightly_e2e.py", text)
-        self.assertIn("Nightly Full-Stack E2E Failure Tracker", text)
+        self.assertIn("Nightly Regression Suite Failure Tracker", text)
 
     def test_main_uses_gate_and_handles_in_process_execution(self):
         with tempfile.TemporaryDirectory() as tmp:

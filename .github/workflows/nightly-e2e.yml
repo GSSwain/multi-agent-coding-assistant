@@ -1,4 +1,4 @@
-name: Nightly Full-Stack E2E
+name: Nightly Regression Test Suite
 
 on:
   schedule:
@@ -53,7 +53,7 @@ jobs:
           INPUT_FAMILY: ${{ inputs.family || 'all' }}
           INPUT_MODEL: ${{ inputs.model || '' }}
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
-          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
+          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e2b-it-q4_K_M' }}
           VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
           VAR_PHI_MODEL: ${{ vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
         shell: bash
@@ -93,10 +93,10 @@ jobs:
           PY
 
   nightly-e2e:
-    name: Nightly E2E (${{ matrix.family }} - ${{ matrix.model }})
+    name: Nightly Regression (${{ matrix.family }} - ${{ matrix.model }})
     needs: prepare-matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -107,8 +107,8 @@ jobs:
       MACA_NIGHTLY_SCENARIOS: ${{ needs.prepare-matrix.outputs.scenarios }}
       OLLAMA_API_URL: http://127.0.0.1:11434
       OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '4096' }}
-      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '240' }}
-      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '420' }}
+      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '180' }}
+      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '360' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -197,7 +197,7 @@ jobs:
           path: ${{ runner.temp }}/ollama
           key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
 
-      - name: Run nightly full-stack E2E scenarios
+      - name: Run nightly regression scenarios
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
@@ -232,7 +232,7 @@ jobs:
           key: ollama-models-${{ env.MACA_NIGHTLY_MODEL }}
           enableCrossOsArchive: true
 
-      - name: Upload nightly E2E diagnostic artifacts
+      - name: Upload nightly regression diagnostic artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -284,7 +284,7 @@ jobs:
           passed = sum(1 for r in rows if r.get("passed"))
           total = len(rows)
           lines = [
-              "## Combined Nightly Full-Stack E2E Matrix",
+              "## Combined Nightly Regression Test Matrix",
               "",
               f"**Overall:** {passed}/{total} scenarios passed (job status: `{os.environ['MATRIX_RESULT']}`)",
               "",
@@ -314,9 +314,9 @@ jobs:
           if os.environ.get("EVENT_NAME") == "schedule" and (
               os.environ.get("MATRIX_RESULT") != "success" or failed_rows
           ):
-              title = "[CI] Nightly Full-Stack E2E Failure Tracker"
+              title = "[CI] Nightly Regression Suite Failure Tracker"
               body = (
-                  f"Scheduled nightly E2E run failed: {os.environ['RUN_URL']}\n\n"
+                  f"Scheduled nightly regression test run failed: {os.environ['RUN_URL']}\n\n"
                   + summary_md
               )
               repo = os.environ["REPO_NAME"]

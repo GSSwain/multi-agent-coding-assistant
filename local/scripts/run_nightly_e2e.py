@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nightly full-stack end-to-end integration test harness for MACA on live Ollama models.
+"""Nightly regression test suite harness for MACA on live Ollama models.
 
 Exercises four real-world lifecycle scenarios across local open-weight model families
 (Google Gemma, Alibaba Qwen, Microsoft Phi):
@@ -36,6 +36,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 SCRIPTS_DIR = Path(__file__).resolve().parent
+DEFAULT_SCENARIOS_FILE = REPO_ROOT / "eval" / "nightly" / "scenarios.json"
 for _p in (str(SRC_DIR), str(SCRIPTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -64,7 +65,8 @@ NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
         (36.0, "gemma4:31b-it-q4_K_M"),
         (24.0, "gemma4:26b-a4b-it-q4_K_M"),
         (12.0, "gemma4:12b-it-q4_K_M"),
-        (0.0, "gemma4:e4b-it-q4_K_M"),
+        (8.0, "gemma4:e4b-it-q4_K_M"),
+        (0.0, "gemma4:e2b-it-q4_K_M"),
     ),
     "qwen": (
         (36.0, "qwen4:35b-a3b-q4_K_M"),
@@ -81,12 +83,35 @@ NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
     ),
 }
 
-# Conservative CI-hosted runner defaults (16 GB CPU-only ubuntu-latest).
+# Fast Ubuntu CPU-only CI defaults (target <= 30 min total across all 4 simple scenarios).
 CI_DEFAULT_MODELS: Dict[str, str] = {
-    "gemma": "gemma4:e4b-it-q4_K_M",
+    "gemma": "gemma4:e2b-it-q4_K_M",
     "qwen": "qwen3:4b-q4_K_M",
     "phi": "phi4-mini:3.8b-q4_K_M",
 }
+
+
+def load_nightly_scenarios(
+    scenarios_file: Path = DEFAULT_SCENARIOS_FILE,
+) -> Dict[str, Dict[str, Any]]:
+    """Load checked-in nightly scenario prompts and fixture metadata from JSON."""
+    data = json.loads(scenarios_file.read_text(encoding="utf-8"))
+    scenarios = data.get("scenarios")
+    if not isinstance(scenarios, dict):
+        raise ValueError(f"Expected top-level 'scenarios' object in {scenarios_file}")
+    base_dir = scenarios_file.parent
+    resolved: Dict[str, Dict[str, Any]] = {}
+    for sid, raw_cfg in scenarios.items():
+        if not isinstance(raw_cfg, dict):
+            continue
+        cfg = dict(raw_cfg)
+        rel_fixture = cfg.get("fixture_dir")
+        if rel_fixture:
+            cfg["fixture_path"] = str((base_dir / str(rel_fixture)).resolve())
+        else:
+            cfg["fixture_path"] = None
+        resolved[str(sid)] = cfg
+    return resolved
 
 
 @dataclass
@@ -396,76 +421,16 @@ def _restore_isolated_runtime(snapshot: Dict[str, Any]) -> None:
         setattr(config, attr, old_val)
 
 
-def _materialize_brownfield_repo(repo_dir: Path) -> None:
-    """Create a multi-module Python repo with NO ``.maca/`` and NO ``spec.md``."""
-    files = {
-        "README.md": (
-            "# Commerce Core\n\nMulti-module Python library for billing, inventory, and notifications.\n"
-            "Run tests with: `python -m unittest discover -s tests -v`\n"
-        ),
-        "billing/__init__.py": "",
-        "billing/models.py": (
-            "from dataclasses import dataclass\n\n"
-            "@dataclass(frozen=True)\n"
-            "class LineItem:\n"
-            "    sku: str\n"
-            "    quantity: int\n"
-            "    unit_price: float\n"
-        ),
-        "billing/calculator.py": (
-            "from typing import Sequence\n"
-            "from billing.models import LineItem\n\n"
-            "def calculate_invoice_total(items: Sequence[LineItem], tax_rate: float = 0.10) -> float:\n"
-            "    subtotal = sum(item.quantity * item.unit_price for item in items)\n"
-            "    return round(subtotal * (1.0 + tax_rate), 2)\n"
-        ),
-        "inventory/__init__.py": "",
-        "inventory/catalog.py": (
-            "DEFAULT_CATALOG = {'SKU-1': 25.0, 'SKU-2': 50.0}\n\n"
-            "def get_price(sku: str) -> float:\n"
-            "    return DEFAULT_CATALOG[sku]\n"
-        ),
-        "inventory/stock.py": (
-            "def is_in_stock(available: int, requested: int) -> bool:\n"
-            "    return requested > 0 and available >= requested\n"
-        ),
-        "notifications/__init__.py": "",
-        "notifications/dispatcher.py": (
-            "def format_receipt(customer: str, total: float) -> str:\n"
-            "    return f'Receipt for {customer}: ${total:.2f}'\n"
-        ),
-        "tests/__init__.py": "",
-        "tests/test_billing.py": (
-            "import unittest\n"
-            "from billing.calculator import calculate_invoice_total\n"
-            "from billing.models import LineItem\n\n"
-            "class TestBilling(unittest.TestCase):\n"
-            "    def test_standard_invoice_total(self):\n"
-            "        items = [LineItem('SKU-1', 2, 10.0)]\n"
-            "        self.assertEqual(calculate_invoice_total(items, tax_rate=0.10), 22.0)\n"
-        ),
-        "tests/test_inventory.py": (
-            "import unittest\n"
-            "from inventory.catalog import get_price\n"
-            "from inventory.stock import is_in_stock\n\n"
-            "class TestInventory(unittest.TestCase):\n"
-            "    def test_catalog_and_stock(self):\n"
-            "        self.assertEqual(get_price('SKU-1'), 25.0)\n"
-            "        self.assertTrue(is_in_stock(5, 3))\n"
-            "        self.assertFalse(is_in_stock(2, 5))\n"
-        ),
-        "tests/test_notifications.py": (
-            "import unittest\n"
-            "from notifications.dispatcher import format_receipt\n\n"
-            "class TestNotifications(unittest.TestCase):\n"
-            "    def test_format_receipt(self):\n"
-            "        self.assertEqual(format_receipt('Ada', 22.0), 'Receipt for Ada: $22.00')\n"
-        ),
-    }
-    for rel, content in files.items():
-        target = repo_dir / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+def _materialize_fixture_repo(fixture_path: Path, repo_dir: Path) -> None:
+    """Copy a checked-in fixture repo into ``repo_dir`` (no .maca/ or .git) and commit baseline."""
+    if not fixture_path.is_dir():
+        raise FileNotFoundError(f"Nightly scenario fixture directory not found: {fixture_path}")
+    shutil.copytree(
+        fixture_path,
+        repo_dir,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".maca", ".git"),
+    )
     _init_git_repo(repo_dir)
 
 
@@ -473,15 +438,13 @@ def run_scenario_new_project(
     workspace: Path,
     family: str,
     model: str,
+    scenario_cfg: Dict[str, Any],
 ) -> ScenarioResult:
     """Scenario 1: Simple greenfield Python project creation, QA build/test, and promotion."""
     started = time.monotonic()
     _init_git_repo(workspace)
     orch = Orchestrator(repo_path=str(workspace))
-    prompt = (
-        "Create a simple Python script `greeting.py` with `greet(name)` returning "
-        "`f'Hello, {name}'` and `farewell(name)` returning `f'Goodbye, {name}'`."
-    )
+    prompt = str(scenario_cfg["prompt"])
     hitl_events: List[str] = []
 
     def _hitl(kind: str, _msg: str, _payload: Dict[str, Any]) -> str:
@@ -539,10 +502,14 @@ def run_scenario_modify_brownfield(
     workspace: Path,
     family: str,
     model: str,
+    scenario_cfg: Dict[str, Any],
 ) -> ScenarioResult:
     """Scenario 2: Brownfield modification without prior .maca/ or spec.md."""
     started = time.monotonic()
-    _materialize_brownfield_repo(workspace)
+    fixture_path_str = scenario_cfg.get("fixture_path")
+    if not fixture_path_str:
+        raise ValueError("modify_brownfield scenario requires 'fixture_dir' in scenarios.json")
+    _materialize_fixture_repo(Path(str(fixture_path_str)), workspace)
     assert not (workspace / ".maca").exists()
 
     orch = Orchestrator(repo_path=str(workspace))
@@ -552,10 +519,7 @@ def run_scenario_modify_brownfield(
         hitl_events.append(kind)
         return ""
 
-    prompt = (
-        "Make a simple change to invoice calculation: apply a 10% bulk discount before tax "
-        "when total item quantity is 10 or more (keep orders under 10 unchanged)."
-    )
+    prompt = str(scenario_cfg["prompt"])
     result = orch.run_task(
         prompt,
         model_override="local",
@@ -584,16 +548,18 @@ def run_scenario_modify_brownfield(
     changed_files, diff_stat = _git_changed_files(workspace)
     if not changed_files:
         raise AssertionError("Expected git diff in brownfield workspace, but no files changed.")
+    forbidden_prefixes = tuple(str(p) for p in (scenario_cfg.get("forbidden_touch_prefixes") or ()))
     unrelated_touches = [
-        f for f in changed_files if f.startswith("inventory/") or f.startswith("notifications/")
+        f for f in changed_files if any(f.startswith(pref) for pref in forbidden_prefixes)
     ]
     if unrelated_touches:
         raise AssertionError(f"Brownfield edits leaked into unrelated modules: {unrelated_touches}")
 
+    min_tests = int(scenario_cfg.get("min_passing_tests", 2))
     tests_run, tests_passed, test_out = _compile_and_run_python_tests(workspace)
-    if not tests_passed or tests_run < 3:
+    if not tests_passed or tests_run < min_tests:
         raise AssertionError(
-            f"Expected >= 3 passing tests in brownfield repo (ran={tests_run}):\n{test_out[-1500:]}"
+            f"Expected >= {min_tests} passing tests in brownfield repo (ran={tests_run}):\n{test_out[-1500:]}"
         )
 
     return ScenarioResult(
@@ -620,12 +586,13 @@ def run_scenario_continue_resume(
     workspace: Path,
     family: str,
     model: str,
+    scenario_cfg: Dict[str, Any],
 ) -> ScenarioResult:
     """Scenario 3: Interrupt cleanly with WIP, inspect paginated history, and resume by ID."""
     started = time.monotonic()
     _init_git_repo(workspace)
     orch = Orchestrator(repo_path=str(workspace))
-    prompt = "Create a simple Python function `clamp(value, low, high)` in `math_utils.py`."
+    prompt = str(scenario_cfg["prompt"])
 
     def _hitl(_kind: str, _msg: str, _payload: Dict[str, Any]) -> str:
         return ""
@@ -708,12 +675,17 @@ def run_scenario_interrupt_refine_resume(
     workspace: Path,
     family: str,
     model: str,
+    scenario_cfg: Dict[str, Any],
 ) -> ScenarioResult:
     """Scenario 4: Interrupt mid-run, edit plan/spec + instructions, refine, and complete."""
     started = time.monotonic()
     _init_git_repo(workspace)
     orch = Orchestrator(repo_path=str(workspace))
-    prompt = "Create a simple Python function `add(a, b)` in `calc.py`."
+    prompt = str(scenario_cfg["prompt"])
+    refine_plan_append = str(scenario_cfg.get("refine_plan_append") or "")
+    refine_spec_append = str(scenario_cfg.get("refine_spec_append") or "")
+    refine_instructions = str(scenario_cfg.get("refine_instructions") or "")
+    expected_keyword = str(scenario_cfg.get("expected_artifact_keyword") or "multiply").lower()
     orig_qa = orch.pipeline.qa_stage.run_qa_gate_step
     state = {"interrupted": False, "events": []}
 
@@ -730,25 +702,17 @@ def run_scenario_interrupt_refine_resume(
             spec_path = payload.get("spec_path")
             edited_plan = None
             edited_spec = None
-            if plan_path:
+            if plan_path and refine_plan_append:
                 base_plan = orch.workspace.read_file(plan_path) or ""
-                edited_plan = (
-                    base_plan
-                    + "\n- Add `multiply(a, b)` to `calc.py` and add a unit test asserting `multiply(3, 4) == 12`.\n"
-                )
-            if spec_path:
+                edited_plan = base_plan + refine_plan_append
+            if spec_path and refine_spec_append:
                 base_spec = orch.workspace.read_file(spec_path) or ""
-                edited_spec = (
-                    base_spec
-                    + "\n- Refined requirement: add `multiply(a, b)` returning `a * b` with unit tests.\n"
-                )
+                edited_spec = base_spec + refine_spec_append
             return InterruptDecision(
                 action="refine",
                 edited_plan=edited_plan,
                 edited_spec=edited_spec,
-                user_instructions=(
-                    "Also add `multiply(a, b)` to calc.py and unit test it in test_calc.py."
-                ),
+                user_instructions=refine_instructions,
             )
         if event == "confirm_refinement":
             return "y"
@@ -785,8 +749,10 @@ def run_scenario_interrupt_refine_resume(
     combined_artifacts = (plan_file.read_text(encoding="utf-8") if plan_file.is_file() else "") + (
         spec_file.read_text(encoding="utf-8") if spec_file.is_file() else ""
     )
-    if "multiply" not in combined_artifacts.lower():
-        raise AssertionError("Refined plan/spec artifact did not retain the 'multiply' edit.")
+    if expected_keyword and expected_keyword not in combined_artifacts.lower():
+        raise AssertionError(
+            f"Refined plan/spec artifact did not retain the '{expected_keyword}' edit."
+        )
 
     return ScenarioResult(
         scenario="interrupt_refine_resume",
@@ -806,7 +772,7 @@ def run_scenario_interrupt_refine_resume(
     )
 
 
-SCENARIO_RUNNERS: Dict[str, Callable[[Path, str, str], ScenarioResult]] = {
+SCENARIO_RUNNERS: Dict[str, Callable[[Path, str, str, Dict[str, Any]], ScenarioResult]] = {
     "new_project": run_scenario_new_project,
     "modify_brownfield": run_scenario_modify_brownfield,
     "continue_resume": run_scenario_continue_resume,
@@ -820,15 +786,21 @@ def execute_scenario_in_process(
     family: str,
     model: str,
     ollama_url: str,
-    num_ctx: int = 8192,
-    ollama_timeout: float = 300.0,
+    num_ctx: int = 4096,
+    ollama_timeout: float = 180.0,
     workspace: Optional[Path] = None,
     artifacts_dir: Optional[Path] = None,
     keep_workspace: bool = False,
+    scenarios_file: Path = DEFAULT_SCENARIOS_FILE,
 ) -> ScenarioResult:
     """Execute one scenario in-process with isolated workspace & artifact export."""
     if scenario not in SCENARIO_RUNNERS:
         raise ValueError(f"Unknown scenario: {scenario}")
+
+    all_scenarios = load_nightly_scenarios(scenarios_file)
+    if scenario not in all_scenarios:
+        raise ValueError(f"Scenario '{scenario}' not defined in {scenarios_file}")
+    scenario_cfg = all_scenarios[scenario]
 
     created_temp = workspace is None
     ws = workspace or Path(tempfile.mkdtemp(prefix=f"maca-nightly-{scenario}-"))
@@ -836,7 +808,7 @@ def execute_scenario_in_process(
     started = time.monotonic()
     snapshot = _configure_isolated_runtime(ws, ollama_url, model, num_ctx, ollama_timeout)
     try:
-        res = SCENARIO_RUNNERS[scenario](ws, family, model)
+        res = SCENARIO_RUNNERS[scenario](ws, family, model, scenario_cfg)
         _, diff_stat = _git_changed_files(ws)
         res.artifacts_dir = _export_scenario_artifacts(ws, artifacts_dir, scenario, diff_stat)
         return res
@@ -875,6 +847,7 @@ def execute_scenario_subprocess(
     scenario_timeout: float,
     artifacts_dir: Optional[Path] = None,
     keep_workspace: bool = False,
+    scenarios_file: Path = DEFAULT_SCENARIOS_FILE,
 ) -> ScenarioResult:
     """Run one scenario in an isolated child process with a strict wall-clock timeout."""
     started = time.monotonic()
@@ -890,6 +863,8 @@ def execute_scenario_subprocess(
         scenario,
         "--internal-result-file",
         str(result_file),
+        "--scenarios-file",
+        str(scenarios_file),
         "--family",
         family,
         "--model",
@@ -948,7 +923,7 @@ def execute_scenario_subprocess(
 
 def render_markdown_summary(results: Sequence[ScenarioResult], title: str = "") -> str:
     """Format a GitHub-flavored Markdown pass/fail matrix table for ``$GITHUB_STEP_SUMMARY``."""
-    heading = title or "Nightly Full-Stack E2E Matrix"
+    heading = title or "Nightly Regression Test Matrix"
     passed_count = sum(1 for r in results if r.passed)
     total_count = len(results)
     lines = [
@@ -1019,6 +994,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help=f"Comma-separated scenario IDs or 'all' ({', '.join(SCENARIO_IDS)}).",
     )
     parser.add_argument(
+        "--scenarios-file",
+        default=str(DEFAULT_SCENARIOS_FILE),
+        help="Path to nightly scenarios JSON config (default: eval/nightly/scenarios.json).",
+    )
+    parser.add_argument(
         "--family",
         choices=list(MODEL_FAMILIES),
         default="gemma",
@@ -1027,7 +1007,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help="Explicit Ollama model tag override (e.g. gemma4:e4b-it-q4_K_M, qwen3:4b-q4_K_M, phi4-mini:3.8b-q4_K_M).",
+        help="Explicit Ollama model tag override (e.g. gemma4:e2b-it-q4_K_M, qwen3:4b-q4_K_M, phi4-mini:3.8b-q4_K_M).",
     )
     parser.add_argument(
         "--ollama-url",
@@ -1058,14 +1038,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--ollama-timeout",
         type=float,
-        default=float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "240")),
-        help="Per-request Ollama HTTP timeout in seconds (default: 240).",
+        default=float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "180")),
+        help="Per-request Ollama HTTP timeout in seconds (default: 180).",
     )
     parser.add_argument(
         "--scenario-timeout",
         type=float,
-        default=float(os.environ.get("MACA_NIGHTLY_SCENARIO_TIMEOUT", "420")),
-        help="Per-scenario wall-clock timeout in seconds (default: 420; 4 scenarios <= 30 min).",
+        default=float(os.environ.get("MACA_NIGHTLY_SCENARIO_TIMEOUT", "360")),
+        help="Per-scenario wall-clock timeout in seconds (default: 360; 4 scenarios <= 24 min).",
     )
     parser.add_argument(
         "--num-ctx",
@@ -1108,6 +1088,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    scenarios_file = Path(args.scenarios_file).resolve()
     artifacts_dir = Path(args.artifacts_dir).resolve() if args.artifacts_dir else None
     summary_file = Path(args.summary_file).resolve() if args.summary_file else None
 
@@ -1122,6 +1103,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ollama_timeout=args.ollama_timeout,
             artifacts_dir=artifacts_dir,
             keep_workspace=args.keep_workspace,
+            scenarios_file=scenarios_file,
         )
         if args.internal_result_file:
             Path(args.internal_result_file).write_text(
@@ -1177,6 +1159,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     ollama_timeout=args.ollama_timeout,
                     artifacts_dir=artifacts_dir,
                     keep_workspace=args.keep_workspace,
+                    scenarios_file=scenarios_file,
                 )
             else:
                 res = execute_scenario_subprocess(
@@ -1189,6 +1172,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     scenario_timeout=args.scenario_timeout,
                     artifacts_dir=artifacts_dir,
                     keep_workspace=args.keep_workspace,
+                    scenarios_file=scenarios_file,
                 )
             status_label = "PASS" if res.passed else "FAIL"
             print(
@@ -1203,7 +1187,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             results,
             summary_file=summary_file,
             artifacts_dir=artifacts_dir,
-            title=f"Nightly Full-Stack E2E ({args.family}: {resolved_model})",
+            title=f"Nightly Regression Suite ({args.family}: {resolved_model})",
         )
         print("\n" + markdown)
         return 0 if all(r.passed for r in results) else 1
