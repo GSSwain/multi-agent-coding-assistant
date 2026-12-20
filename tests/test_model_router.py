@@ -65,10 +65,11 @@ class TestModelRouter(unittest.TestCase):
                 self.assertEqual(qwen_client.family, "qwen")
                 self.assertEqual(qwen_name, format_local_model_label(qwen_client.model))
 
-            phi_name, phi_client = ModelRouter.select_model("COMPLEX", model_override="phi")
-            self.assertIn("phi", phi_client.model.lower())
-            self.assertEqual(phi_client.family, "phi")
-            self.assertEqual(phi_name, format_local_model_label(phi_client.model))
+            for complexity in ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"):
+                phi_name, phi_client = ModelRouter.select_model(complexity, model_override="phi")
+                self.assertIn("phi", phi_client.model.lower())
+                self.assertEqual(phi_client.family, "phi")
+                self.assertEqual(phi_name, format_local_model_label(phi_client.model))
 
         # Explicit Ollama tag override
         tag_name, tag_client = ModelRouter.select_model("COMPLEX", model_override="qwen3-coder:30b")

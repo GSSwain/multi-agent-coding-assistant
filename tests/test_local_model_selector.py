@@ -392,7 +392,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         from maca.local_model_selector import (
             MODEL_PHI_14B,
             MODEL_PHI_MINI,
+            MODEL_PHI_MINI_REASONING,
             MODEL_PHI_REASONING_14B,
+            MODEL_PHI_REASONING_PLUS,
             MODEL_QWEN3_8B,
             MODEL_QWEN3_14B,
             MODEL_QWEN4_35B,
@@ -416,13 +418,19 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
 
         phi_40 = select_local_model(total_memory_gb=40.0, family="phi")
         self.assertEqual(phi_40.family, "phi")
-        self.assertEqual(phi_40.model, MODEL_PHI_REASONING_14B)
+        self.assertEqual(phi_40.model, MODEL_PHI_REASONING_PLUS)
+
+        phi_32 = select_local_model(total_memory_gb=32.0, family="phi")
+        self.assertEqual(phi_32.model, MODEL_PHI_REASONING_14B)
 
         phi_16 = select_local_model(total_memory_gb=16.0, family="phi")
         self.assertEqual(phi_16.model, MODEL_PHI_14B)
 
         phi_8 = select_local_model(total_memory_gb=8.0, family="phi")
-        self.assertEqual(phi_8.model, MODEL_PHI_MINI)
+        self.assertEqual(phi_8.model, MODEL_PHI_MINI_REASONING)
+
+        phi_6 = select_local_model(total_memory_gb=6.0, family="phi")
+        self.assertEqual(phi_6.model, MODEL_PHI_MINI)
 
     def test_select_local_model_prefers_best_fitting_installed_open_model(self):
         from maca.local_model_selector import select_local_model
@@ -601,6 +609,84 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertIsNotNone(qwen_client.last_usage)
         assert qwen_client.last_usage is not None
         self.assertGreater(qwen_client.last_usage.thinking_tokens, 0)
+
+    def test_microsoft_phi_profiles_cutoffs_and_reasoning_behavior(self):
+        from maca.local_model_selector import resolve_local_model_profile, select_local_model
+        from maca.model_knowledge import resolve_model_knowledge_cutoff
+        from maca.models.local_llm import LocalOllamaClient
+
+        self.assertTrue(
+            resolve_local_model_profile("phi4-reasoning:14b-plus-q4_K_M").supports_think
+        )
+        self.assertTrue(resolve_local_model_profile("phi4-reasoning:14b-q4_K_M").supports_think)
+        self.assertTrue(
+            resolve_local_model_profile("phi4-mini-reasoning:3.8b-q4_K_M").supports_think
+        )
+        self.assertFalse(resolve_local_model_profile("phi4:14b-q4_K_M").supports_think)
+        self.assertFalse(resolve_local_model_profile("phi4-mini:3.8b-q4_K_M").supports_think)
+
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-reasoning:14b-plus-q4_K_M"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini-reasoning:3.8b-q4_K_M"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini:3.8b-q4_K_M"))
+
+        sel_installed = select_local_model(
+            total_memory_gb=16.0,
+            family="phi",
+            installed_models=["gemma4:26b", "phi4-mini:3.8b-q4_K_M", "phi4:14b-q4_K_M"],
+        )
+        self.assertEqual(sel_installed.family, "phi")
+        self.assertEqual(sel_installed.model, "phi4:14b-q4_K_M")
+
+        captured = []
+
+        class _FakePhiResp:
+            def __init__(self, body: str):
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return self._body.encode("utf-8")
+
+        def _fake_open(req, timeout=10):
+            payload = json.loads(req.data.decode("utf-8"))
+            captured.append(payload)
+            if "reasoning" in payload["model"]:
+                return _FakePhiResp(
+                    json.dumps(
+                        {
+                            "response": '<think>verifying phi reasoning steps</think>\n{"approved": true}',
+                            "prompt_eval_count": 30,
+                            "eval_count": 20,
+                        }
+                    )
+                )
+            return _FakePhiResp(json.dumps({"response": "ok"}))
+
+        # Non-reasoning phi4-mini omits `think`
+        phi_mini = LocalOllamaClient(model="phi4-mini:3.8b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            self.assertEqual(phi_mini.generate("hello", think="medium"), "ok")
+        self.assertNotIn("think", captured[-1])
+
+        # Reasoning phi4-reasoning:plus forwards `think` and strips <think> tags cleanly
+        phi_reason = LocalOllamaClient(model="phi4-reasoning:plus")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            res = phi_reason.generate("review", think="low")
+        self.assertEqual(captured[-1].get("think"), "low")
+        self.assertEqual(res, '{"approved": true}')
+        assert phi_reason.last_usage is not None
+        self.assertGreater(phi_reason.last_usage.thinking_tokens, 0)
 
 
 if __name__ == "__main__":

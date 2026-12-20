@@ -31,6 +31,8 @@ _MODEL_FAMILY_CUTOFFS: Tuple[Tuple[str, date], ...] = (
     ("qwen2.5", date(2024, 9, 1)),
     ("phi4-reasoning", date(2025, 5, 1)),
     ("phi-4-reasoning", date(2025, 5, 1)),
+    ("phi4-mini-reasoning", date(2025, 5, 1)),
+    ("phi-4-mini-reasoning", date(2025, 5, 1)),
     ("phi4-mini", date(2025, 2, 1)),
     ("phi4", date(2024, 12, 1)),
     ("phi-4", date(2024, 12, 1)),
