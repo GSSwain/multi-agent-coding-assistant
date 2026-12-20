@@ -22,6 +22,7 @@ param(
     [string]$DevContainerImage = "",
     [string]$DevContainerWorkdir = "/workspace",
     [string]$Stack = "auto",
+    [switch]$NoLlmDetect,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$MacaArgs = @()
 )
@@ -53,37 +54,21 @@ if ($Build) {
 }
 
 function Resolve-DevContainerImage {
-    param([string]$Ws, [string]$Preset, [string]$OverrideImage, [string[]]$ArgsList)
-    if ($OverrideImage) { return $OverrideImage }
-    $s = $Preset.ToLowerInvariant()
-    if ($s -eq "auto") {
-        $promptBlob = (($ArgsList -join " ").ToLowerInvariant())
-        if ((Test-Path (Join-Path $Ws "build.gradle")) -or (Test-Path (Join-Path $Ws "build.gradle.kts"))) { $s = "java" }
-        elseif (Test-Path (Join-Path $Ws "pom.xml")) { $s = "maven" }
-        elseif (Test-Path (Join-Path $Ws "package.json")) { $s = "node" }
-        elseif (Test-Path (Join-Path $Ws "go.mod")) { $s = "go" }
-        elseif (Test-Path (Join-Path $Ws "Cargo.toml")) { $s = "rust" }
-        elseif ((Test-Path (Join-Path $Ws "pyproject.toml")) -or (Test-Path (Join-Path $Ws "requirements.txt"))) { $s = "python" }
-        elseif ($promptBlob -match "maven|pom\.xml") { $s = "maven" }
-        elseif ($promptBlob -match "spring|gradle|java|kotlin") { $s = "java" }
-        elseif ($promptBlob -match "typescript|node|express|npm|react") { $s = "node" }
-        elseif ($promptBlob -match "golang|go\.mod") { $s = "go" }
-        elseif ($promptBlob -match "rust|cargo") { $s = "rust" }
-        else { $s = "python" }
+    param([string]$Ws, [string]$Preset, [string]$OverrideImage, [string[]]$ArgsList, [string]$TempPath)
+    $SelectorScript = Join-Path $RootDir "src\maca\devcontainer_selector.py"
+    if (-not (Test-Path $SelectorScript)) {
+        $SelectorScript = Join-Path $TempPath "devcontainer_selector.py"
+        docker run --rm --entrypoint cat $Image /app/src/maca/devcontainer_selector.py | Out-File -FilePath $SelectorScript -Encoding utf8
     }
-    switch ($s) {
-        "java"   { return "gradle:jdk25" }
-        "gradle" { return "gradle:jdk25" }
-        "maven"  { return "maven:3-eclipse-temurin-25" }
-        "node"   { return "node:22-bookworm-slim" }
-        "ts"     { return "node:22-bookworm-slim" }
-        "go"     { return "golang:1.24-bookworm" }
-        "golang" { return "golang:1.24-bookworm" }
-        "rust"   { return "rust:1-slim-bookworm" }
-        "python" { return "python:3.12-slim-bookworm" }
-        "base"   { return "mcr.microsoft.com/devcontainers/base:bookworm" }
-        default  { throw "Unknown -Stack preset '$s' (use auto|java|maven|node|python|go|rust|base)." }
-    }
+    $PromptBlob = ($ArgsList -join " ")
+    $SelArgs = @($SelectorScript, "--workspace", $Ws, "--stack", $Preset, "--prompt", $PromptBlob, "--json")
+    if ($OverrideImage) { $SelArgs += @("--override-image", $OverrideImage) }
+    if ($NoLlmDetect -or $ComposeOllama) { $SelArgs += "--no-llm" }
+    $SelJson = (& $PyCmd.Source @SelArgs)
+    if ($LASTEXITCODE -ne 0) { throw "Failed to select Dev Container image." }
+    $Sel = $SelJson | ConvertFrom-Json
+    Write-Host "Selected Dev Container image [$($Sel.source)]: $($Sel.image) ($($Sel.reason))"
+    return [string]$Sel.image
 }
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("maca-docker-dc-" + [System.Guid]::NewGuid().ToString("N"))
@@ -166,7 +151,7 @@ print(json.dumps({"image": img, "dockerfile": df, "context": ctx, "workspaceFold
         }
 
         if (-not $DcImage) {
-            $DcImage = Resolve-DevContainerImage -Ws $ResolvedWorkspace -Preset $Stack -OverrideImage $DevContainerImage -ArgsList $MacaArgs
+            $DcImage = Resolve-DevContainerImage -Ws $ResolvedWorkspace -Preset $Stack -OverrideImage $DevContainerImage -ArgsList $MacaArgs -TempPath $TempDir
         }
 
         $DcName = "maca-dev-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 10)

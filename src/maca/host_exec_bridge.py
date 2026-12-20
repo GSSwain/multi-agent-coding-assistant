@@ -54,13 +54,17 @@ _SAFE_CLI_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
 
 
 def _copy_safe_token(raw: str) -> str:
-    """Validate and copy ``raw`` character-by-character from the static ``_SAFE_CLI_CHARS`` table."""
+    """Validate and reconstruct ``raw`` strictly from static ``_SAFE_CLI_CHARS`` constants."""
     out: List[str] = []
     for ch in raw:
-        idx = _SAFE_CLI_CHARS.find(ch)
-        if idx < 0:
+        matched: Optional[str] = None
+        for allowed in _SAFE_CLI_CHARS:
+            if ch == allowed:
+                matched = allowed
+                break
+        if matched is None:
             raise PermissionError(f"Command argument contains disallowed characters: {raw!r}")
-        out.append(_SAFE_CLI_CHARS[idx])
+        out.append(matched)
     return "".join(out)
 
 
@@ -418,9 +422,7 @@ def _safe_container_cwd(workspace_root: Path, resolved_cwd: Path, target_workdir
     if cwd_str == root_str:
         return base_wd
     rel_posix = os.path.relpath(cwd_str, root_str).replace("\\", "/")
-    safe_rel = "".join(
-        _SAFE_CLI_CHARS[idx] for ch in rel_posix if (idx := _SAFE_CLI_CHARS.find(ch)) >= 0
-    )
+    safe_rel = _copy_safe_token(rel_posix)
     return f"{base_wd}/{safe_rel}" if safe_rel else base_wd
 
 

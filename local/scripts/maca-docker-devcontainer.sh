@@ -21,6 +21,7 @@ DEVCONTAINER_CONTAINER="${MACA_DEVCONTAINER_CONTAINER:-}"
 DEVCONTAINER_WORKDIR="${MACA_DEVCONTAINER_WORKDIR:-/workspace}"
 DEVCONTAINER_IMAGE="${MACA_DEVCONTAINER_IMAGE:-}"
 STACK_PRESET="${MACA_DEVCONTAINER_STACK:-auto}"
+NO_LLM_DETECT=0
 MACA_ARGS=()
 
 usage() {
@@ -39,7 +40,9 @@ Options:
   --devcontainer-image <ref>    Override the ephemeral Dev Container toolchain image
   --devcontainer-workdir <dir>  Workspace mount path inside the Dev Container (default: /workspace)
   --stack <preset>              Toolchain preset for ephemeral Dev Container:
-                                auto | java | maven | node | python | go | rust | base (default: auto)
+                                auto | java | maven | node | python | go | rust | dotnet | ruby | php | elixir | swift | base
+                                (default: auto — uses local Ollama LLM with curated official-repo allowlist + heuristic fallback)
+  --no-llm-detect               Disable LLM Dev Container image selection (use deterministic heuristics only)
   -h, --help                    Show this launcher help (use `-- --help` for `maca --help`)
 
 Examples:
@@ -83,6 +86,10 @@ while [[ $# -gt 0 ]]; do
     --stack)
       STACK_PRESET="${2:?--stack requires a preset name}"
       shift 2
+      ;;
+    --no-llm-detect)
+      NO_LLM_DETECT=1
+      shift
       ;;
     -h|--help)
       usage
@@ -172,57 +179,39 @@ detect_bridge_bind_host() {
 }
 
 resolve_devcontainer_image() {
+  local selector_script="$ROOT_DIR/src/maca/devcontainer_selector.py"
+  if [[ ! -f "$selector_script" ]]; then
+    selector_script="$TMP_DIR/devcontainer_selector.py"
+    docker run --rm --entrypoint cat "$IMAGE" /app/src/maca/devcontainer_selector.py > "$selector_script"
+  fi
+
+  local prompt_blob=""
+  if [[ ${#MACA_ARGS[@]} -gt 0 ]]; then
+    prompt_blob="$(printf '%s ' "${MACA_ARGS[@]}")"
+  fi
+
+  local sel_cmd=(
+    "$PYTHON_BIN" "$selector_script"
+    --workspace "$WORKSPACE"
+    --stack "$STACK_PRESET"
+    --prompt "$prompt_blob"
+    --json
+  )
   if [[ -n "$DEVCONTAINER_IMAGE" ]]; then
-    printf '%s\n' "$DEVCONTAINER_IMAGE"
-    return
+    sel_cmd+=(--override-image "$DEVCONTAINER_IMAGE")
+  fi
+  if [[ "$NO_LLM_DETECT" -eq 1 || "$USE_COMPOSE_OLLAMA" -eq 1 ]]; then
+    sel_cmd+=(--no-llm)
   fi
 
-  local stack="$STACK_PRESET"
-  if [[ "$stack" == "auto" ]]; then
-    local prompt_blob=""
-    if [[ ${#MACA_ARGS[@]} -gt 0 ]]; then
-      prompt_blob="$(printf '%s ' "${MACA_ARGS[@]}" | tr '[:upper:]' '[:lower:]')"
-    fi
-    if [[ -f "$WORKSPACE/build.gradle" || -f "$WORKSPACE/build.gradle.kts" ]]; then
-      stack="java"
-    elif [[ -f "$WORKSPACE/pom.xml" ]]; then
-      stack="maven"
-    elif [[ -f "$WORKSPACE/package.json" ]]; then
-      stack="node"
-    elif [[ -f "$WORKSPACE/go.mod" ]]; then
-      stack="go"
-    elif [[ -f "$WORKSPACE/Cargo.toml" ]]; then
-      stack="rust"
-    elif [[ -f "$WORKSPACE/pyproject.toml" || -f "$WORKSPACE/requirements.txt" ]]; then
-      stack="python"
-    elif [[ "$prompt_blob" == *"maven"* || "$prompt_blob" == *"pom.xml"* ]]; then
-      stack="maven"
-    elif [[ "$prompt_blob" == *"spring"* || "$prompt_blob" == *"gradle"* || "$prompt_blob" == *"java"* || "$prompt_blob" == *"kotlin"* ]]; then
-      stack="java"
-    elif [[ "$prompt_blob" == *"typescript"* || "$prompt_blob" == *"node"* || "$prompt_blob" == *"express"* || "$prompt_blob" == *"npm"* || "$prompt_blob" == *"react"* ]]; then
-      stack="node"
-    elif [[ "$prompt_blob" == *"golang"* || "$prompt_blob" == *"go.mod"* ]]; then
-      stack="go"
-    elif [[ "$prompt_blob" == *"rust"* || "$prompt_blob" == *"cargo"* ]]; then
-      stack="rust"
-    else
-      stack="python"
-    fi
-  fi
-
-  case "$stack" in
-    java|gradle) printf 'gradle:jdk25\n' ;;
-    maven)       printf 'maven:3-eclipse-temurin-25\n' ;;
-    node|ts)     printf 'node:22-bookworm-slim\n' ;;
-    go|golang)   printf 'golang:1.24-bookworm\n' ;;
-    rust)        printf 'rust:1-slim-bookworm\n' ;;
-    python)      printf 'python:3.12-slim-bookworm\n' ;;
-    base)        printf 'mcr.microsoft.com/devcontainers/base:bookworm\n' ;;
-    *)
-      echo "Error: unknown --stack preset '$stack' (use auto|java|maven|node|python|go|rust|base)." >&2
-      exit 2
-      ;;
-  esac
+  local sel_json
+  sel_json="$("${sel_cmd[@]}")"
+  local sel_img sel_src sel_reason
+  sel_img="$("$PYTHON_BIN" -c 'import json,sys; print(json.loads(sys.argv[1])["image"])' "$sel_json")"
+  sel_src="$("$PYTHON_BIN" -c 'import json,sys; print(json.loads(sys.argv[1])["source"])' "$sel_json")"
+  sel_reason="$("$PYTHON_BIN" -c 'import json,sys; print(json.loads(sys.argv[1])["reason"])' "$sel_json")"
+  echo "Selected Dev Container image [$sel_src]: $sel_img ($sel_reason)" >&2
+  printf '%s\n' "$sel_img"
 }
 
 resolve_project_devcontainer_config() {
