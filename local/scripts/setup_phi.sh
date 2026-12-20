@@ -2,4 +2,4 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$SCRIPT_DIR/setup_gemma.sh" --family phi "$@"
+exec "$SCRIPT_DIR/setup_local_llm.sh" --family phi "$@"
