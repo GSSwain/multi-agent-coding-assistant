@@ -27,7 +27,16 @@ logger = logging.getLogger(__name__)
 _CONTEXT_WINDOW_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
 _KNOWLEDGE_CUTOFF_CACHE: Dict[Tuple[str, str], Optional[str]] = {}
 _NUM_CTX_PATTERN = re.compile(r"\bnum_ctx\s+(\d+)\b")
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_HOSTS = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "ollama",
+        "host.docker.internal",
+        "gateway.docker.internal",
+    }
+)
 _PROXY_ENV_VARS = (
     "HTTP_PROXY",
     "http_proxy",

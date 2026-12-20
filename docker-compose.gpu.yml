@@ -1,0 +1,15 @@
+# Override for Linux / Windows WSL2 hosts with NVIDIA GPUs.
+# Requires NVIDIA Container Toolkit installed on the host.
+#
+# Usage:
+#   MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm maca
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

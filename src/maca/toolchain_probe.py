@@ -19,6 +19,8 @@ import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from maca.command_executor import run_command, uses_external_executor, which_tool
+
 _TOOLCHAIN_CACHE: Dict[str, str] = {}
 
 _MANIFEST_BASENAMES = frozenset(
@@ -138,6 +140,8 @@ def clear_toolchain_cache() -> None:
 
 
 def _find_binary(executable: str) -> Optional[str]:
+    if uses_external_executor():
+        return which_tool(executable)
     if os.path.isabs(executable) and os.path.isfile(executable):
         return executable
     found = shutil.which(executable)
@@ -175,16 +179,24 @@ def _run_version_probe(label: str, executable: str, args: Tuple[str, ...]) -> st
         _TOOLCHAIN_CACHE[label] = ""
         return ""
     try:
-        proc = subprocess.run(
-            [resolved, *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3.0,
-            check=False,
-        )
-        ver = _extract_version_line(label, proc.stdout or "", proc.stderr or "")
+        if uses_external_executor():
+            _rc, stdout, stderr, _to = run_command(
+                [executable, *args],
+                cwd=Path.cwd(),
+                timeout_seconds=3.0,
+            )
+            ver = _extract_version_line(label, stdout or "", stderr or "")
+        else:
+            proc = subprocess.run(
+                [resolved, *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3.0,
+                check=False,
+            )
+            ver = _extract_version_line(label, proc.stdout or "", proc.stderr or "")
     except Exception:
         ver = ""
     _TOOLCHAIN_CACHE[label] = ver

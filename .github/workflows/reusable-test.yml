@@ -24,18 +24,18 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Validate local LLM setup script syntax (Linux/macOS)
+      - name: Validate local shell script syntax (Linux/macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          for script in local/scripts/setup_*.sh; do
+          for script in local/scripts/setup_*.sh local/scripts/maca-docker-*.sh; do
             bash -n "$script"
           done
-      - name: Validate local LLM setup script syntax (Windows)
+      - name: Validate local PowerShell script syntax (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Get-ChildItem -Path (Join-Path $env:GITHUB_WORKSPACE "local/scripts") -Filter "setup_*.ps1" | ForEach-Object {
+          Get-ChildItem -Path (Join-Path $env:GITHUB_WORKSPACE "local/scripts/*") -Include "setup_*.ps1", "maca-docker-*.ps1" -File | ForEach-Object {
             $tokens = $null
             $parseErrors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile(
