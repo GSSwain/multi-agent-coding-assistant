@@ -46,7 +46,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: ${{ github.repository_owner }}/maca-ai
 
 jobs:
   docker:
@@ -76,20 +76,20 @@ jobs:
         with:
           context: .
           load: true
-          tags: maca:ci-smoke
+          tags: maca-ai:ci-smoke
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Smoke test MACA container, default Dev Container mediator, and opt-in host-tools bridge
         run: |
           set -euo pipefail
-          docker run --rm maca:ci-smoke --help | grep -q "Multi-Agent Coding Assistant"
+          docker run --rm maca-ai:ci-smoke --help | grep -q "Multi-Agent Coding Assistant"
           # Verify host_exec_bridge.py is readable inside image for zero-checkout launcher usage
-          docker run --rm --entrypoint cat maca:ci-smoke /app/src/maca/host_exec_bridge.py | head -n 5
+          docker run --rm --entrypoint cat maca-ai:ci-smoke /app/src/maca/host_exec_bridge.py | head -n 5
           # Verify Dev Container launcher script end-to-end
-          ./local/scripts/maca-docker-devcontainer.sh --image maca:ci-smoke --stack python --workspace "$(pwd)" -- --help | grep -q "Multi-Agent Coding Assistant"
+          ./local/scripts/maca-docker-devcontainer.sh --image maca-ai:ci-smoke --stack python --workspace "$(pwd)" -- --help | grep -q "Multi-Agent Coding Assistant"
           # Verify hardened Host-Bridge launcher script end-to-end
-          ./local/scripts/maca-docker-host.sh --image maca:ci-smoke --workspace "$(pwd)" -- --help | grep -q "Multi-Agent Coding Assistant"
+          ./local/scripts/maca-docker-host.sh --image maca-ai:ci-smoke --workspace "$(pwd)" -- --help | grep -q "Multi-Agent Coding Assistant"
 
       - name: Log in to GitHub Container Registry (GHCR)
         if: >-

@@ -107,7 +107,7 @@ Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run ch
 
 ### 2b. Run with Docker — Choose Dev Container or Host-Bridge (`amd64` & `arm64`)
 
-Run MACA in a multi-arch container (`ghcr.io/gsswain/multi-agent-coding-assistant:latest`, supporting `linux/amd64` and `linux/arm64`) with your current working directory mapped to `/workspace`. Choose the launcher script that fits your workflow:
+Run MACA in a multi-arch container (`ghcr.io/gsswain/maca-ai:latest`, supporting `linux/amd64` and `linux/arm64`) with your current working directory mapped to `/workspace`. Choose the launcher script that fits your workflow:
 
 - **1. Dev Container mode (recommended — zero host code execution):**
   - **Linux / macOS:** `./local/scripts/maca-docker-devcontainer.sh --workspace "$(pwd)"` (supports `--stack java|maven|node|python|go|rust`, `--devcontainer <container>`, `--compose-ollama`, `--build`)

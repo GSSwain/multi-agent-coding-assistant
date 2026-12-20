@@ -32,7 +32,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent (Split-Path -Parent $ScriptDir)
 
 if (-not $Image) {
-    $Image = if ($env:MACA_IMAGE) { $env:MACA_IMAGE } else { "ghcr.io/gsswain/multi-agent-coding-assistant:latest" }
+    $Image = if ($env:MACA_IMAGE) { $env:MACA_IMAGE } else { "ghcr.io/gsswain/maca-ai:latest" }
 }
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -46,7 +46,7 @@ if (-not $PyCmd) { throw "python is required on the host to run the Dev Containe
 $ResolvedWorkspace = (Resolve-Path $Workspace).Path
 
 if ($Build) {
-    $Image = "maca:local"
+    $Image = "maca-ai:local"
     Write-Host "Building local MACA container image ($Image)..."
     docker build -t $Image $RootDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

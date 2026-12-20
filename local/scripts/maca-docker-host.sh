@@ -13,7 +13,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-IMAGE="${MACA_IMAGE:-ghcr.io/gsswain/multi-agent-coding-assistant:latest}"
+IMAGE="${MACA_IMAGE:-ghcr.io/gsswain/maca-ai:latest}"
 WORKSPACE="$(pwd)"
 USE_COMPOSE_OLLAMA=0
 BUILD_LOCAL=0
@@ -31,8 +31,8 @@ For zero host code execution, use maca-docker-devcontainer.sh instead.
 
 Options:
   --workspace <dir>       Host project directory mapped to /workspace (default: current dir)
-  --image <ref>           MACA Docker image (default: ghcr.io/gsswain/multi-agent-coding-assistant:latest)
-  --build                 Build the local Dockerfile into maca:local before running
+  --image <ref>           MACA Docker image (default: ghcr.io/gsswain/maca-ai:latest)
+  --build                 Build the local Dockerfile into maca-ai:local before running
   --compose-ollama        Start companion Ollama container via docker-compose.yml
   --no-host-sandbox       Disable macOS sandbox-exec write-jail on host-executed tools
   -h, --help              Show this launcher help (use `-- --help` for `maca --help`)
@@ -55,7 +55,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --build)
       BUILD_LOCAL=1
-      IMAGE="maca:local"
+      IMAGE="maca-ai:local"
       shift
       ;;
     --compose-ollama)

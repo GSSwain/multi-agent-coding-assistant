@@ -54,7 +54,7 @@ services:
     restart: "no"
 
   maca:
-    image: ${MACA_IMAGE:-ghcr.io/gsswain/multi-agent-coding-assistant:latest}
+    image: ${MACA_IMAGE:-ghcr.io/gsswain/maca-ai:latest}
     build:
       context: .
       dockerfile: Dockerfile
