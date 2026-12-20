@@ -130,8 +130,9 @@ def resolve_thinking_timeout(
     - ``"medium"`` / ``True`` / ``None``: ``600s`` (10 min, ``OLLAMA_TIMEOUT_THINK_MEDIUM``)
     - ``"high"``: ``1200s`` (20 min, ``OLLAMA_TIMEOUT_THINK_HIGH``)
 
-    When ``explicit_global_timeout`` (from ``OLLAMA_TIMEOUT_SECONDS``) is set, it
-    acts as an upper bound unless a more specific per-level env override is provided.
+    When ``explicit_global_timeout`` (from ``OLLAMA_TIMEOUT_SECONDS`` or transient
+    auto-recovery timeout bumps) is set, it applies across all thinking levels unless
+    a more specific per-level env override (``OLLAMA_TIMEOUT_NO_THINK``, etc.) is set.
     """
     key = "medium" if think_level is None else format_cli_think_flag(think_level)
     env_var, default_timeout = _LEVEL_TIMEOUT_ENV.get(
@@ -142,8 +143,6 @@ def resolve_thinking_timeout(
         return level_override
 
     if explicit_global_timeout is not None and explicit_global_timeout > 0:
-        if key in ("false", "low"):
-            return min(float(explicit_global_timeout), default_timeout)
         return float(explicit_global_timeout)
 
     return default_timeout

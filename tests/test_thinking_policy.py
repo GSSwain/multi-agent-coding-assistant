@@ -94,11 +94,18 @@ class TestThinkingPolicyResolution(unittest.TestCase):
             self.assertEqual(resolve_thinking_timeout("medium"), 600.0)
             self.assertEqual(resolve_thinking_timeout(True), 600.0)
             self.assertEqual(resolve_thinking_timeout("high"), 1200.0)
-            # Explicit global timeout caps medium/high while keeping fast cap for False
-            self.assertEqual(resolve_thinking_timeout(False, explicit_global_timeout=240.0), 180.0)
+            # Explicit global timeout (OLLAMA_TIMEOUT_SECONDS / auto-recovery bump)
+            # applies across all thinking levels unless a per-level override is set.
+            self.assertEqual(resolve_thinking_timeout(False, explicit_global_timeout=240.0), 240.0)
+            self.assertEqual(resolve_thinking_timeout("low", explicit_global_timeout=480.0), 480.0)
             self.assertEqual(resolve_thinking_timeout("high", explicit_global_timeout=240.0), 240.0)
 
-        with mock.patch.dict(os.environ, {"OLLAMA_TIMEOUT_THINK_HIGH": "900"}, clear=False):
+        with mock.patch.dict(
+            os.environ,
+            {"OLLAMA_TIMEOUT_NO_THINK": "150", "OLLAMA_TIMEOUT_THINK_HIGH": "900"},
+            clear=False,
+        ):
+            self.assertEqual(resolve_thinking_timeout(False, explicit_global_timeout=480.0), 150.0)
             self.assertEqual(resolve_thinking_timeout("high", explicit_global_timeout=240.0), 900.0)
 
     def test_retry_attempts_explore_up_and_down_thinking_ladder(self):
