@@ -51,10 +51,10 @@ if ! "$UV_BIN" run --no-sync bandit -c pyproject.toml -r src/; then
   exit 1
 fi
 
-if [ -x "$ROOT_DIR/local/scripts/setup_gemma.sh" ]; then
-  "$ROOT_DIR/local/scripts/setup_gemma.sh"
-elif [ -f "$ROOT_DIR/local/scripts/setup_gemma.sh" ]; then
-  bash "$ROOT_DIR/local/scripts/setup_gemma.sh"
+if [ -x "$ROOT_DIR/local/scripts/setup_local_llm.sh" ]; then
+  "$ROOT_DIR/local/scripts/setup_local_llm.sh" "$@"
+elif [ -f "$ROOT_DIR/local/scripts/setup_local_llm.sh" ]; then
+  bash "$ROOT_DIR/local/scripts/setup_local_llm.sh" "$@"
 fi
 
 echo "Installation complete. Run: ./local/scripts/run.sh (or: uv run maca)"

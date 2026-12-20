@@ -88,7 +88,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 | **[`uv`](https://docs.astral.sh/uv/)** | **Required** | Manages `.venv` and `uv.lock`. |
 | **Python** | **3.11+** | Installable via `uv python install 3.11`. |
 | **Git** | **Required** | Repository cloning and `pre-commit` hooks. |
-| **Ollama** | Optional (local LLM & E2E) | Auto-configured by `setup_gemma.sh` / `setup_gemma.ps1`. |
+| **Ollama** | Optional (local LLM & E2E) | Auto-configured by `setup_local_llm.sh` / `setup_local_llm.ps1`. |
 | **API Keys** | Optional | `GEMINI_API_KEY` and/or `CLAUDE_API_KEY` for cloud routing. |
 
 ### 1. Install `uv`
@@ -101,13 +101,13 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 
 Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run checks, and configure Ollama/Gemma:
 
-- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Gemma only: `./local/scripts/setup_gemma.sh`)
-- **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Gemma only: `.\local\scripts\setup_gemma.ps1`)
+- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Local LLM only: `./local/scripts/setup_local_llm.sh`, or family wrappers `setup_gemma.sh` / `setup_qwen.sh` / `setup_phi.sh`)
+- **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Local LLM only: `.\local\scripts\setup_local_llm.ps1`, or family wrappers `setup_gemma.ps1` / `setup_qwen.ps1` / `setup_phi.ps1`)
 - **Manual `uv` (any OS):** `uv sync --locked` (or `--no-dev`) then `uv run maca --help`
 
 ### 3. Memory-Aware Local Gemma 4 Selection
 
-`setup_gemma.sh` / `setup_gemma.ps1` detect host RAM, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select explicit `Q4_K_M` Gemma 4 tags with scaled context lengths (minimum `16384`), and save settings to `~/.maca/local_model.env` (`MACA_LOCAL_MODEL_CONFIG`):
+`setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/maca/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.maca/local_model.env` (`MACA_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:
 
 The setup scripts report the CI-pinned Ollama version and the detected local version. They reuse a working local installation and never update it; if no usable installation or running service exists, they install the CI-pinned version. Update an existing local Ollama installation manually from the [official downloads page](https://ollama.com/download) using the instructions for your OS, then rerun the setup script. Local and CI versions may differ.
 
@@ -120,7 +120,7 @@ The setup scripts report the CI-pinned Ollama version and the detected local ver
 | `6 GB` to `< 8 GB` | `gemma4:e2b-it-q4_K_M` | `16384` | E2B edge (16K context) |
 | `< 6 GB` | *(not supported)* | — | Refuses local run; recommends a machine with >= 8 GB RAM |
 
-Override via flags (`./local/scripts/setup_gemma.sh --family qwen --headroom-gb 12`, `./local/scripts/setup_qwen.sh`, `./local/scripts/setup_phi.sh`, `.\local\scripts\setup_qwen.ps1`, `.\local\scripts\setup_phi.ps1`, or `.\local\scripts\setup_gemma.ps1 -Family phi -HeadroomGb 12`), env vars (`OLLAMA_MODEL`, `MACA_LOCAL_MODEL_FAMILY`, `MACA_PROBE_INSTALLED_MODELS`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --family phi --write-config` (supports `auto`, `gemma`, `qwen` including `qwen4:35b-a3b`/`qwen3.8`/`qwen3.6`/`qwen3.5`/`qwen3-coder`, and `phi` including `phi4-reasoning:14b-plus-q4_K_M`/`phi4-reasoning:14b-q4_K_M`/`phi4:14b-q4_K_M`/`phi4-mini-reasoning:3.8b-q4_K_M`/`phi4-mini:3.8b-q4_K_M`, plus `--probe-installed` to pick the best already-pulled local model).
+Override via flags (`./local/scripts/setup_local_llm.sh --family qwen --headroom-gb 12`, `./local/scripts/setup_gemma.sh`, `./local/scripts/setup_qwen.sh`, `./local/scripts/setup_phi.sh`, `.\local\scripts\setup_local_llm.ps1 -Family phi -HeadroomGb 12`, `.\local\scripts\setup_gemma.ps1`, `.\local\scripts\setup_qwen.ps1`, `.\local\scripts\setup_phi.ps1`), env vars (`OLLAMA_MODEL`, `MACA_LOCAL_MODEL_FAMILY`, `MACA_PROBE_INSTALLED_MODELS`, `OLLAMA_NUM_CTX`, `MACA_OS_HEADROOM_GB`), or `uv run python -m maca.local_model_selector --family phi --write-config` (supports `auto`, `gemma`, `qwen` including `qwen4:35b-a3b`/`qwen3.8`/`qwen3.6`/`qwen3.5`/`qwen3-coder`, and `phi` including `phi4-reasoning:14b-plus-q4_K_M`/`phi4-reasoning:14b-q4_K_M`/`phi4:14b-q4_K_M`/`phi4-mini-reasoning:3.8b-q4_K_M`/`phi4-mini:3.8b-q4_K_M`, plus `--probe-installed` to pick the best already-pulled local model).
 
 ### 4. Configure API Keys & Runtime Settings
 

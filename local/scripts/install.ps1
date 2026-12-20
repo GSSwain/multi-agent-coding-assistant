@@ -62,9 +62,9 @@ try {
     Invoke-Checked -FilePath $UvExe -Arguments @("run", "--no-sync", "mypy", "src/") -ErrorMessage "Build failed: Mypy type-checking errors found."
     Invoke-Checked -FilePath $UvExe -Arguments @("run", "--no-sync", "bandit", "-c", "pyproject.toml", "-r", "src/") -ErrorMessage "Build failed: Bandit security issues found."
 
-    $SetupGemma = Join-Path $RootDir "local\scripts\setup_gemma.ps1"
-    if (Test-Path $SetupGemma) {
-        & $SetupGemma
+    $SetupLocalLlm = Join-Path $RootDir "local\scripts\setup_local_llm.ps1"
+    if (Test-Path $SetupLocalLlm) {
+        & $SetupLocalLlm
         if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }

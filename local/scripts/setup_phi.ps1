@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$SetupScript = Join-Path $PSScriptRoot "setup_gemma.ps1"
+$SetupScript = Join-Path $PSScriptRoot "setup_local_llm.ps1"
 $forwardArgs = @{
     Family = "phi"
     HeadroomGb = $HeadroomGb
