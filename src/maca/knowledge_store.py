@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from maca.security.guardrails import validate_knowledge_entry_data
+
 KNOWLEDGE_DIR_ENV = "MACA_KNOWLEDGE_DIR"
 KNOWLEDGE_TTL_HOURS_ENV = "MACA_KNOWLEDGE_TTL_HOURS"
 DEFAULT_KNOWLEDGE_TTL_HOURS = 24.0
@@ -231,6 +233,11 @@ def load_knowledge(
         raw = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(raw, dict):
+        return None
+    ok, _errors = validate_knowledge_entry_data(raw)
+    if not ok:
+        return None
     return KnowledgeEntry.from_dict(raw)
 
 
@@ -251,6 +258,11 @@ def save_knowledge(
     data["technology"] = slug
     if not data.get("refreshed_at"):
         data["refreshed_at"] = datetime.now(timezone.utc).isoformat()
+    ok, errors = validate_knowledge_entry_data(data)
+    if not ok:
+        raise ValueError(
+            f"Refusing to persist unsafe knowledge entry '{slug}': {'; '.join(errors)}"
+        )
     payload = json.dumps(data, indent=2) + "\n"
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".knowledge-{slug}-",

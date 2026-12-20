@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 
 from maca import maca_config as config
+from maca.security.redaction import redact_secrets
 
 TRACE_DB_ENV = "MACA_TRACE_DB"
 TELEMETRY_ENABLED_ENV = "MACA_TELEMETRY_ENABLED"
@@ -130,10 +131,14 @@ def trace_node_span(
             for key, value in attributes.items():
                 if value is None:
                     continue
-                if isinstance(value, (bool, int, float, str)):
+                if isinstance(value, str):
+                    safe_val, _ = redact_secrets(value)
+                    span.set_attribute(key, safe_val)
+                elif isinstance(value, (bool, int, float)):
                     span.set_attribute(key, value)
                 else:
-                    span.set_attribute(key, str(value))
+                    safe_val, _ = redact_secrets(str(value))
+                    span.set_attribute(key, safe_val)
         yield span
 
 
