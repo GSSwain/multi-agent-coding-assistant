@@ -57,12 +57,13 @@ class TestModelRouter(unittest.TestCase):
         self.assertIsInstance(gemma_client, LocalOllamaClient)
         self.assertEqual(gemma_client.family, "gemma")
 
-        # Open-model family overrides (qwen, phi) select family-appropriate tags
+        # Open-model family overrides (qwen, phi) select family-appropriate tags across all complexities
         with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=32.0):
-            qwen_name, qwen_client = ModelRouter.select_model("COMPLEX", model_override="qwen")
-            self.assertIn("qwen", qwen_client.model.lower())
-            self.assertEqual(qwen_client.family, "qwen")
-            self.assertEqual(qwen_name, format_local_model_label(qwen_client.model))
+            for complexity in ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"):
+                qwen_name, qwen_client = ModelRouter.select_model(complexity, model_override="qwen")
+                self.assertIn("qwen", qwen_client.model.lower())
+                self.assertEqual(qwen_client.family, "qwen")
+                self.assertEqual(qwen_name, format_local_model_label(qwen_client.model))
 
             phi_name, phi_client = ModelRouter.select_model("COMPLEX", model_override="phi")
             self.assertIn("phi", phi_client.model.lower())

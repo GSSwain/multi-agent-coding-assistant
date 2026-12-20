@@ -1,6 +1,8 @@
 param(
     [string]$Model = "",
-    [double]$HeadroomGb = 10.0
+    [string]$Family = "",
+    [double]$HeadroomGb = 10.0,
+    [switch]$ProbeInstalled
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +27,10 @@ if (-not $PSBoundParameters.ContainsKey("Model") -and $env:OLLAMA_MODEL) {
     $Model = $env:OLLAMA_MODEL
 }
 
+if (-not $PSBoundParameters.ContainsKey("Family") -and $env:MACA_LOCAL_MODEL_FAMILY) {
+    $Family = $env:MACA_LOCAL_MODEL_FAMILY
+}
+
 if (-not $PSBoundParameters.ContainsKey("HeadroomGb") -and $env:MACA_OS_HEADROOM_GB) {
     $parsedHeadroom = 0.0
     if ([double]::TryParse($env:MACA_OS_HEADROOM_GB, [System.Globalization.NumberStyles]::Float, $InvariantCulture, [ref]$parsedHeadroom) -and $parsedHeadroom -ge 0) {
@@ -40,7 +46,7 @@ if ($HeadroomGb -lt 0) {
     exit 1
 }
 
-Write-Host "=== Local Gemma Setup Script ==="
+Write-Host "=== Local Ollama Model Setup Script ==="
 
 function Test-OllamaReady {
     try {
@@ -135,6 +141,7 @@ function Format-GbDisplay {
 }
 
 $SelectedModel = ""
+$SelectedFamily = if ($Family) { $Family } else { "gemma" }
 $SelectedNumCtx = 16384
 $SelectedKvCacheType = "q8_0"
 $SelectedFlashAttention = "1"
@@ -152,6 +159,12 @@ if ($PythonInfo -and (Test-Path $SelectorScript)) {
         "--write-config",
         "--headroom-gb", $HeadroomGb.ToString($InvariantCulture)
     )
+    if ($Family) {
+        $selectorArgs += @("--family", $Family)
+    }
+    if ($ProbeInstalled) {
+        $selectorArgs += @("--probe-installed")
+    }
     if ($Model) {
         $selectorArgs += @("--model", $Model)
     }
@@ -170,6 +183,9 @@ if ($PythonInfo -and (Test-Path $SelectorScript)) {
             }
             if ($selectorExit -eq 0 -and $parsed -and $parsed.model) {
                 $SelectedModel = [string]$parsed.model
+                if ($parsed.family) {
+                    $SelectedFamily = [string]$parsed.family
+                }
                 if ($parsed.num_ctx) {
                     $SelectedNumCtx = [int]$parsed.num_ctx
                 }
@@ -273,7 +289,8 @@ $env:OLLAMA_CONTEXT_LENGTH = "$SelectedNumCtx"
 Write-Host "Detected system memory : $(Format-GbDisplay $TotalMemGb)"
 Write-Host "Reserved OS headroom   : $(Format-GbDisplay $EffectiveHeadroomGb)"
 Write-Host "Available model budget : $(Format-GbDisplay $ModelBudgetGb)"
-Write-Host "Selected Gemma model   : $SelectedModel"
+Write-Host "Model family           : $SelectedFamily"
+Write-Host "Selected local model   : $SelectedModel"
 Write-Host "Ollama tuning          : KV_CACHE_TYPE=$SelectedKvCacheType, FLASH_ATTENTION=$SelectedFlashAttention, CONTEXT_LENGTH=$SelectedNumCtx"
 Write-Host "MACA CI Ollama version : $OllamaVersion"
 
@@ -353,11 +370,11 @@ if (Test-OllamaReady) {
     }
 }
 
-Write-Host "Pulling Gemma model ($SelectedModel)..."
+Write-Host "Pulling local model ($SelectedModel)..."
 & $OllamaExe pull $SelectedModel
 if ($LASTEXITCODE -ne 0) {
     [Console]::Error.WriteLine("Failed to pull model '$SelectedModel' (exit code $LASTEXITCODE).")
     exit $LASTEXITCODE
 }
 
-Write-Host "=== Local Gemma Setup Complete ==="
+Write-Host "=== Local Ollama Model Setup Complete ==="

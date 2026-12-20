@@ -23,6 +23,7 @@ _MODEL_FAMILY_CUTOFFS: Tuple[Tuple[str, date], ...] = (
     ("gemma3", date(2025, 3, 1)),
     ("gemma2", date(2024, 6, 1)),
     ("qwen4", date(2026, 6, 1)),
+    ("qwen3.8", date(2026, 4, 1)),
     ("qwen3.6", date(2026, 3, 1)),
     ("qwen3.5", date(2025, 11, 1)),
     ("qwen3", date(2025, 4, 1)),

@@ -6,7 +6,7 @@ This script enforces a two-step readiness gate BEFORE running MACA:
 2. Model Availability & Warmup Gate: resolves (or optionally pulls) the target model and sends
    a live ``POST /api/generate`` ping to verify the model is fully loaded and responsive.
 
-Once Ollama passes both gates, it runs the real MACA CLI (with ``--model gemma``) in an isolated
+Once Ollama passes both gates, it runs the real MACA CLI (with ``--model local``) in an isolated
 workspace and verifies:
 - Zero exit code.
 - Real ``.maca/`` task metadata artifacts (``tasks.json``, ``plan.md``, ``progress.md``,
@@ -453,7 +453,7 @@ def run_maca_ollama_e2e(
         "--repo",
         str(workspace),
         "--model",
-        "gemma",
+        "local",
         task_prompt,
     ]
     print(f"[e2e] Running real MACA pipeline with Ollama model '{model}' in {workspace}...")
@@ -556,7 +556,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--eval-cases",
         default="",
         help=(
-            "Optional comma-separated eval_id list to run via `maca.eval_runner --model gemma` "
+            "Optional comma-separated eval_id list to run via `maca.eval_runner --model local` "
             "against the active Ollama server after the E2E check passes."
         ),
     )
