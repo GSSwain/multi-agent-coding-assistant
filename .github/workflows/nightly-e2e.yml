@@ -1,0 +1,349 @@
+name: Nightly Full-Stack E2E
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Scenario to run (all or a specific scenario ID)
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - new_project
+          - modify_brownfield
+          - continue_resume
+          - interrupt_refine_resume
+      family:
+        description: Local Ollama model family to run
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - gemma
+          - qwen
+          - phi
+      model:
+        description: Optional explicit Ollama Q4_K_M model tag override (e.g. phi4:14b-q4_K_M, qwen4:35b-a3b-q4_K_M, gemma4:12b-it-q4_K_M)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-matrix:
+    name: Prepare Nightly Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      scenarios: ${{ steps.build.outputs.scenarios }}
+    steps:
+      - name: Build model family matrix
+        id: build
+        env:
+          INPUT_FAMILY: ${{ inputs.family || 'all' }}
+          INPUT_MODEL: ${{ inputs.model || '' }}
+          INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
+          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
+          VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
+          VAR_PHI_MODEL: ${{ vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          family_in = (os.environ.get("INPUT_FAMILY") or "all").strip().lower()
+          model_in = (os.environ.get("INPUT_MODEL") or "").strip()
+          scenario_in = (os.environ.get("INPUT_SCENARIO") or "all").strip().lower()
+
+          defaults = [
+              {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"]},
+              {"family": "qwen", "model": os.environ["VAR_QWEN_MODEL"]},
+              {"family": "phi", "model": os.environ["VAR_PHI_MODEL"]},
+          ]
+
+          if family_in != "all":
+              entries = [e for e in defaults if e["family"] == family_in]
+              if not entries:
+                  entries = [{"family": family_in, "model": model_in or defaults[0]["model"]}]
+          else:
+              entries = defaults
+
+          if model_in:
+              if family_in == "all":
+                  low = model_in.lower()
+                  inferred = "phi" if low.startswith("phi") else ("qwen" if low.startswith("qwen") else "gemma")
+                  entries = [{"family": inferred, "model": model_in}]
+              else:
+                  entries = [{"family": entries[0]["family"], "model": model_in}]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"matrix={json.dumps(entries)}\n")
+              out.write(f"scenarios={scenario_in}\n")
+          PY
+
+  nightly-e2e:
+    name: Nightly E2E (${{ matrix.family }} - ${{ matrix.model }})
+    needs: prepare-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+    env:
+      MACA_NIGHTLY_FAMILY: ${{ matrix.family }}
+      MACA_NIGHTLY_MODEL: ${{ matrix.model }}
+      MACA_NIGHTLY_SCENARIOS: ${{ needs.prepare-matrix.outputs.scenarios }}
+      OLLAMA_API_URL: http://127.0.0.1:11434
+      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '4096' }}
+      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '240' }}
+      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '420' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set pinned Ollama version
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < .github/ollama-version)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid Ollama version in .github/ollama-version: $version"
+            exit 1
+          fi
+          echo "MACA_CI_OLLAMA_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Restore Ollama model cache
+        id: ollama-model-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-${{ env.MACA_NIGHTLY_MODEL }}
+          enableCrossOsArchive: true
+
+      - name: Restore Ollama binary cache
+        id: ollama-binary-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ollama
+          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+
+      - name: Add cached Ollama to PATH
+        if: steps.ollama-binary-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          if [ -x "$RUNNER_TEMP/ollama/bin/ollama" ]; then
+            echo "$RUNNER_TEMP/ollama/bin" >> "$GITHUB_PATH"
+          elif [ -x "$RUNNER_TEMP/ollama/ollama" ]; then
+            echo "$RUNNER_TEMP/ollama" >> "$GITHUB_PATH"
+          else
+            echo "::error::Cached Ollama binary was not found."
+            exit 1
+          fi
+
+      - name: Install Ollama (Ubuntu)
+        id: install-ollama-linux
+        if: steps.ollama-binary-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if command -v ollama >/dev/null 2>&1 && ollama --version 2>&1 | grep -Fq "$MACA_CI_OLLAMA_VERSION"; then
+            echo "Using preinstalled Ollama $MACA_CI_OLLAMA_VERSION."
+            exit 0
+          fi
+          ollama_dir="$RUNNER_TEMP/ollama"
+          archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
+          mkdir -p "$ollama_dir"
+          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          tar --zstd -xf "$archive" -C "$ollama_dir"
+          rm -f "$archive"
+          if [ -x "$ollama_dir/bin/ollama" ]; then
+            echo "$ollama_dir/bin" >> "$GITHUB_PATH"
+          elif [ -x "$ollama_dir/ollama" ]; then
+            echo "$ollama_dir" >> "$GITHUB_PATH"
+          else
+            echo "::error::Ollama executable was not found after extracting archive."
+            exit 1
+          fi
+          echo "cacheable=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify pinned Ollama version
+        shell: bash
+        run: |
+          ollama --version
+          ollama --version 2>&1 | grep -F "$MACA_CI_OLLAMA_VERSION"
+
+      - name: Save Ollama binary cache
+        if: success() && steps.ollama-binary-cache.outputs.cache-hit != 'true' && steps.install-ollama-linux.outputs.cacheable == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ollama
+          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+
+      - name: Run nightly full-stack E2E scenarios
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          OLLAMA_FLASH_ATTENTION: "1"
+          OLLAMA_KV_CACHE_TYPE: q8_0
+          OLLAMA_THINK: "false"
+          OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
+          MACA_RESEARCHER_MODE: "off"
+        shell: bash
+        run: |
+          uv run --no-sync python local/scripts/run_nightly_e2e.py \
+            --start-server \
+            --server-log "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}/ollama.log" \
+            --ollama-url "$OLLAMA_API_URL" \
+            --family "$MACA_NIGHTLY_FAMILY" \
+            --model "$MACA_NIGHTLY_MODEL" \
+            --pull \
+            --wait-timeout 90 \
+            --ollama-timeout "$OLLAMA_TIMEOUT_SECONDS" \
+            --scenario-timeout "$MACA_NIGHTLY_SCENARIO_TIMEOUT" \
+            --num-ctx "$OLLAMA_NUM_CTX" \
+            --scenarios "$MACA_NIGHTLY_SCENARIOS" \
+            --artifacts-dir "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Ollama model cache
+        if: success() && steps.ollama-model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-${{ env.MACA_NIGHTLY_MODEL }}
+          enableCrossOsArchive: true
+
+      - name: Upload nightly E2E diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-e2e-artifacts-${{ matrix.family }}
+          path: ${{ runner.temp }}/nightly-artifacts-${{ matrix.family }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  report-nightly-status:
+    name: Aggregate Nightly Summary & Failure Notification
+    needs: nightly-e2e
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download nightly E2E reports
+        uses: actions/download-artifact@v7
+        with:
+          pattern: nightly-e2e-artifacts-*
+          path: nightly-reports
+          merge-multiple: false
+
+      - name: Publish combined summary and notify on scheduled failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          MATRIX_RESULT: ${{ needs.nightly-e2e.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO_NAME: ${{ github.repository }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          reports_root = Path("nightly-reports")
+          rows = []
+          for report_file in sorted(reports_root.rglob("nightly_report.json")):
+              try:
+                  data = json.loads(report_file.read_text(encoding="utf-8"))
+                  rows.extend(data.get("results") or [])
+              except Exception:
+                  pass
+
+          passed = sum(1 for r in rows if r.get("passed"))
+          total = len(rows)
+          lines = [
+              "## Combined Nightly Full-Stack E2E Matrix",
+              "",
+              f"**Overall:** {passed}/{total} scenarios passed (job status: `{os.environ['MATRIX_RESULT']}`)",
+              "",
+              "| Scenario | Family | Model | Status | Duration | Tests | Tokens | Reviewer | Notes |",
+              "| :--- | :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
+          ]
+          failed_rows = []
+          for r in rows:
+              ok = bool(r.get("passed"))
+              if not ok:
+                  failed_rows.append(r)
+              status = "PASS" if ok else "FAIL"
+              tests_cell = f"{r.get('tests_run', 0)} ({'ok' if r.get('tests_passed') else 'fail'})"
+              tok = int(r.get("total_tokens", 0) or 0)
+              note = (str(r.get("error") or "OK").splitlines()[0][:120]).replace("|", "\\|")
+              lines.append(
+                  f"| `{r.get('scenario', '')}` | `{r.get('family', '')}` | `{r.get('model', '')}` | "
+                  f"**{status}** | {float(r.get('duration_s', 0.0)):.1f}s | {tests_cell} | "
+                  f"{tok:,} | `{r.get('reviewer_verdict', 'N/A')}` | {note} |"
+              )
+          summary_md = "\n".join(lines) + "\n"
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(summary_md)
+
+          if os.environ.get("EVENT_NAME") == "schedule" and (
+              os.environ.get("MATRIX_RESULT") != "success" or failed_rows
+          ):
+              title = "[CI] Nightly Full-Stack E2E Failure Tracker"
+              body = (
+                  f"Scheduled nightly E2E run failed: {os.environ['RUN_URL']}\n\n"
+                  + summary_md
+              )
+              repo = os.environ["REPO_NAME"]
+              list_proc = subprocess.run(
+                  [
+                      "gh", "issue", "list", "--repo", repo, "--state", "open",
+                      "--search", f'"{title}" in:title', "--json", "number,title",
+                  ],
+                  capture_output=True, text=True, check=False,
+              )
+              existing_num = None
+              if list_proc.returncode == 0:
+                  try:
+                      for item in json.loads(list_proc.stdout or "[]"):
+                          if item.get("title") == title:
+                              existing_num = str(item["number"])
+                              break
+                  except Exception:
+                      pass
+              if existing_num:
+                  subprocess.run(
+                      ["gh", "issue", "comment", existing_num, "--repo", repo, "--body", body],
+                      check=False,
+                  )
+              else:
+                  subprocess.run(
+                      ["gh", "issue", "create", "--repo", repo, "--title", title, "--body", body],
+                      check=False,
+                  )
+          PY

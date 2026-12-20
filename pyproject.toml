@@ -81,6 +81,7 @@ audit = { cmd = "bandit -c pyproject.toml -r src/", help = "Run Bandit security 
 test = { cmd = "python -m unittest discover -s tests -v", help = "Run all unit tests" }
 eval = { cmd = "python -m maca.eval_runner", help = "Run output quality evaluation suite" }
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
+nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly full-stack E2E scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
 ui = { cmd = "maca --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
 
 [tool.poe.tasks.format]
