@@ -281,6 +281,11 @@ class TestDevContainerMediatorAndHardening(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["gradle", "test"])
 
     def test_hardened_host_command_args_and_seatbelt_profile(self) -> None:
+        from maca.host_exec_bridge import _sanitize_cli_args
+
+        self.assertEqual(
+            _sanitize_cli_args(["tests\\test_math_ops.py"]), ["tests/test_math_ops.py"]
+        )
         self.assertIn("--no-daemon", _harden_host_command_args("gradle", ["test"]))
         self.assertNotIn("--no-daemon", _harden_host_command_args("gradle", ["--version"]))
         self.assertIn("--ignore-scripts", _harden_host_command_args("npm", ["install"]))

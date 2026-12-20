@@ -32,7 +32,6 @@ import argparse
 import hmac
 import json
 import os
-import re
 import secrets
 import shutil
 import signal
@@ -50,8 +49,9 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 MAX_CMD_ARGS = 128
 MAX_ARG_LENGTH = 512
 
-# Strict safe CLI argument pattern (rejects shell metacharacters, control chars, and newlines).
-_SAFE_CLI_ARG_RE = re.compile(r"^[A-Za-z0-9_./:=,@+\-\[\]<>~^]+$")
+# Strict safe CLI argument character set (rejects shell metacharacters, control chars, and newlines).
+_SAFE_CLI_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=,@+-[]<>~^"
+_SAFE_CLI_CHAR_MAP: Dict[str, str] = {ch: ch for ch in _SAFE_CLI_CHARS}
 
 # Static canonical lookup maps so resolved executable names come exclusively from constants.
 _CANONICAL_BINARIES: Dict[str, str] = {
@@ -144,15 +144,25 @@ def _is_allowlisted_binary_name(binary: str) -> bool:
 
 
 def _sanitize_cli_args(args: Sequence[str]) -> List[str]:
-    """Validate and return safe CLI arguments without shell metacharacters or control bytes."""
+    """Validate and normalize CLI arguments using an explicit safe-character allowlist.
+
+    Normalizes Windows path separators (``\\`` -> ``/``) so relative workspace file paths
+    from Windows test runners (e.g. ``tests\\test_math_ops.py``) work cross-platform.
+    """
     if len(args) > MAX_CMD_ARGS:
         raise ValueError(f"Too many command arguments (max {MAX_CMD_ARGS}).")
     sanitized: List[str] = []
     for raw in args:
-        arg = str(raw)
-        if not arg or len(arg) > MAX_ARG_LENGTH or not _SAFE_CLI_ARG_RE.match(arg):
-            raise PermissionError(f"Command argument contains disallowed characters: {arg!r}")
-        sanitized.append(arg)
+        arg = str(raw).replace("\\", "/")
+        if not arg or len(arg) > MAX_ARG_LENGTH:
+            raise PermissionError(f"Command argument is empty or too long: {arg!r}")
+        chars: List[str] = []
+        for ch in arg:
+            mapped = _SAFE_CLI_CHAR_MAP.get(ch)
+            if mapped is None:
+                raise PermissionError(f"Command argument contains disallowed characters: {raw!r}")
+            chars.append(mapped)
+        sanitized.append("".join(chars))
     return sanitized
 
 
@@ -226,12 +236,19 @@ def resolve_contained_cwd(workspace_root: Path, rel_cwd: str) -> Path:
         or (len(normalized) >= 2 and normalized[1] == ":")
     ):
         raise PermissionError("Absolute paths are not permitted for rel_cwd.")
-    fullpath = os.path.normpath(os.path.realpath(os.path.join(root_str, normalized)))
-    if fullpath != root_str and not fullpath.startswith(root_str + os.sep):
+    joined = os.path.normpath(os.path.join(root_str, normalized))
+    if joined == root_str:
+        return Path(root_str)
+    if not joined.startswith(root_str + os.sep):
         raise PermissionError(f"Requested directory escapes workspace root: {rel_cwd}")
-    if not os.path.isdir(fullpath):
+    real_full = os.path.realpath(joined)
+    if real_full == root_str:
+        return Path(root_str)
+    if not real_full.startswith(root_str + os.sep):
+        raise PermissionError(f"Requested directory escapes workspace root via symlink: {rel_cwd}")
+    if not os.path.isdir(real_full):
         raise FileNotFoundError(f"Working directory does not exist on host: {rel_cwd}")
-    return Path(fullpath)
+    return Path(real_full)
 
 
 def _resolve_allowed_binary(binary: str, cwd: Path, workspace_root: Path) -> Optional[str]:
@@ -396,7 +413,8 @@ def _safe_container_cwd(workspace_root: Path, resolved_cwd: Path, target_workdir
     if cwd_str == root_str:
         return base_wd
     rel_posix = os.path.relpath(cwd_str, root_str).replace("\\", "/")
-    return f"{base_wd}/{rel_posix}"
+    safe_rel = "".join(_SAFE_CLI_CHAR_MAP[ch] for ch in rel_posix if ch in _SAFE_CLI_CHAR_MAP)
+    return f"{base_wd}/{safe_rel}" if safe_rel else base_wd
 
 
 def which_devcontainer_binary(
@@ -418,36 +436,22 @@ def which_devcontainer_binary(
     if not docker_bin:
         return None
 
-    container_cwd = _safe_container_cwd(workspace_root, resolved_cwd, target_workdir)
     wrapper_rel = _CANONICAL_WRAPPERS.get(norm)
     if wrapper_rel is not None:
-        probe_cmd = [
-            docker_bin,
-            "exec",
-            "-w",
-            container_cwd,
-            target_container,
-            "test",
-            "-x",
-            wrapper_rel,
-        ]
-        proc = subprocess.run(
-            probe_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=8.0,
-            check=False,
-        )
-        return f"./{wrapper_rel}" if proc.returncode == 0 else None
+        root_str = os.path.realpath(str(workspace_root))
+        cwd_str = os.path.realpath(str(resolved_cwd))
+        cand = os.path.normpath(os.path.join(cwd_str, wrapper_rel))
+        if not cand.startswith(root_str + os.sep):
+            return None
+        return f"./{wrapper_rel}" if os.path.isfile(cand) else None
 
+    base_wd = target_workdir.rstrip("/") or "/workspace"
     proc = subprocess.run(
         [
             docker_bin,
             "exec",
             "-w",
-            container_cwd,
+            base_wd,
             target_container,
             "sh",
             "-c",
