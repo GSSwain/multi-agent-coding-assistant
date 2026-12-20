@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch container image for MACA (linux/amd64 and linux/arm64).
+# Maps a host project directory to /workspace and talks to Ollama either in a
+# companion container (http://ollama:11434) or on the host
+# (http://host.docker.internal:11434), with optional host-tool execution via
+# maca.host_exec_bridge or Dev Containers.
+
+ARG PYTHON_VERSION=3.12
+
+FROM ghcr.io/astral-sh/uv:0.6.14 AS uv_bin
+
+FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
+
+COPY --from=uv_bin /uv /uvx /usr/local/bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
+
+WORKDIR /app
+
+# Install locked third-party dependencies first for optimal Docker layer caching.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --no-install-project
+
+# Copy source and install the maca package into /app/.venv.
+COPY src ./src
+RUN uv sync --locked --no-dev
+
+
+FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
+
+LABEL org.opencontainers.image.title="MACA — Multi-Agent Coding Assistant" \
+      org.opencontainers.image.description="Multi-agent coding assistant with local Ollama (Gemma/Qwen/Phi) and cloud LLM support, host-tool bridge, and QA build/test gates." \
+      org.opencontainers.image.url="https://github.com/GSSwain/multi-agent-coding-assistant" \
+      org.opencontainers.image.source="https://github.com/GSSwain/multi-agent-coding-assistant" \
+      org.opencontainers.image.licenses="MIT"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        tini \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=uv_bin /uv /uvx /usr/local/bin/
+
+ARG MACA_UID=1000
+ARG MACA_GID=1000
+
+RUN groupadd --gid "${MACA_GID}" maca \
+    && useradd --uid "${MACA_UID}" --gid "${MACA_GID}" --create-home --shell /bin/bash maca \
+    && mkdir -p /app /workspace /home/maca/.maca \
+    && chown -R maca:maca /app /workspace /home/maca
+
+COPY --from=builder --chown=maca:maca /app/.venv /app/.venv
+COPY --from=builder --chown=maca:maca /app/src /app/src
+COPY --from=builder --chown=maca:maca /app/pyproject.toml /app/pyproject.toml
+
+ENV PATH="/app/.venv/bin:/usr/local/bin:${PATH}" \
+    HOME="/home/maca" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    PYTHONIOENCODING=utf-8 \
+    MACA_CONTAINER_WORKSPACE="/workspace" \
+    OLLAMA_API_URL="http://ollama:11434"
+
+# Allow git operations on bind-mounted host workspaces regardless of host UID.
+RUN git config --system --add safe.directory '*'
+
+USER maca
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/bin/tini", "--", "maca"]
+CMD []

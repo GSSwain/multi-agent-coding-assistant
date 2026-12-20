@@ -105,6 +105,29 @@ Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run ch
 - **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Local LLM only: `.\local\scripts\setup_local_llm.ps1`, or family wrappers `setup_gemma.ps1` / `setup_qwen.ps1` / `setup_phi.ps1`)
 - **Manual `uv` (any OS):** `uv sync --locked` (or `--no-dev`) then `uv run maca --help`
 
+### 2b. Run with Docker — Choose Dev Container or Host-Bridge (`amd64` & `arm64`)
+
+Run MACA in a multi-arch container (`ghcr.io/gsswain/multi-agent-coding-assistant:latest`, supporting `linux/amd64` and `linux/arm64`) with your current working directory mapped to `/workspace`. Choose the launcher script that fits your workflow:
+
+- **1. Dev Container mode (recommended — zero host code execution):**
+  - **Linux / macOS:** `./local/scripts/maca-docker-devcontainer.sh --workspace "$(pwd)"` (supports `--stack java|maven|node|python|go|rust`, `--devcontainer <container>`, `--compose-ollama`, `--build`)
+  - **Windows (PowerShell):** `.\local\scripts\maca-docker-devcontainer.ps1 -Workspace (Get-Location).Path` (supports `-Stack java`, `-DevContainer <container>`, `-ComposeOllama`, `-Build`)
+  - Automatically attaches to a running workspace `.devcontainer` (or starts `.devcontainer/devcontainer.json` via the `devcontainer` CLI) or spawns a locked-down ephemeral Dev Container (`--cap-drop=ALL`, `no-new-privileges`, `--pids-limit=512`, isolated named tool-cache volumes). Allowlisted build/test calls are mediated via a per-session authenticated loopback bridge (mounted read-only secret token file) without mounting `/var/run/docker.sock` into MACA.
+- **2. Hardened Host-Bridge mode (run your host-installed toolchains):**
+  - **Linux / macOS:** `./local/scripts/maca-docker-host.sh --workspace "$(pwd)"` (supports `--compose-ollama`, `--build`, `--no-host-sandbox`)
+  - **Windows (PowerShell):** `.\local\scripts\maca-docker-host.ps1 -Workspace (Get-Location).Path` (supports `-ComposeOllama`, `-Build`)
+  - Runs allowlisted host toolchains (`java`, `gradle`, `mvn`, `node`, `npm`, `go`, `cargo`, `python`, `uv`, etc.) with defense-in-depth guardrails: subcommand validation (blocks `python -c`, `node -e`, `npm -g`), isolated per-workspace tool caches, Gradle `--no-daemon`, `npm --ignore-scripts`, mounted read-only token file, and macOS `sandbox-exec` filesystem write-jail + sensitive directory read deny (`~/.ssh`, `~/.aws`, `~/.gnupg`, Keychains).
+- **Docker Compose quickstart (MACA + containerized Ollama + automatic model pull):**
+  ```sh
+  MACA_WORKSPACE="$(pwd)" docker compose run --rm maca
+  # macOS Apple Silicon (reuse native Metal GPU Ollama on host):
+  MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.host-ollama.yml run --rm --no-deps maca
+  # Linux / WSL2 with NVIDIA GPU:
+  MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm maca
+  ```
+- **VS Code / Dev Containers:** Open the repo directly with [.devcontainer/devcontainer.json](.devcontainer/devcontainer.json).
+- **Host RAM forwarding:** Both launchers detect true host RAM (`MACA_HOST_MEMORY_GB`) when connecting to host Ollama (`host.docker.internal`) so Docker Desktop's Linux VM memory limit does not downgrade `--model local` selection.
+
 ### 3. Memory-Aware Local Gemma 4 Selection
 
 `setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/maca/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.maca/local_model.env` (`MACA_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:

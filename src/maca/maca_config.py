@@ -107,7 +107,19 @@ def _resolve_ollama_settings() -> Tuple[str, int, str, bool]:
     return model, num_ctx, kv_cache_type, flash_attention
 
 
-OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://localhost:11434")
+def _resolve_ollama_api_url() -> str:
+    """Resolve Ollama base URL from ``OLLAMA_API_URL``, ``OLLAMA_HOST``, or localhost default."""
+    raw = (
+        os.environ.get("OLLAMA_API_URL", "").strip()
+        or os.environ.get("OLLAMA_HOST", "").strip()
+        or "http://localhost:11434"
+    )
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    return raw.rstrip("/")
+
+
+OLLAMA_API_URL = _resolve_ollama_api_url()
 LOCAL_MODEL_FAMILY = (
     os.environ.get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()
     or load_local_model_config().get("MACA_LOCAL_MODEL_FAMILY", "").strip().lower()

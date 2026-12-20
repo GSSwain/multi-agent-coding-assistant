@@ -1,0 +1,13 @@
+# Override for macOS Apple Silicon or any host already running native Ollama.
+# Routes containerized MACA directly to host Ollama (e.g., native Metal GPU)
+# via http://host.docker.internal:11434 without starting a second Ollama container.
+#
+# Usage:
+#   MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.host-ollama.yml run --rm --no-deps maca
+
+services:
+  maca:
+    depends_on: !reset []
+    environment:
+      OLLAMA_API_URL: "${OLLAMA_API_URL:-http://host.docker.internal:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-}"

@@ -1,0 +1,93 @@
+# Quickstart Docker Compose stack for MACA + containerized Ollama.
+#
+# Usage:
+#   # Start Ollama, pull the selected model, and launch interactive MACA mapped
+#   # to your current working directory:
+#   MACA_WORKSPACE="$(pwd)" docker compose run --rm maca
+#
+#   # Or use a specific local model / family:
+#   MACA_WORKSPACE="$(pwd)" OLLAMA_MODEL="qwen4:35b-a3b" docker compose run --rm maca --model local
+#
+#   # macOS Apple Silicon (reuse native Metal GPU Ollama on host):
+#   MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.host-ollama.yml run --rm --no-deps maca
+#
+#   # Linux / WSL2 with NVIDIA GPU:
+#   MACA_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm maca
+#
+#   # Recommended launchers (choose your execution mode):
+#   ./local/scripts/maca-docker-devcontainer.sh --workspace "$(pwd)"   # Dev Container (isolated, zero host execution)
+#   ./local/scripts/maca-docker-host.sh --workspace "$(pwd)"           # Hardened host-bridge (host toolchains)
+
+services:
+  ollama:
+    image: ollama/ollama:${OLLAMA_VERSION:-0.40.22}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OLLAMA_HOST_PORT:-11434}:11434"
+    environment:
+      OLLAMA_FLASH_ATTENTION: "${OLLAMA_FLASH_ATTENTION:-1}"
+      OLLAMA_KV_CACHE_TYPE: "${OLLAMA_KV_CACHE_TYPE:-q8_0}"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  ollama-init:
+    image: ollama/ollama:${OLLAMA_VERSION:-0.40.22}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: "http://ollama:11434"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-gemma4:e4b-it-q4_K_M}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "Ensuring local Ollama model '$${OLLAMA_MODEL}' is pulled..."
+        ollama pull "$${OLLAMA_MODEL}"
+        echo "Model '$${OLLAMA_MODEL}' is ready."
+    restart: "no"
+
+  maca:
+    image: ${MACA_IMAGE:-ghcr.io/gsswain/multi-agent-coding-assistant:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      ollama:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      OLLAMA_API_URL: "${OLLAMA_API_URL:-http://ollama:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-gemma4:e4b-it-q4_K_M}"
+      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-}"
+      OLLAMA_THINK: "${OLLAMA_THINK:-}"
+      MACA_LOCAL_MODEL_FAMILY: "${MACA_LOCAL_MODEL_FAMILY:-auto}"
+      MACA_CONTAINER_WORKSPACE: "/workspace"
+      MACA_EXEC_MODE: "${MACA_EXEC_MODE:-auto}"
+      MACA_HOST_EXEC_URL: "${MACA_HOST_EXEC_URL:-}"
+      MACA_HOST_EXEC_TOKEN: "${MACA_HOST_EXEC_TOKEN:-}"
+      MACA_DEVCONTAINER_CONTAINER: "${MACA_DEVCONTAINER_CONTAINER:-}"
+      MACA_DEVCONTAINER_WORKDIR: "${MACA_DEVCONTAINER_WORKDIR:-/workspace}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      CLAUDE_API_KEY: "${CLAUDE_API_KEY:-}"
+      GOOGLE_SEARCH_API_KEY: "${GOOGLE_SEARCH_API_KEY:-}"
+      GOOGLE_SEARCH_CX: "${GOOGLE_SEARCH_CX:-}"
+    volumes:
+      - "${MACA_WORKSPACE:-.}:/workspace"
+      - maca_config:/home/maca/.maca
+
+volumes:
+  ollama_data:
+  maca_config:

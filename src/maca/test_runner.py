@@ -21,11 +21,17 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from maca.command_executor import (
+    create_qa_sandbox_dir,
+    run_command,
+    uses_external_executor,
+    which_tool,
+)
 
 _SKIP_COPY_DIRS = frozenset(
     {
@@ -70,7 +76,9 @@ _SAFE_TEST_BINARIES = frozenset(
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _VITEST_JEST_TESTS_LINE_RE = re.compile(r"^\s*Tests:?\s+(.+)$", re.IGNORECASE | re.MULTILINE)
-_NODE_TEST_COUNT_RE = re.compile(r"^\s*#\s*(tests|pass|fail|skipped)\s+(\d+)\s*$", re.MULTILINE)
+_NODE_TEST_COUNT_RE = re.compile(
+    r"^\s*(?:#|ℹ)\s*(tests|pass|fail|skipped)\s+(\d+)\s*$", re.MULTILINE
+)
 
 _UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?", re.IGNORECASE)
 _UNITTEST_FAIL_RE = re.compile(r"failures=(\d+)", re.IGNORECASE)
@@ -297,6 +305,13 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+def _which_tool(name: str, *, cwd: Optional[Path] = None) -> Optional[str]:
+    """Check tool availability locally or via the active external command executor."""
+    if uses_external_executor():
+        return which_tool(name, cwd=cwd)
+    return shutil.which(name)
+
+
 def _run_isolated_command(
     cmd: Sequence[str],
     *,
@@ -304,6 +319,9 @@ def _run_isolated_command(
     timeout_seconds: float = 60.0,
 ) -> Tuple[int, str, str, bool]:
     """Execute ``cmd`` in an isolated process group with strict timeout cleanup."""
+    if uses_external_executor():
+        return run_command(cmd, cwd=cwd, timeout_seconds=timeout_seconds)
+
     env = os.environ.copy()
     env["CI"] = "true"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -958,8 +976,10 @@ def _missing_python_distributions(deps: Sequence[str]) -> List[str]:
 
 def _find_uv_executable() -> Optional[str]:
     """Locate ``uv`` on ``PATH`` or standard user install directories."""
-    if shutil.which("uv"):
+    if _which_tool("uv"):
         return "uv"
+    if uses_external_executor():
+        return None
     uv_name = "uv.exe" if os.name == "nt" else "uv"
     home = Path.home()
     for candidate in (home / ".local" / "bin" / uv_name, home / ".cargo" / "bin" / uv_name):
@@ -1045,7 +1065,7 @@ def resolve_test_command(
             parsed = _parse_safe_command(tc_cmd)
             if parsed and (
                 parsed[0] == sys.executable
-                or shutil.which(parsed[0])
+                or _which_tool(parsed[0], cwd=sandbox_dir)
                 or (sandbox_dir / parsed[0]).exists()
             ):
                 return _normalize_test_command(parsed, sandbox_dir)
@@ -1053,17 +1073,17 @@ def resolve_test_command(
     # 2. Spec-provided test command
     spec_cmd = _extract_test_command_from_spec(spec_text)
     if spec_cmd:
-        if spec_cmd[0] in ("./mvnw", "mvnw") and shutil.which("mvn"):
+        if spec_cmd[0] in ("./mvnw", "mvnw") and _which_tool("mvn", cwd=sandbox_dir):
             wrapper_path = sandbox_dir / "mvnw"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
                 return _normalize_test_command(["mvn", *spec_cmd[1:]], sandbox_dir)
-        if spec_cmd[0] in ("./gradlew", "gradlew") and shutil.which("gradle"):
+        if spec_cmd[0] in ("./gradlew", "gradlew") and _which_tool("gradle", cwd=sandbox_dir):
             wrapper_path = sandbox_dir / "gradlew"
             if not wrapper_path.is_file() or not os.access(wrapper_path, os.X_OK):
                 return ["gradle", *spec_cmd[1:]]
         if (
             spec_cmd[0] == sys.executable
-            or shutil.which(spec_cmd[0])
+            or _which_tool(spec_cmd[0], cwd=sandbox_dir)
             or (sandbox_dir / spec_cmd[0]).exists()
         ):
             return _normalize_test_command(spec_cmd, sandbox_dir)
@@ -1075,7 +1095,7 @@ def resolve_test_command(
         test_dir = "tests" if (sandbox_dir / "tests").is_dir() else "."
         can_run_pytest = (
             importlib.util.find_spec("pytest") is not None
-            or shutil.which("pytest") is not None
+            or _which_tool("pytest", cwd=sandbox_dir) is not None
             or _find_uv_executable() is not None
         )
         if _uses_pytest_project(sandbox_dir) and can_run_pytest:
@@ -1084,24 +1104,28 @@ def resolve_test_command(
             [sys.executable, "-m", "unittest", "discover", "-s", test_dir, "-v"], sandbox_dir
         )
 
-    if (sandbox_dir / "go.mod").is_file() and shutil.which("go"):
+    if (sandbox_dir / "go.mod").is_file() and _which_tool("go", cwd=sandbox_dir):
         return ["go", "test", "-v", "./..."]
 
-    if (sandbox_dir / "Cargo.toml").is_file() and shutil.which("cargo"):
+    if (sandbox_dir / "Cargo.toml").is_file() and _which_tool("cargo", cwd=sandbox_dir):
         return ["cargo", "test"]
 
-    if (sandbox_dir / "package.json").is_file() and shutil.which("npm"):
+    if (sandbox_dir / "package.json").is_file() and _which_tool("npm", cwd=sandbox_dir):
         return ["npm", "test"]
 
     if (sandbox_dir / "pom.xml").is_file():
-        if (sandbox_dir / "mvnw").is_file() and os.name == "posix" and shutil.which("mvn"):
+        if (
+            (sandbox_dir / "mvnw").is_file()
+            and os.name == "posix"
+            and _which_tool("mvn", cwd=sandbox_dir)
+        ):
             return _include_maven_integration_tests(["mvn", "test"], sandbox_dir)
-        if shutil.which("mvn"):
+        if _which_tool("mvn", cwd=sandbox_dir):
             return _include_maven_integration_tests(["mvn", "test"], sandbox_dir)
 
     if (
         (sandbox_dir / "build.gradle").is_file() or (sandbox_dir / "build.gradle.kts").is_file()
-    ) and shutil.which("gradle"):
+    ) and _which_tool("gradle", cwd=sandbox_dir):
         return ["gradle", "test"]
 
     return None
@@ -1160,11 +1184,11 @@ def _node_dependency_signature(pkg_data: Dict[str, Any]) -> Dict[str, Any]:
 
 def _select_node_install_command(sandbox: Path) -> Optional[List[str]]:
     """Choose the best available Node package-manager install command for ``sandbox``."""
-    if (sandbox / "pnpm-lock.yaml").is_file() and shutil.which("pnpm"):
+    if (sandbox / "pnpm-lock.yaml").is_file() and _which_tool("pnpm", cwd=sandbox):
         return ["pnpm", "install", "--prefer-offline"]
-    if (sandbox / "yarn.lock").is_file() and shutil.which("yarn"):
+    if (sandbox / "yarn.lock").is_file() and _which_tool("yarn", cwd=sandbox):
         return ["yarn", "install", "--prefer-offline"]
-    if shutil.which("npm"):
+    if _which_tool("npm", cwd=sandbox):
         return ["npm", "install", "--no-audit", "--no-fund", "--prefer-offline"]
     return None
 
@@ -1220,7 +1244,12 @@ def _run_node_build_gate(
                         isinstance(repo_pkg_data, dict)
                         and _node_dependency_signature(repo_pkg_data) == sandbox_deps
                     ):
-                        os.symlink(repo_nm, sandbox_nm, target_is_directory=True)
+                        link_target: Any = (
+                            os.path.relpath(repo_nm, sandbox)
+                            if uses_external_executor()
+                            else repo_nm
+                        )
+                        os.symlink(link_target, sandbox_nm, target_is_directory=True)
                         linked = True
                         build_steps.append("symlink(node_modules)")
                 except (OSError, ValueError):
@@ -1263,7 +1292,12 @@ def _run_node_build_gate(
     if (sandbox / "tsconfig.json").is_file():
         tsc_name = "tsc.cmd" if os.name == "nt" else "tsc"
         local_tsc = sandbox_nm / ".bin" / tsc_name
-        tsc_bin = str(local_tsc) if local_tsc.is_file() else shutil.which("tsc")
+        if local_tsc.is_file():
+            tsc_bin: Optional[str] = (
+                "./node_modules/.bin/tsc" if uses_external_executor() else str(local_tsc)
+            )
+        else:
+            tsc_bin = _which_tool("tsc", cwd=sandbox)
         if tsc_bin:
             tsc_cmd = [tsc_bin, "--noEmit"]
             effective_compile = "tsc --noEmit"
@@ -1309,7 +1343,7 @@ def _run_language_build_gate(
         ("go.mod", "go", ["go", "build", "./..."], "Go build"),
         ("Cargo.toml", "cargo", ["cargo", "check"], "Cargo check"),
     ):
-        if (sandbox / manifest).is_file() and shutil.which(tool):
+        if (sandbox / manifest).is_file() and _which_tool(tool, cwd=sandbox):
             build_cmd_str = " ".join(cmd)
             b_rc, b_out, b_err, b_to = _run_isolated_command(
                 cmd, cwd=sandbox, timeout_seconds=timeout_seconds
@@ -1651,7 +1685,7 @@ def run_build_and_tests(
     """Compile, build, and execute automated tests inside an isolated temporary sandbox."""
     t0 = time.monotonic()
 
-    with tempfile.TemporaryDirectory(prefix="maca-qa-sandbox-") as tmpdir:
+    with create_qa_sandbox_dir(repo_path) as tmpdir:
         sandbox = Path(tmpdir)
         _materialize_isolated_sandbox(
             sandbox, repo_path, generated_files, deleted_files=deleted_files

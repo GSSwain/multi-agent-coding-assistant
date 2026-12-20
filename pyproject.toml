@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 maca = "maca.main:main"
 maca-eval = "maca.eval_runner:main"
+maca-host-exec = "maca.host_exec_bridge:main"
 
 [dependency-groups]
 dev = [
