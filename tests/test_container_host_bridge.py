@@ -144,6 +144,18 @@ class TestHostExecBridgeSecurityAndExecution(unittest.TestCase):
         self.assertFalse(body["timed_out"])
         self.assertEqual(body["stdout"].strip(), "subdir")
 
+        # Verify project-local wrapper resolution stays contained and reconstructs clean paths.
+        from maca.host_exec_bridge import _resolve_allowed_binary
+
+        wrapper_path = self.workspace / "subdir" / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        wrapper_path.write_text("#!/bin/sh\necho wrapper-ok\n", encoding="utf-8")
+        if os.name != "nt":
+            wrapper_path.chmod(0o755)
+        resolved_wrapper = _resolve_allowed_binary(
+            "./gradlew", self.workspace / "subdir", self.workspace
+        )
+        self.assertEqual(resolved_wrapper, str(wrapper_path.resolve()))
+
         t_status, t_body = _http_json(
             f"{self.base_url}/exec",
             payload={

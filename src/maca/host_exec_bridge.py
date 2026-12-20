@@ -51,6 +51,10 @@ MAX_ARG_LENGTH = 512
 
 # Strict safe CLI argument character set (rejects shell metacharacters, control chars, and newlines).
 _SAFE_CLI_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=,@+-[]<>~^"
+# Strict safe path segment character set for workspace-relative paths (excludes separators & control chars).
+_SAFE_PATH_SEGMENT_CHARS = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,@+- ()[]"
+)
 
 
 def _copy_safe_token(raw: str) -> str:
@@ -66,6 +70,32 @@ def _copy_safe_token(raw: str) -> str:
             raise PermissionError(f"Command argument contains disallowed characters: {raw!r}")
         out.append(matched)
     return "".join(out)
+
+
+def _copy_safe_path_segment(raw: str) -> str:
+    """Validate and reconstruct a single path segment strictly from static constants."""
+    if not raw or raw in (".", ".."):
+        raise PermissionError(f"Invalid relative path segment: {raw!r}")
+    out: List[str] = []
+    for ch in raw:
+        matched: Optional[str] = None
+        for allowed in _SAFE_PATH_SEGMENT_CHARS:
+            if ch == allowed:
+                matched = allowed
+                break
+        if matched is None:
+            raise PermissionError(f"Path segment contains disallowed characters: {raw!r}")
+        out.append(matched)
+    return "".join(out)
+
+
+def _reconstruct_contained_path(root_str: str, verified_abs_path: str) -> str:
+    """Reconstruct a verified contained path from untainted ``root_str`` and static path chars."""
+    rel_posix = os.path.relpath(verified_abs_path, root_str).replace("\\", "/")
+    safe_parts = [_copy_safe_path_segment(part) for part in rel_posix.split("/") if part]
+    if not safe_parts:
+        raise PermissionError("Resolved wrapper path cannot point to workspace root.")
+    return os.path.join(root_str, *safe_parts)
 
 
 # Static canonical lookup maps so resolved executable names come exclusively from constants.
@@ -279,10 +309,10 @@ def _resolve_allowed_binary(binary: str, cwd: Path, workspace_root: Path) -> Opt
             for suffix in (".cmd", ".bat", ".exe", ""):
                 win_path = full_cand + suffix
                 if win_path.startswith(root_str + os.sep) and os.path.isfile(win_path):
-                    return win_path
+                    return _reconstruct_contained_path(root_str, win_path)
             return None
         if os.path.isfile(full_cand) and os.access(full_cand, os.X_OK):
-            return full_cand
+            return _reconstruct_contained_path(root_str, full_cand)
         return None
 
     canonical = _lookup_canonical_binary(raw)
@@ -422,8 +452,8 @@ def _safe_container_cwd(workspace_root: Path, resolved_cwd: Path, target_workdir
     if cwd_str == root_str:
         return base_wd
     rel_posix = os.path.relpath(cwd_str, root_str).replace("\\", "/")
-    safe_rel = _copy_safe_token(rel_posix)
-    return f"{base_wd}/{safe_rel}" if safe_rel else base_wd
+    safe_parts = [_copy_safe_path_segment(part) for part in rel_posix.split("/") if part]
+    return f"{base_wd}/{'/'.join(safe_parts)}" if safe_parts else base_wd
 
 
 def which_devcontainer_binary(
