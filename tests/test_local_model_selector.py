@@ -615,23 +615,27 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         from maca.model_knowledge import resolve_model_knowledge_cutoff
         from maca.models.local_llm import LocalOllamaClient
 
-        self.assertTrue(resolve_local_model_profile("phi4-reasoning:plus").supports_think)
-        self.assertTrue(resolve_local_model_profile("phi4-reasoning:14b").supports_think)
-        self.assertTrue(resolve_local_model_profile("phi4-mini-reasoning:3.8b").supports_think)
-        self.assertFalse(resolve_local_model_profile("phi4:14b").supports_think)
-        self.assertFalse(resolve_local_model_profile("phi4-mini:3.8b").supports_think)
+        self.assertTrue(
+            resolve_local_model_profile("phi4-reasoning:14b-plus-q4_K_M").supports_think
+        )
+        self.assertTrue(resolve_local_model_profile("phi4-reasoning:14b-q4_K_M").supports_think)
+        self.assertTrue(
+            resolve_local_model_profile("phi4-mini-reasoning:3.8b-q4_K_M").supports_think
+        )
+        self.assertFalse(resolve_local_model_profile("phi4:14b-q4_K_M").supports_think)
+        self.assertFalse(resolve_local_model_profile("phi4-mini:3.8b-q4_K_M").supports_think)
 
-        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-reasoning:plus"))
-        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini-reasoning:3.8b"))
-        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini:3.8b"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-reasoning:14b-plus-q4_K_M"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini-reasoning:3.8b-q4_K_M"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("phi4-mini:3.8b-q4_K_M"))
 
         sel_installed = select_local_model(
             total_memory_gb=16.0,
             family="phi",
-            installed_models=["gemma4:26b", "phi4-mini:3.8b", "phi4:14b"],
+            installed_models=["gemma4:26b", "phi4-mini:3.8b-q4_K_M", "phi4:14b-q4_K_M"],
         )
         self.assertEqual(sel_installed.family, "phi")
-        self.assertEqual(sel_installed.model, "phi4:14b")
+        self.assertEqual(sel_installed.model, "phi4:14b-q4_K_M")
 
         captured = []
 

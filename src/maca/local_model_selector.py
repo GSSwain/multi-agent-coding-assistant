@@ -50,12 +50,12 @@ MODEL_QWEN_3B: str = "qwen2.5-coder:3b"
 
 NAMED_MODEL_OVERRIDES: Tuple[str, ...] = ("local", "gemma", "qwen", "phi", "gemini", "claude")
 
-# Microsoft Phi catalog tags
-MODEL_PHI_REASONING_PLUS: str = "phi4-reasoning:plus"
-MODEL_PHI_REASONING_14B: str = "phi4-reasoning:14b"
-MODEL_PHI_14B: str = "phi4:14b"
-MODEL_PHI_MINI_REASONING: str = "phi4-mini-reasoning:3.8b"
-MODEL_PHI_MINI: str = "phi4-mini:3.8b"
+# Microsoft Phi-4 Q4_K_M catalog tags (verified on registry.ollama.ai)
+MODEL_PHI_REASONING_PLUS: str = "phi4-reasoning:14b-plus-q4_K_M"
+MODEL_PHI_REASONING_14B: str = "phi4-reasoning:14b-q4_K_M"
+MODEL_PHI_14B: str = "phi4:14b-q4_K_M"
+MODEL_PHI_MINI_REASONING: str = "phi4-mini-reasoning:3.8b-q4_K_M"
+MODEL_PHI_MINI: str = "phi4-mini:3.8b-q4_K_M"
 
 SUPPORTED_LOCAL_FAMILIES: Tuple[str, ...] = ("auto", "gemma", "qwen", "phi")
 
