@@ -51,7 +51,18 @@ MAX_ARG_LENGTH = 512
 
 # Strict safe CLI argument character set (rejects shell metacharacters, control chars, and newlines).
 _SAFE_CLI_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=,@+-[]<>~^"
-_SAFE_CLI_CHAR_MAP: Dict[str, str] = {ch: ch for ch in _SAFE_CLI_CHARS}
+
+
+def _copy_safe_token(raw: str) -> str:
+    """Validate and copy ``raw`` character-by-character from the static ``_SAFE_CLI_CHARS`` table."""
+    out: List[str] = []
+    for ch in raw:
+        idx = _SAFE_CLI_CHARS.find(ch)
+        if idx < 0:
+            raise PermissionError(f"Command argument contains disallowed characters: {raw!r}")
+        out.append(_SAFE_CLI_CHARS[idx])
+    return "".join(out)
+
 
 # Static canonical lookup maps so resolved executable names come exclusively from constants.
 _CANONICAL_BINARIES: Dict[str, str] = {
@@ -156,13 +167,7 @@ def _sanitize_cli_args(args: Sequence[str]) -> List[str]:
         arg = str(raw).replace("\\", "/")
         if not arg or len(arg) > MAX_ARG_LENGTH:
             raise PermissionError(f"Command argument is empty or too long: {arg!r}")
-        chars: List[str] = []
-        for ch in arg:
-            mapped = _SAFE_CLI_CHAR_MAP.get(ch)
-            if mapped is None:
-                raise PermissionError(f"Command argument contains disallowed characters: {raw!r}")
-            chars.append(mapped)
-        sanitized.append("".join(chars))
+        sanitized.append(_copy_safe_token(arg))
     return sanitized
 
 
@@ -413,7 +418,9 @@ def _safe_container_cwd(workspace_root: Path, resolved_cwd: Path, target_workdir
     if cwd_str == root_str:
         return base_wd
     rel_posix = os.path.relpath(cwd_str, root_str).replace("\\", "/")
-    safe_rel = "".join(_SAFE_CLI_CHAR_MAP[ch] for ch in rel_posix if ch in _SAFE_CLI_CHAR_MAP)
+    safe_rel = "".join(
+        _SAFE_CLI_CHARS[idx] for ch in rel_posix if (idx := _SAFE_CLI_CHARS.find(ch)) >= 0
+    )
     return f"{base_wd}/{safe_rel}" if safe_rel else base_wd
 
 

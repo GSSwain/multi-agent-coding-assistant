@@ -97,34 +97,99 @@ try {
         if ($Existing) {
             $DevContainer = $Existing.Trim()
             Write-Host "Attached to running workspace Dev Container: $DevContainer"
-        } else {
-            $StaleIds = (& docker ps -q --filter "label=maca.ephemeral_workspace=$ResolvedWorkspace" 2>$null)
-            foreach ($sid in $StaleIds) {
-                if ($sid) { & docker rm -f $sid.Trim() 2>$null | Out-Null }
-            }
-            $DcImage = Resolve-DevContainerImage -Ws $ResolvedWorkspace -Preset $Stack -OverrideImage $DevContainerImage -ArgsList $MacaArgs
-            $DcName = "maca-dev-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 10)
-            Write-Host "Starting isolated ephemeral Dev Container ($DcImage)..."
-            & docker run -d --rm `
-                --name $DcName `
-                --label "maca.ephemeral_workspace=$ResolvedWorkspace" `
-                --cap-drop=ALL `
-                --security-opt=no-new-privileges:true `
-                --pids-limit=512 `
-                -v "${ResolvedWorkspace}:/workspace" `
-                -v "maca_gradle_cache:/cache/gradle" `
-                -v "maca_m2_cache:/cache/m2" `
-                -v "maca_npm_cache:/cache/npm" `
-                -e "GRADLE_USER_HOME=/cache/gradle" `
-                -e "npm_config_cache=/cache/npm" `
-                -w /workspace `
-                --entrypoint /bin/sh `
-                $DcImage -c "trap 'exit 0' TERM INT; while true; do sleep 60; done" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral Dev Container." }
-            $EphemeralDevContainer = $DcName
-            $DevContainer = $DcName
-            $DevContainerWorkdir = "/workspace"
         }
+    }
+
+    $CfgPath = ""
+    if (Test-Path (Join-Path $ResolvedWorkspace ".devcontainer\devcontainer.json")) {
+        $CfgPath = Join-Path $ResolvedWorkspace ".devcontainer\devcontainer.json"
+    } elseif (Test-Path (Join-Path $ResolvedWorkspace ".devcontainer.json")) {
+        $CfgPath = Join-Path $ResolvedWorkspace ".devcontainer.json"
+    }
+
+    if (-not $DevContainer -and $CfgPath -and (Get-Command devcontainer -ErrorAction SilentlyContinue)) {
+        Write-Host "Starting project Dev Container via devcontainer CLI..."
+        $DcOut = (& devcontainer up --workspace-folder $ResolvedWorkspace 2>$null | Select-Object -Last 1)
+        if ($DcOut) {
+            try {
+                $DcParsed = $DcOut | ConvertFrom-Json
+                if ($DcParsed.containerId) {
+                    $DevContainer = [string]$DcParsed.containerId
+                    if ($DcParsed.remoteWorkspaceFolder) {
+                        $DevContainerWorkdir = [string]$DcParsed.remoteWorkspaceFolder
+                    }
+                    Write-Host "Started project Dev Container: $DevContainer ($DevContainerWorkdir)"
+                }
+            } catch {}
+        }
+    }
+
+    if (-not $DevContainer) {
+        $StaleIds = (& docker ps -q --filter "label=maca.ephemeral_workspace=$ResolvedWorkspace" 2>$null)
+        foreach ($sid in $StaleIds) {
+            if ($sid) { & docker rm -f $sid.Trim() 2>$null | Out-Null }
+        }
+
+        $DcImage = $DevContainerImage
+        $DcMountDir = "/workspace"
+        if (-not $DcImage -and $CfgPath) {
+            $PyParse = @'
+import json, os, re, sys
+cfg = sys.argv[1]
+raw = open(cfg, encoding="utf-8").read()
+pat = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+cleaned = re.sub(r",\s*([}\]])", r"\1", pat.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", raw))
+d = json.loads(cleaned)
+b = d.get("build") if isinstance(d.get("build"), dict) else {}
+img = str(d.get("image") or "").strip()
+df = str(b.get("dockerfile") or d.get("dockerFile") or "").strip()
+ctx = str(b.get("context") or d.get("context") or ".").strip()
+ws = str(d.get("workspaceFolder") or "").strip()
+base = os.path.dirname(os.path.abspath(cfg))
+if df and not os.path.isabs(df): df = os.path.normpath(os.path.join(base, df))
+if ctx and not os.path.isabs(ctx): ctx = os.path.normpath(os.path.join(base, ctx))
+print(json.dumps({"image": img, "dockerfile": df, "context": ctx, "workspaceFolder": ws}))
+'@
+            try {
+                $ParsedCfg = (& $PyCmd.Source -c $PyParse $CfgPath 2>$null) | ConvertFrom-Json
+                if ($ParsedCfg.image) {
+                    $DcImage = [string]$ParsedCfg.image
+                    Write-Host "Using image from project devcontainer.json: $DcImage"
+                } elseif ($ParsedCfg.dockerfile -and (Test-Path $ParsedCfg.dockerfile)) {
+                    $DcImage = "maca-project-dev:" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8)
+                    Write-Host "Building project devcontainer Dockerfile ($($ParsedCfg.dockerfile) -> $DcImage)..."
+                    & docker build -f $ParsedCfg.dockerfile -t $DcImage $ParsedCfg.context
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to build project devcontainer Dockerfile." }
+                }
+                if ($ParsedCfg.workspaceFolder) { $DcMountDir = [string]$ParsedCfg.workspaceFolder }
+            } catch {}
+        }
+
+        if (-not $DcImage) {
+            $DcImage = Resolve-DevContainerImage -Ws $ResolvedWorkspace -Preset $Stack -OverrideImage $DevContainerImage -ArgsList $MacaArgs
+        }
+
+        $DcName = "maca-dev-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 10)
+        Write-Host "Starting isolated ephemeral Dev Container ($DcImage)..."
+        & docker run -d --rm `
+            --name $DcName `
+            --label "maca.ephemeral_workspace=$ResolvedWorkspace" `
+            --cap-drop=ALL `
+            --security-opt=no-new-privileges:true `
+            --pids-limit=512 `
+            -v "${ResolvedWorkspace}:${DcMountDir}" `
+            -v "maca_gradle_cache:/cache/gradle" `
+            -v "maca_m2_cache:/cache/m2" `
+            -v "maca_npm_cache:/cache/npm" `
+            -e "GRADLE_USER_HOME=/cache/gradle" `
+            -e "npm_config_cache=/cache/npm" `
+            -w $DcMountDir `
+            --entrypoint /bin/sh `
+            $DcImage -c "trap 'exit 0' TERM INT; while true; do sleep 60; done" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral Dev Container." }
+        $EphemeralDevContainer = $DcName
+        $DevContainer = $DcName
+        $DevContainerWorkdir = $DcMountDir
     }
 
     $BridgeScript = Join-Path $RootDir "src\maca\host_exec_bridge.py"

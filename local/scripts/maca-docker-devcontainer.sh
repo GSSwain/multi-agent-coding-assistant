@@ -225,12 +225,55 @@ resolve_devcontainer_image() {
   esac
 }
 
+resolve_project_devcontainer_config() {
+  # Inspect an existing .devcontainer/devcontainer.json or .devcontainer.json (JSONC-safe)
+  # and emit: image<TAB>dockerfile<TAB>context<TAB>workspaceFolder
+  local cfg=""
+  if [[ -f "$WORKSPACE/.devcontainer/devcontainer.json" ]]; then
+    cfg="$WORKSPACE/.devcontainer/devcontainer.json"
+  elif [[ -f "$WORKSPACE/.devcontainer.json" ]]; then
+    cfg="$WORKSPACE/.devcontainer.json"
+  else
+    return 1
+  fi
+
+  "$PYTHON_BIN" - "$cfg" <<'PY'
+import json, os, re, sys
+
+cfg_path = sys.argv[1]
+raw = open(cfg_path, encoding="utf-8").read()
+# Strip JSONC comments while preserving strings (e.g., URLs containing //).
+pattern = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+cleaned = pattern.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", raw)
+cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+try:
+    data = json.loads(cleaned)
+except Exception:
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(1)
+
+image = str(data.get("image") or "").strip()
+build = data.get("build") if isinstance(data.get("build"), dict) else {}
+dockerfile = str(build.get("dockerfile") or data.get("dockerFile") or "").strip()
+context = str(build.get("context") or data.get("context") or ".").strip()
+ws_folder = str(data.get("workspaceFolder") or "").strip()
+cfg_dir = os.path.dirname(os.path.abspath(cfg_path))
+if dockerfile and not os.path.isabs(dockerfile):
+    dockerfile = os.path.normpath(os.path.join(cfg_dir, dockerfile))
+if context and not os.path.isabs(context):
+    context = os.path.normpath(os.path.join(cfg_dir, context))
+print(f"{image}\t{dockerfile}\t{context}\t{ws_folder}")
+PY
+}
+
 ensure_devcontainer() {
   if [[ -n "$DEVCONTAINER_CONTAINER" ]]; then
     echo "Using existing Dev Container: $DEVCONTAINER_CONTAINER"
     return
   fi
 
+  # 1. Reuse an already-running Dev Container matching this workspace folder.
   local existing
   existing="$(docker ps --filter "label=devcontainer.local_folder=${WORKSPACE}" --format '{{.ID}}' | head -n 1 || true)"
   if [[ -n "$existing" ]]; then
@@ -239,7 +282,9 @@ ensure_devcontainer() {
     return
   fi
 
-  if [[ -f "$WORKSPACE/.devcontainer/devcontainer.json" ]] && command -v devcontainer >/dev/null 2>&1; then
+  # 2. If the project already defines a Dev Container and `devcontainer` CLI is installed,
+  #    start it natively (full devcontainer features, Compose, and postCreateCommand support).
+  if [[ -f "$WORKSPACE/.devcontainer/devcontainer.json" || -f "$WORKSPACE/.devcontainer.json" ]] && command -v devcontainer >/dev/null 2>&1; then
     echo "Starting project Dev Container via devcontainer CLI..."
     local dc_json dc_id dc_wd
     dc_json="$(devcontainer up --workspace-folder "$WORKSPACE" 2>/dev/null | tail -n 1 || true)"
@@ -258,9 +303,38 @@ ensure_devcontainer() {
     docker rm -f "$stale_id" >/dev/null 2>&1 || true
   done
 
-  local dc_image dc_name
-  dc_image="$(resolve_devcontainer_image)"
-  dc_name="maca-dev-$$-$(date +%s)"
+  # 3. If the project defines .devcontainer/devcontainer.json (or .devcontainer.json) without
+  #    @devcontainers/cli installed, honor its declared image or build.dockerfile directly
+  #    before falling back to stack prediction.
+  local dc_image=""
+  local dc_mount_dir="/workspace"
+  if [[ -z "$DEVCONTAINER_IMAGE" ]]; then
+    local cfg_line=""
+    if cfg_line="$(resolve_project_devcontainer_config 2>/dev/null)"; then
+      local cfg_img cfg_df cfg_ctx cfg_ws
+      IFS=$'\t' read -r cfg_img cfg_df cfg_ctx cfg_ws <<< "$cfg_line"
+      if [[ -n "$cfg_img" ]]; then
+        dc_image="$cfg_img"
+        echo "Using image from project devcontainer.json: $dc_image"
+      elif [[ -n "$cfg_df" && -f "$cfg_df" ]]; then
+        local proj_hash
+        proj_hash="$("$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:10])' "$WORKSPACE")"
+        dc_image="maca-project-dev:${proj_hash}"
+        echo "Building project devcontainer Dockerfile ($cfg_df -> $dc_image)..."
+        docker build -f "$cfg_df" -t "$dc_image" "$cfg_ctx"
+      fi
+      if [[ -n "$cfg_ws" ]]; then
+        dc_mount_dir="$cfg_ws"
+      fi
+    fi
+  fi
+
+  # 4. Fallback (e.g. empty greenfield workspace with no .devcontainer): pick stack image.
+  if [[ -z "$dc_image" ]]; then
+    dc_image="$(resolve_devcontainer_image)"
+  fi
+
+  local dc_name="maca-dev-$$-$(date +%s)"
   echo "Starting isolated ephemeral Dev Container ($dc_image)..."
   docker run -d --rm \
     --name "$dc_name" \
@@ -268,19 +342,19 @@ ensure_devcontainer() {
     --cap-drop=ALL \
     --security-opt=no-new-privileges:true \
     --pids-limit=512 \
-    -v "${WORKSPACE}:/workspace" \
+    -v "${WORKSPACE}:${dc_mount_dir}" \
     -v "maca_gradle_cache:/cache/gradle" \
     -v "maca_m2_cache:/cache/m2" \
     -v "maca_npm_cache:/cache/npm" \
     -e "GRADLE_USER_HOME=/cache/gradle" \
     -e "npm_config_cache=/cache/npm" \
-    -w /workspace \
+    -w "${dc_mount_dir}" \
     --entrypoint /bin/sh \
     "$dc_image" -c "trap 'exit 0' TERM INT; while true; do sleep 60; done" >/dev/null
 
   EPHEMERAL_DEVCONTAINER="$dc_name"
   DEVCONTAINER_CONTAINER="$dc_name"
-  DEVCONTAINER_WORKDIR="/workspace"
+  DEVCONTAINER_WORKDIR="$dc_mount_dir"
 }
 
 ensure_devcontainer
