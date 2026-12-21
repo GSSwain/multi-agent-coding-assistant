@@ -164,6 +164,7 @@ All tasks are defined once in [pyproject.toml](pyproject.toml) via [`poethepoet`
 uv run poe build                                     # Full CI-parity (check + live Ollama E2E)
 uv run poe check                                     # Fast loop (lint, format, mypy, bandit, test, eval)
 uv run poe format                                    # Auto-format and fix import order
+uv run poe wheel-test                                # Local wheel/sdist build + isolated venv install smoke test
 uv run poe clean                                     # Remove local cache directories
 uv run poe --help                                    # List all tasks
 ```
@@ -188,6 +189,7 @@ uv run poe nightly-e2e --family phi --model phi4-mini:3.8b-q4_K_M --scenarios al
 ## 💻 Usage
 
 ```sh
+uv run maca --version                                           # Print installed package version (maca-ai <version>) and exit
 uv run maca                                                     # Interactive REPL
 uv run maca "write a hello world script in output.py"           # Single task
 uv run maca --model local "implement a custom tokenizer"        # Auto-select latest best local Ollama model
