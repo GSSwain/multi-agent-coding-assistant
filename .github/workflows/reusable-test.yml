@@ -18,10 +18,15 @@ on:
         type: string
         default: "gemma4:e4b-it-qat"
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Static Analysis & Unit Tests (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - name: Validate local LLM setup script syntax (Linux/macOS)
@@ -58,6 +63,8 @@ jobs:
         run: uv sync --locked
       - name: Run static analysis
         run: |
+          uv run --no-sync poe lock-check
+          uv run --no-sync poe workflow-check
           uv run --no-sync poe lint
           uv run --no-sync poe format-check
           uv run --no-sync poe typecheck
@@ -70,6 +77,8 @@ jobs:
     needs: test
     runs-on: ${{ inputs.e2e_os || inputs.os }}
     timeout-minutes: 45
+    permissions:
+      contents: read
     env:
       MACA_CI_OLLAMA_MODEL: ${{ inputs.ollama_model }}
       OLLAMA_API_URL: http://127.0.0.1:11434
