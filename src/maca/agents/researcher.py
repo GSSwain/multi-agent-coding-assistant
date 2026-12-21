@@ -50,6 +50,7 @@ from maca.model_knowledge import (
     evaluate_model_tech_coverage,
     get_build_system_requirements,
     get_client_model_info,
+    resolve_model_backend_and_name,
 )
 from maca.research_trace import A2AResearchTrace, record_research_trace
 from maca.toolchain_probe import (
@@ -844,10 +845,12 @@ class ResearcherAgent(BaseAgent):
             if summary_lines
             else "- No specific framework matched in catalog; follow official vendor documentation."
         )
+        bootstrap_backend, bootstrap_model = self.model_backend_info()
         trace = A2AResearchTrace.create(
             caller_agent=caller_agent,
             stage="bootstrap",
-            model_backend="local" if self.is_local_model() else "cloud",
+            model_backend=bootstrap_backend,
+            model=bootstrap_model,
             query=f"Bootstrap global knowledge lookup & latest recommendations: {task_description}",
             tech_stack={"project_type": "greenfield", "technologies": ", ".join(expanded)},
             sources=official_sources,
@@ -1108,10 +1111,12 @@ class ResearcherAgent(BaseAgent):
                     )
                 ]
 
+            compat_backend, compat_model = resolve_model_backend_and_name(active_client)
             trace = A2AResearchTrace.create(
                 caller_agent="PlanningStage",
                 stage="compatibility_check",
-                model_backend="local" if is_local else "cloud",
+                model_backend=compat_backend,
+                model=compat_model,
                 query=f"Verify version compatibility & compatible build tool ({checked_via}): {bootstrap_config}",
                 tech_stack={k: str(v) for k, v in bootstrap_config.items()},
                 sources=sources,
@@ -1293,10 +1298,12 @@ class ResearcherAgent(BaseAgent):
                 is_local_model=is_local,
             )
 
+            bf_backend, bf_model = resolve_model_backend_and_name(active_client)
             trace = A2AResearchTrace.create(
                 caller_agent="PlanningStage",
                 stage="brownfield_discovery",
-                model_backend="local" if is_local else "cloud",
+                model_backend=bf_backend,
+                model=bf_model,
                 query=(
                     "Brownfield tech-stack discovery & model cutoff check: "
                     + ", ".join(
@@ -1386,6 +1393,7 @@ class ResearcherAgent(BaseAgent):
         context_summary: str = "",
         task_name: Optional[str] = None,
         model_backend: str = "unknown",
+        model: str = "",
         web_enabled: Optional[bool] = None,
     ) -> A2AResearchTrace:
         """Execute authoritative research, persist A2A trace, and return structured trace."""
@@ -1477,10 +1485,19 @@ class ResearcherAgent(BaseAgent):
             ),
             self._build_system_instruction(),
         )
+        eff_backend = model_backend
+        eff_model = model
+        if eff_backend == "unknown" or not eff_model:
+            inferred_backend, inferred_model = self.model_backend_info()
+            if eff_backend == "unknown":
+                eff_backend = inferred_backend
+            if not eff_model:
+                eff_model = inferred_model
         trace = A2AResearchTrace.create(
             caller_agent=caller_agent,
             stage=stage,
-            model_backend=model_backend,
+            model_backend=eff_backend,
+            model=eff_model,
             query=query,
             tech_stack=tech_stack,
             sources=sources,
@@ -1586,11 +1603,12 @@ class ResearcherAgent(BaseAgent):
         if not verdict.conclusive:
             verdict.ruling = "INCONCLUSIVE"
 
-        _, _, is_local_arb = get_client_model_info(self.model_client)
+        arb_backend, arb_model = resolve_model_backend_and_name(self.model_client)
         trace = A2AResearchTrace.create(
             caller_agent="ReviewRebuttal",
             stage="review_arbitration",
-            model_backend="local" if is_local_arb else "cloud",
+            model_backend=arb_backend,
+            model=arb_model,
             query=f"Arbitrate review dispute on {topic}: {finding}",
             tech_stack=tech_stack,
             sources=sources,

@@ -147,6 +147,7 @@ def record_usage_on_current_span(
     total_tokens: int = 0,
     usage_source: str = "estimated",
     duration_seconds: Optional[float] = None,
+    model_backend: Optional[str] = None,
 ) -> None:
     """Attach token usage attributes onto the currently active OpenTelemetry span (no-op if inactive)."""
     span = trace.get_current_span()
@@ -155,6 +156,8 @@ def record_usage_on_current_span(
     try:
         span.set_attribute("maca.last_agent", str(agent))
         span.set_attribute("gen_ai.request.model", str(model))
+        if model_backend:
+            span.set_attribute("maca.model_backend", str(model_backend))
         span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
         span.set_attribute("gen_ai.usage.output_tokens", int(output_tokens))
         span.set_attribute("maca.usage.thinking_tokens", int(thinking_tokens))
