@@ -1,0 +1,204 @@
+name: Draft GitHub Release (Wheel & Sdist)
+
+# Builds and verifies wheel (.whl) and sdist (.tar.gz) artifacts, generates SHA256SUMS.txt,
+# and creates/updates an editable, deletable DRAFT GitHub Release.
+# Intentionally performs ZERO package publishing to any external registry.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (e.g. v1.0.0-rc1)
+        required: true
+        type: string
+      prerelease:
+        description: Mark the draft GitHub Release as a prerelease
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: draft-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Build & Verify Wheel/Sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run static analysis and unit tests
+        run: uv run --no-sync poe check
+
+      - name: Build wheel and sdist distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          uv build --out-dir dist
+          ls -la dist
+
+      - name: Smoke-test built wheel in clean isolated venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          sdists=(dist/*.tar.gz)
+          if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+            echo "::error::Expected exactly one wheel (.whl) in dist/."
+            exit 1
+          fi
+          if [ "${#sdists[@]}" -ne 1 ] || [ ! -f "${sdists[0]}" ]; then
+            echo "::error::Expected exactly one sdist (.tar.gz) in dist/."
+            exit 1
+          fi
+
+          wheel_path="$(realpath "${wheels[0]}")"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-wheel-smoke.XXXXXX")"
+          trap 'rm -rf "$smoke_dir"' EXIT
+
+          uv venv --python 3.11 "$smoke_dir/venv"
+          uv pip install --python "$smoke_dir/venv/bin/python" "$wheel_path"
+
+          (
+            cd "$smoke_dir"
+            env -u PYTHONPATH "$smoke_dir/venv/bin/maca" --help >/dev/null
+            env -u PYTHONPATH "$smoke_dir/venv/bin/python" -c "import maca, pathlib; p = pathlib.Path(maca.__file__).resolve(); assert 'site-packages' in str(p), p; print(f'Verified wheel import: {p}')"
+          )
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum -- *.whl *.tar.gz > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Upload verified release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  draft-release:
+    name: Create Draft GitHub Release
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Create or update draft GitHub Release
+        # Draft-only GitHub Release upload; never publishes to any external Python package index.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          # Strip leading/trailing whitespace and validate strict SemVer tag format
+          TAG="${TAG#"${TAG%%[![:space:]]*}"}"
+          TAG="${TAG%"${TAG##*[![:space:]]}"}"
+
+          if [ -z "$TAG" ]; then
+            echo "::error::Release tag must not be empty."
+            exit 1
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "::error::Invalid release tag '$TAG'. Expected SemVer format like v1.0.0 or v1.0.0-rc1."
+            exit 1
+          fi
+
+          is_prerelease="false"
+          if [[ "$TAG" == *-* ]]; then
+            is_prerelease="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PRERELEASE" = "true" ]; then
+            is_prerelease="true"
+          fi
+
+          (
+            cd dist
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          shopt -s nullglob
+          assets=(dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt)
+          if [ "${#assets[@]}" -lt 3 ]; then
+            echo "::error::Expected wheel, sdist, and SHA256SUMS.txt in dist/."
+            exit 1
+          fi
+
+          existing_state="$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$existing_state" = "false" ]; then
+            echo "::error::Release '$TAG' is already published; refusing to overwrite."
+            exit 1
+          elif [ "$existing_state" = "true" ]; then
+            echo "Updating existing draft GitHub Release '$TAG'..."
+            gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
+            if [ "$is_prerelease" = "true" ]; then
+              gh release edit "$TAG" --repo "$REPO" --draft --prerelease --target "$TARGET_SHA"
+            else
+              gh release edit "$TAG" --repo "$REPO" --draft --prerelease=false --target "$TARGET_SHA"
+            fi
+          else
+            echo "Creating draft GitHub Release '$TAG'..."
+            create_args=(
+              "$TAG"
+              "${assets[@]}"
+              --repo "$REPO"
+              --target "$TARGET_SHA"
+              --title "$TAG"
+              --draft
+              --generate-notes
+            )
+            if [ "$is_prerelease" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
