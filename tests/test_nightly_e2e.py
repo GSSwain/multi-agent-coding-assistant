@@ -384,14 +384,14 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         for scenario in nightly.SCENARIO_IDS:
             self.assertIn(scenario, text)
 
-        # Model matrix defaults, 8192 context & fail-fast: false
+        # Model matrix defaults, 12288 context & fail-fast: false
         self.assertIn("fail-fast: false", text)
-        self.assertIn("OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '8192' }}", text)
+        self.assertIn("OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '12288' }}", text)
         self.assertIn("OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}", text)
         self.assertIn('OLLAMA_REPEAT_PENALTY: "1.1"', text)
         self.assertIn("gemma4:e4b-it-q4_K_M", text)
         self.assertIn("qwen2.5-coder:7b-instruct-q4_K_M", text)
-        self.assertIn("phi4-mini:3.8b-q4_K_M", text)
+        self.assertNotIn("VAR_PHI_MODEL", text)
 
         # Reporting, artifact upload, and scheduled failure tracker
         self.assertIn("GITHUB_STEP_SUMMARY", text)

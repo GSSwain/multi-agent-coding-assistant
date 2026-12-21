@@ -806,7 +806,7 @@ def execute_scenario_in_process(
     family: str,
     model: str,
     ollama_url: str,
-    num_ctx: int = 8192,
+    num_ctx: int = 12288,
     ollama_timeout: float = 240.0,
     workspace: Optional[Path] = None,
     artifacts_dir: Optional[Path] = None,
@@ -1127,8 +1127,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--num-ctx",
         type=int,
-        default=int(os.environ.get("OLLAMA_NUM_CTX", "8192")),
-        help="Ollama context window (num_ctx) for nightly runs (default: 8192).",
+        default=int(os.environ.get("OLLAMA_NUM_CTX", "12288")),
+        help="Ollama context window (num_ctx) for nightly runs (default: 12288).",
     )
     parser.add_argument(
         "--artifacts-dir",

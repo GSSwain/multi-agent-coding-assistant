@@ -176,11 +176,10 @@ uv run poe e2e                                       # Readiness gate + live E2E
 uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama model
 ```
 
-Nightly regression test suite ([.github/workflows/nightly-e2e.yml](.github/workflows/nightly-e2e.yml) / [local/scripts/run_nightly_e2e.py](local/scripts/run_nightly_e2e.py)) runs automatically every night (`0 2 * * *` UTC) on **Ubuntu (`ubuntu-24.04-arm`, overridable via `MACA_NIGHTLY_RUNNER`)** and via manual `workflow_dispatch` as a parallel `(family × scenario)` matrix across **Gemma** (`gemma4:e4b-it-q4_K_M`), **Qwen** (`qwen2.5-coder:7b-instruct-q4_K_M`), and **Microsoft Phi** (`phi4-mini:3.8b-q4_K_M`) using checked-in prompts and fixtures in [eval/nightly/scenarios.json](eval/nightly/scenarios.json) and [eval/nightly/fixtures/brownfield_commerce](eval/nightly/fixtures/brownfield_commerce) (`new_project`, `modify_brownfield`, `continue_resume`, `interrupt_refine_resume`, 30-minute per-scenario cap / 40-minute job cap), publishing a `$GITHUB_STEP_SUMMARY` matrix and uploading `.maca/` diagnostics:
+Nightly regression test suite ([.github/workflows/nightly-e2e.yml](.github/workflows/nightly-e2e.yml) / [local/scripts/run_nightly_e2e.py](local/scripts/run_nightly_e2e.py)) runs automatically every night (`0 2 * * *` UTC) on **Ubuntu (`ubuntu-24.04-arm`, overridable via `MACA_NIGHTLY_RUNNER`)** and via manual `workflow_dispatch` as a parallel `(family × scenario)` matrix across **Gemma** (`gemma4:e4b-it-q4_K_M`) and **Qwen** (`qwen2.5-coder:7b-instruct-q4_K_M`) using checked-in prompts and fixtures in [eval/nightly/scenarios.json](eval/nightly/scenarios.json) and [eval/nightly/fixtures/brownfield_commerce](eval/nightly/fixtures/brownfield_commerce) (`new_project`, `modify_brownfield`, `continue_resume`, `interrupt_refine_resume`, 12K context, 30-minute per-scenario cap / 40-minute job cap), publishing a `$GITHUB_STEP_SUMMARY` matrix and uploading `.maca/` diagnostics:
 ```sh
 uv run poe nightly-e2e                               # Run all 4 scenarios on default Gemma Q4_K_M
 uv run poe nightly-e2e --family qwen --scenarios new_project,modify_brownfield --pull
-uv run poe nightly-e2e --family phi --model phi4-mini:3.8b-q4_K_M --scenarios all --pull
 ```
 
 *(Shell wrappers `./local/scripts/build.sh [--skip-e2e]` and `.\local\scripts\build.ps1 [-SkipE2E]` remain available and delegate directly to `uv run poe`.)*

@@ -25,9 +25,8 @@ on:
           - all
           - gemma
           - qwen
-          - phi
       model:
-        description: Optional explicit Ollama Q4_K_M model tag override (e.g. phi4:14b-q4_K_M, qwen4:35b-a3b-q4_K_M, gemma4:12b-it-q4_K_M)
+        description: Optional explicit Ollama Q4_K_M model tag override (e.g. qwen4:35b-a3b-q4_K_M, gemma4:12b-it-q4_K_M)
         required: false
         default: ""
         type: string
@@ -54,7 +53,6 @@ jobs:
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
           VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
           VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen2.5-coder:7b-instruct-q4_K_M' }}
-          VAR_PHI_MODEL: ${{ vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -76,7 +74,6 @@ jobs:
           defaults = [
               {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"]},
               {"family": "qwen", "model": os.environ["VAR_QWEN_MODEL"]},
-              {"family": "phi", "model": os.environ["VAR_PHI_MODEL"]},
           ]
 
           if family_in != "all":
@@ -118,7 +115,7 @@ jobs:
       MACA_NIGHTLY_MODEL: ${{ matrix.model }}
       MACA_NIGHTLY_SCENARIO: ${{ matrix.scenario }}
       OLLAMA_API_URL: http://127.0.0.1:11434
-      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '8192' }}
+      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '12288' }}
       OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '300' }}
       MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '1800' }}
     steps:
