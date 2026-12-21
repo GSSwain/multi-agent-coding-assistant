@@ -617,28 +617,43 @@ class BaseAgent(abc.ABC):
         unique = list(dict.fromkeys(m.lstrip("./") for m in matches))
         return unique[0] if len(unique) == 1 else None
 
+    @staticmethod
+    def _normalize_parsed_filepath(raw_path: str) -> str:
+        """Normalize a parsed file path to a clean workspace-relative POSIX path."""
+        cleaned = raw_path.strip().strip("`*_").replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        return cleaned.lstrip("/")
+
     def parse_files(
         self,
         response_text: str,
         fallback_filename: Optional[str] = None,
     ) -> Dict[str, str]:
-        pattern = r"\[FILE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n)*```\w*\s*\r?\n(.*?)\r?\n```"
-        matches = re.findall(pattern, response_text, re.DOTALL)
+        pattern = (
+            r"\[FILE:\s*`?([^\s\]`]+)`?\s*\][*_`:\s]*(?:\r?\n)*"
+            r"```[^\r\n`]*\r?\n(.*?)\r?\n```"
+        )
+        matches = re.findall(pattern, response_text, re.DOTALL | re.IGNORECASE)
         if not matches:
             fallback_pattern = (
                 r"(?m)^(?:#+\s*|[-*]\s*|\*\*)?FILE:\s*`?([^\s`*:\r\n]+)`?[*_`:\s]*"
-                r"(?:\r?\n)+```\w*\s*\r?\n(.*?)\r?\n```"
+                r"(?:\r?\n)+```[^\r\n`]*\r?\n(.*?)\r?\n```"
             )
-            matches = re.findall(fallback_pattern, response_text, re.DOTALL)
+            matches = re.findall(fallback_pattern, response_text, re.DOTALL | re.IGNORECASE)
 
         files = {}
         for filepath, content in matches:
-            files[filepath.strip()] = self.clean_code_content(content)
+            norm_path = self._normalize_parsed_filepath(filepath)
+            if norm_path:
+                files[norm_path] = self.clean_code_content(content)
 
         if not files and fallback_filename:
-            fenced = re.findall(r"```\w*\s*\r?\n(.*?)\r?\n```", response_text, re.DOTALL)
+            fenced = re.findall(r"```[^\r\n`]*\r?\n(.*?)\r?\n```", response_text, re.DOTALL)
             if len(fenced) == 1 and fenced[0].strip():
-                files[fallback_filename.strip()] = self.clean_code_content(fenced[0])
+                norm_fallback = self._normalize_parsed_filepath(fallback_filename)
+                if norm_fallback:
+                    files[norm_fallback] = self.clean_code_content(fenced[0])
         return files
 
     def parse_deletions(self, response_text: str) -> Tuple[List[str], Dict[str, List[str]]]:

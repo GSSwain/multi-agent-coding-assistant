@@ -69,8 +69,12 @@ class TestNightlyModelMatrixAndParsing(unittest.TestCase):
             "qwen3:8b-q4_K_M",
         )
         self.assertEqual(
+            nightly.select_nightly_model_for_family("qwen", memory_gb=10.0),
+            "qwen2.5-coder:7b-instruct-q4_K_M",
+        )
+        self.assertEqual(
             nightly.select_nightly_model_for_family("qwen", memory_gb=8.0),
-            "qwen3:4b-q4_K_M",
+            "qwen2.5-coder:3b-instruct-q4_K_M",
         )
 
         # Phi explicit Q4_K_M tiers
@@ -215,30 +219,179 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         self.assertTrue(bf_path.is_dir())
         self.assertFalse((bf_path / ".maca").exists())
         self.assertFalse((bf_path / "spec.md").exists())
+        self.assertIn("billing/calculator.py", scenarios["modify_brownfield"]["prompt"])
+        self.assertIn("2-decimal rounding", scenarios["modify_brownfield"]["prompt"])
         tests_run, tests_passed, output = nightly._compile_and_run_python_tests(bf_path)
         self.assertTrue(tests_passed, f"Baseline brownfield fixture tests failed:\n{output}")
         self.assertGreaterEqual(tests_run, 2)
+
+    def test_compile_and_run_python_tests_discovers_tests_dir_without_init(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "greeting.py").write_text(
+                "def greet(name):\n    return f'Hello, {name}'\n", encoding="utf-8"
+            )
+            tests_dir = ws / "tests"
+            tests_dir.mkdir()
+            # Intentionally no tests/__init__.py; cover both test_*.py and *_test.py
+            (tests_dir / "greeting_test.py").write_text(
+                "import unittest\nfrom greeting import greet\n\n"
+                "class TestG(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(greet('MACA'), 'Hello, MACA')\n",
+                encoding="utf-8",
+            )
+            tests_run, tests_passed, out = nightly._compile_and_run_python_tests(ws)
+            self.assertTrue(tests_passed, out)
+            self.assertEqual(tests_run, 1)
+
+    def test_compile_and_run_python_tests_supports_nested_project_subdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            proj = ws / "my_python_project"
+            tests_dir = proj / "tests"
+            tests_dir.mkdir(parents=True)
+            (proj / "greeting.py").write_text(
+                "def greet(name):\n    return f'Hello, {name}'\n", encoding="utf-8"
+            )
+            (tests_dir / "test_greeting.py").write_text(
+                "import unittest\nfrom greeting import greet\n\n"
+                "class TestG(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(greet('MACA'), 'Hello, MACA')\n",
+                encoding="utf-8",
+            )
+            tests_run, tests_passed, out = nightly._compile_and_run_python_tests(ws)
+            self.assertTrue(tests_passed, out)
+            self.assertEqual(tests_run, 1)
+
+    def test_compile_and_run_python_tests_delegates_to_run_build_and_tests_for_pytest(self):
+        from maca.test_runner import BuildTestResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "greeting.py").write_text(
+                "def greet(name):\n    return f'Hello, {name}'\n", encoding="utf-8"
+            )
+            (ws / "test_greeting.py").write_text(
+                "from greeting import greet\n\ndef test_ok():\n    assert greet('MACA') == 'Hello, MACA'\n",
+                encoding="utf-8",
+            )
+            fake_res = BuildTestResult(
+                compiled=True,
+                built=True,
+                tests_passed=True,
+                test_command="uv run --no-project --with pytest python -m pytest -v",
+                tests_run=2,
+                summary="All 2 test(s) passed (skipped=0).",
+            )
+            with mock.patch.object(nightly, "run_build_and_tests", return_value=fake_res) as m:
+                tests_run, tests_passed, out = nightly._compile_and_run_python_tests(ws)
+            m.assert_called_once_with(str(ws), {}, timeout_seconds=60.0, require_tests_run=True)
+            self.assertTrue(tests_passed, out)
+            self.assertEqual(tests_run, 2)
+
+    def test_extract_metrics_reads_review_stage_and_nested_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            tdir = ws / ".maca" / "sample-task"
+            tdir.mkdir(parents=True)
+            (tdir / "task.json").write_text(
+                json.dumps(
+                    {
+                        "stages": {
+                            "review": {"status": "APPROVED", "approved": True},
+                            "code_promoted": {
+                                "context": {
+                                    "execution_stats": {"grand_total": {"total_tokens": 8165}}
+                                }
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            found_dir, tokens, verdict = nightly._extract_metrics_from_task_dir(ws)
+            self.assertEqual(found_dir, tdir)
+            self.assertEqual(tokens, 8165)
+            self.assertEqual(verdict, "APPROVED")
+
+    def test_execute_scenario_subprocess_exports_partial_artifacts_and_log_on_timeout(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts_root = Path(tmp) / "artifacts"
+
+            def _fake_timeout(cmd, **_kwargs):
+                if "--internal-workspace" not in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                ws_idx = cmd.index("--internal-workspace") + 1
+                ws = Path(cmd[ws_idx])
+                tdir = ws / ".maca" / "timed-out-task"
+                tdir.mkdir(parents=True, exist_ok=True)
+                (tdir / "progress.md").write_text("# Partial Progress\n", encoding="utf-8")
+                (tdir / "coder.todo").write_text("- [ ] pending step\n", encoding="utf-8")
+                (tdir / "task.json").write_text(
+                    json.dumps({"execution_stats": {"grand_total": {"total_tokens": 3456}}}),
+                    encoding="utf-8",
+                )
+                raise subprocess.TimeoutExpired(
+                    cmd=cmd,
+                    timeout=12.0,
+                    output=b"partial stdout trace",
+                    stderr=b"partial stderr trace",
+                )
+
+            with mock.patch.object(nightly.subprocess, "run", side_effect=_fake_timeout):
+                res = nightly.execute_scenario_subprocess(
+                    "new_project",
+                    family="qwen",
+                    model="qwen2.5-coder:3b-instruct-q4_K_M",
+                    ollama_url="http://127.0.0.1:11434",
+                    num_ctx=8192,
+                    ollama_timeout=60.0,
+                    scenario_timeout=12.0,
+                    artifacts_dir=artifacts_root,
+                )
+
+            self.assertFalse(res.passed)
+            self.assertIn("timed out after 12s", res.error)
+            self.assertEqual(res.total_tokens, 3456)
+            exported = artifacts_root / "new_project"
+            self.assertTrue((exported / "timed-out-task" / "progress.md").is_file())
+            self.assertTrue((exported / "timed-out-task" / "coder.todo").is_file())
+            log_text = (exported / "scenario.log").read_text(encoding="utf-8")
+            self.assertIn("partial stdout trace", log_text)
+            self.assertIn("partial stderr trace", log_text)
 
     def test_nightly_workflow_yaml_structure(self):
         self.assertTrue(WORKFLOW_PATH.is_file(), ".github/workflows/nightly-e2e.yml must exist")
         text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
-        # Triggers, Ubuntu-only runner, 30-min cap & inputs
+        # Triggers, Ubuntu-only runner, parallel (family x scenario) matrix & 30-min cap
         self.assertIn("schedule:", text)
         self.assertIn("cron:", text)
         self.assertIn("workflow_dispatch:", text)
-        self.assertIn("runs-on: ubuntu-latest", text)
-        self.assertIn("timeout-minutes: 30", text)
+        self.assertIn("ubuntu-24.04-arm", text)
+        self.assertIn("timeout-minutes: 40", text)
+        self.assertIn(
+            "MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '1800' }}",
+            text,
+        )
+        self.assertIn("ollama-linux-${ollama_arch}.tar.zst", text)
         self.assertNotIn("macos", text.lower())
         self.assertNotIn("windows", text.lower())
         for scenario in nightly.SCENARIO_IDS:
             self.assertIn(scenario, text)
 
-        # Model matrix defaults & fail-fast: false
+        # Model matrix defaults, 12288 context & fail-fast: false
         self.assertIn("fail-fast: false", text)
-        self.assertIn("gemma4:e2b-it-q4_K_M", text)
-        self.assertIn("qwen3:4b-q4_K_M", text)
-        self.assertIn("phi4-mini:3.8b-q4_K_M", text)
+        self.assertIn("OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '12288' }}", text)
+        self.assertIn("OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}", text)
+        self.assertIn('OLLAMA_REPEAT_PENALTY: "1.1"', text)
+        self.assertIn("gemma4:e4b-it-q4_K_M", text)
+        self.assertIn("qwen2.5-coder:7b-instruct-q4_K_M", text)
+        self.assertNotIn("VAR_PHI_MODEL", text)
 
         # Reporting, artifact upload, and scheduled failure tracker
         self.assertIn("GITHUB_STEP_SUMMARY", text)

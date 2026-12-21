@@ -132,7 +132,10 @@ class TestClientTemperatures(unittest.TestCase):
 
         self.assertEqual(sent_bodies[0]["options"]["temperature"], 0.1)
         self.assertEqual(sent_bodies[0]["options"]["num_ctx"], 8192)
-        self.assertEqual(sent_bodies[1]["options"], {"temperature": 0.1})
+        self.assertEqual(
+            sent_bodies[1]["options"],
+            {"temperature": 0.1, "repeat_penalty": config.OLLAMA_REPEAT_PENALTY},
+        )
         self.assertEqual(sent_bodies[2]["options"]["temperature"], 0.45)
 
     def test_ollama_client_preserves_temperature_across_400_fallback(self):

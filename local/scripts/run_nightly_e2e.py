@@ -22,7 +22,6 @@ import argparse
 import dataclasses
 import json
 import os
-import py_compile
 import shutil
 import subprocess
 import sys
@@ -49,6 +48,7 @@ from maca.main import resume_task_by_id  # noqa: E402
 from maca.orchestrator import Orchestrator  # noqa: E402
 from maca.permissions import PERMISSIONS_FILE_ENV  # noqa: E402
 from maca.task_refiner import InterruptDecision  # noqa: E402
+from maca.test_runner import run_build_and_tests  # noqa: E402
 
 SCENARIO_IDS: Tuple[str, ...] = (
     "new_project",
@@ -72,7 +72,8 @@ NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
         (36.0, "qwen4:35b-a3b-q4_K_M"),
         (24.0, "qwen3-coder:30b"),
         (12.0, "qwen3:8b-q4_K_M"),
-        (0.0, "qwen3:4b-q4_K_M"),
+        (8.0, "qwen2.5-coder:7b-instruct-q4_K_M"),
+        (0.0, "qwen2.5-coder:3b-instruct-q4_K_M"),
     ),
     "phi": (
         (36.0, "phi4-reasoning:14b-plus-q4_K_M"),
@@ -83,10 +84,10 @@ NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
     ),
 }
 
-# Fast Ubuntu CPU-only CI defaults (target <= 30 min total across all 4 simple scenarios).
+# Ubuntu ARM64 CI defaults (16 GB RAM, 4 vCPU, parallel matrix <= 30 min wall-clock).
 CI_DEFAULT_MODELS: Dict[str, str] = {
-    "gemma": "gemma4:e2b-it-q4_K_M",
-    "qwen": "qwen3:4b-q4_K_M",
+    "gemma": "gemma4:e4b-it-q4_K_M",
+    "qwen": "qwen2.5-coder:7b-instruct-q4_K_M",
     "phi": "phi4-mini:3.8b-q4_K_M",
 }
 
@@ -223,7 +224,13 @@ def _git_changed_files(repo_dir: Path) -> Tuple[List[str], str]:
 
 
 def _compile_and_run_python_tests(workspace: Path) -> Tuple[int, bool, str]:
-    """Compile all workspace Python files and execute ``unittest discover`` in isolation."""
+    """Compile promoted workspace Python files and run automated tests (unittest or pytest).
+
+    Delegates to MACA's :func:`run_build_and_tests` with ``generated_files={}`` so the
+    post-promotion verification matches QA parity (supporting ``pytest``, ``unittest``,
+    ``*_test.py`` / ``test_*.py``, missing ``tests/__init__.py``, and nested project roots)
+    while validating ONLY files actually promoted to the workspace root.
+    """
     py_files = [
         p
         for p in sorted(workspace.rglob("*.py"))
@@ -234,27 +241,14 @@ def _compile_and_run_python_tests(workspace: Path) -> Tuple[int, bool, str]:
     if not py_files:
         return 0, False, "No promoted Python files found in workspace."
 
-    for py_file in py_files:
-        try:
-            py_compile.compile(str(py_file), doraise=True)
-        except py_compile.PyCompileError as exc:
-            return 0, False, f"Syntax/compile failure in {py_file.name}: {exc}"
-
-    proc = _run_cmd(
-        [sys.executable, "-m", "unittest", "discover", "-s", ".", "-v"],
-        cwd=workspace,
-        timeout=60.0,
+    result = run_build_and_tests(
+        str(workspace),
+        {},
+        timeout_seconds=60.0,
+        require_tests_run=True,
     )
-    combined = f"{proc.stdout}\n{proc.stderr}".strip()
-    tests_run = 0
-    for line in combined.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("Ran ") and " test" in stripped:
-            parts = stripped.split()
-            if len(parts) >= 2 and parts[1].isdigit():
-                tests_run = int(parts[1])
-    passed = proc.returncode == 0 and tests_run > 0
-    return tests_run, passed, combined
+    output_parts = [p for p in (result.summary, result.stdout.strip(), result.stderr.strip()) if p]
+    return result.tests_run, result.passed, "\n\n".join(output_parts)
 
 
 def _extract_metrics_from_task_dir(workspace: Path) -> Tuple[Optional[Path], int, str]:
@@ -288,11 +282,26 @@ def _extract_metrics_from_task_dir(workspace: Path) -> Tuple[Optional[Path], int
                     if isinstance(c, dict)
                 )
             stages = data.get("stages") or {}
-            rev_stage = stages.get("reviewer") or {}
+            if total_tokens == 0 and isinstance(stages, dict):
+                for stage_entry in reversed(list(stages.values())):
+                    if not isinstance(stage_entry, dict):
+                        continue
+                    ctx_obj = stage_entry.get("context") or {}
+                    if isinstance(ctx_obj, dict):
+                        ctx_stats = ctx_obj.get("execution_stats") or {}
+                        ctx_grand = ctx_stats.get("grand_total") or {}
+                        if isinstance(ctx_grand.get("total_tokens"), int):
+                            total_tokens = int(ctx_grand["total_tokens"])
+                            break
+            rev_stage = stages.get("review") or stages.get("reviewer") or {}
             if isinstance(rev_stage, dict):
-                if rev_stage.get("status") == "APPROVED" or (
-                    isinstance(rev_stage.get("details"), dict)
-                    and rev_stage["details"].get("approved") is True
+                if (
+                    rev_stage.get("status") == "APPROVED"
+                    or rev_stage.get("approved") is True
+                    or (
+                        isinstance(rev_stage.get("details"), dict)
+                        and rev_stage["details"].get("approved") is True
+                    )
                 ):
                     verdict = "APPROVED"
                 elif rev_stage.get("status"):
@@ -780,14 +789,25 @@ SCENARIO_RUNNERS: Dict[str, Callable[[Path, str, str, Dict[str, Any]], ScenarioR
 }
 
 
+def _headless_prompt_ask(*_args: Any, **kwargs: Any) -> str:
+    """Auto-answer terminal ``Prompt.ask`` calls in headless nightly subprocesses."""
+    default = kwargs.get("default")
+    if default is not None and str(default).strip():
+        return str(default)
+    choices = kwargs.get("choices")
+    if choices:
+        return str(choices[0])
+    return "Proceed with standard defaults and keep scope minimal."
+
+
 def execute_scenario_in_process(
     scenario: str,
     *,
     family: str,
     model: str,
     ollama_url: str,
-    num_ctx: int = 4096,
-    ollama_timeout: float = 180.0,
+    num_ctx: int = 12288,
+    ollama_timeout: float = 240.0,
     workspace: Optional[Path] = None,
     artifacts_dir: Optional[Path] = None,
     keep_workspace: bool = False,
@@ -808,7 +828,11 @@ def execute_scenario_in_process(
     started = time.monotonic()
     snapshot = _configure_isolated_runtime(ws, ollama_url, model, num_ctx, ollama_timeout)
     try:
-        res = SCENARIO_RUNNERS[scenario](ws, family, model, scenario_cfg)
+        with (
+            mock.patch("maca.orchestrator.Prompt.ask", side_effect=_headless_prompt_ask),
+            mock.patch("maca.rich_compat.Prompt.ask", side_effect=_headless_prompt_ask),
+        ):
+            res = SCENARIO_RUNNERS[scenario](ws, family, model, scenario_cfg)
         _, diff_stat = _git_changed_files(ws)
         res.artifacts_dir = _export_scenario_artifacts(ws, artifacts_dir, scenario, diff_stat)
         return res
@@ -836,6 +860,38 @@ def execute_scenario_in_process(
             shutil.rmtree(ws, ignore_errors=True)
 
 
+def _decode_process_output(data: Any) -> str:
+    """Safely coerce subprocess stdout/stderr (``str``, ``bytes``, or ``None``) to ``str``."""
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return str(data)
+
+
+def _write_scenario_log(
+    artifacts_dir: Optional[Path],
+    scenario: str,
+    stdout: Any,
+    stderr: Any,
+) -> None:
+    """Persist child subprocess stdout/stderr into ``artifacts_dir/<scenario>/scenario.log``."""
+    if artifacts_dir is None:
+        return
+    out_text = _decode_process_output(stdout).strip()
+    err_text = _decode_process_output(stderr).strip()
+    if not out_text and not err_text:
+        return
+    dest = artifacts_dir / scenario
+    dest.mkdir(parents=True, exist_ok=True)
+    parts: List[str] = []
+    if out_text:
+        parts.append("=== STDOUT ===\n" + out_text)
+    if err_text:
+        parts.append("=== STDERR ===\n" + err_text)
+    (dest / "scenario.log").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
+
 def execute_scenario_subprocess(
     scenario: str,
     *,
@@ -851,6 +907,7 @@ def execute_scenario_subprocess(
 ) -> ScenarioResult:
     """Run one scenario in an isolated child process with a strict wall-clock timeout."""
     started = time.monotonic()
+    ws = Path(tempfile.mkdtemp(prefix=f"maca-nightly-{scenario}-"))
     with tempfile.NamedTemporaryFile(
         prefix=f"maca-nightly-{scenario}-", suffix=".json", delete=False
     ) as tmp:
@@ -863,6 +920,8 @@ def execute_scenario_subprocess(
         scenario,
         "--internal-result-file",
         str(result_file),
+        "--internal-workspace",
+        str(ws),
         "--scenarios-file",
         str(scenarios_file),
         "--family",
@@ -892,10 +951,14 @@ def execute_scenario_subprocess(
             timeout=scenario_timeout,
             check=False,
         )
+        _write_scenario_log(artifacts_dir, scenario, proc.stdout, proc.stderr)
         if result_file.is_file() and result_file.stat().st_size > 0:
             raw = json.loads(result_file.read_text(encoding="utf-8"))
             valid_fields = {f.name for f in dataclasses.fields(ScenarioResult)}
             return ScenarioResult(**{k: v for k, v in raw.items() if k in valid_fields})
+        _, total_tokens, verdict = _extract_metrics_from_task_dir(ws)
+        _, diff_stat = _git_changed_files(ws)
+        exported = _export_scenario_artifacts(ws, artifacts_dir, scenario, diff_stat)
         err_tail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}")[-1000:]
         return ScenarioResult(
             scenario=scenario,
@@ -903,15 +966,27 @@ def execute_scenario_subprocess(
             model=model,
             passed=False,
             duration_s=round(time.monotonic() - started, 2),
+            total_tokens=total_tokens,
+            reviewer_verdict=verdict,
+            workspace_dir=str(ws),
+            artifacts_dir=exported,
             error=f"Scenario subprocess exited {proc.returncode}: {err_tail}",
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        _write_scenario_log(artifacts_dir, scenario, exc.stdout, exc.stderr)
+        _, total_tokens, verdict = _extract_metrics_from_task_dir(ws)
+        _, diff_stat = _git_changed_files(ws)
+        exported = _export_scenario_artifacts(ws, artifacts_dir, scenario, diff_stat)
         return ScenarioResult(
             scenario=scenario,
             family=family,
             model=model,
             passed=False,
             duration_s=round(time.monotonic() - started, 2),
+            total_tokens=total_tokens,
+            reviewer_verdict=verdict,
+            workspace_dir=str(ws),
+            artifacts_dir=exported,
             error=f"Scenario timed out after {scenario_timeout:.0f}s",
         )
     finally:
@@ -919,6 +994,8 @@ def execute_scenario_subprocess(
             result_file.unlink(missing_ok=True)
         except OSError:
             pass
+        if not keep_workspace and ws.exists():
+            shutil.rmtree(ws, ignore_errors=True)
 
 
 def render_markdown_summary(results: Sequence[ScenarioResult], title: str = "") -> str:
@@ -1038,20 +1115,20 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--ollama-timeout",
         type=float,
-        default=float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "180")),
-        help="Per-request Ollama HTTP timeout in seconds (default: 180).",
+        default=float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "240")),
+        help="Per-request Ollama HTTP timeout in seconds (default: 240).",
     )
     parser.add_argument(
         "--scenario-timeout",
         type=float,
-        default=float(os.environ.get("MACA_NIGHTLY_SCENARIO_TIMEOUT", "360")),
-        help="Per-scenario wall-clock timeout in seconds (default: 360; 4 scenarios <= 24 min).",
+        default=float(os.environ.get("MACA_NIGHTLY_SCENARIO_TIMEOUT", "1800")),
+        help="Per-scenario wall-clock timeout in seconds (default: 1800).",
     )
     parser.add_argument(
         "--num-ctx",
         type=int,
-        default=int(os.environ.get("OLLAMA_NUM_CTX", "4096")),
-        help="Ollama context window (num_ctx) for nightly runs (default: 4096).",
+        default=int(os.environ.get("OLLAMA_NUM_CTX", "12288")),
+        help="Ollama context window (num_ctx) for nightly runs (default: 12288).",
     )
     parser.add_argument(
         "--artifacts-dir",
@@ -1083,6 +1160,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=None,
         help=argparse.SUPPRESS,
     )
+    parser.add_argument(
+        "--internal-workspace",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     return parser.parse_args(argv)
 
 
@@ -1094,6 +1176,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.internal_run_scenario:
         model_tag = select_nightly_model_for_family(args.family, explicit_model=args.model)
+        internal_ws = Path(args.internal_workspace).resolve() if args.internal_workspace else None
         res = execute_scenario_in_process(
             args.internal_run_scenario,
             family=args.family,
@@ -1101,6 +1184,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ollama_url=args.ollama_url,
             num_ctx=args.num_ctx,
             ollama_timeout=args.ollama_timeout,
+            workspace=internal_ws,
             artifacts_dir=artifacts_dir,
             keep_workspace=args.keep_workspace,
             scenarios_file=scenarios_file,

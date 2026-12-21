@@ -1,13 +1,14 @@
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional, cast
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
-from maca.schemas import SpecDAGInput, SpecDAGOutput
+from maca.schemas import SpecDAGInput, SpecDAGOutput, SubTaskSchema
 from maca.task_dag import (
     SubTask,
     TaskDAGCycleError,
     build_execution_order,
+    coalesce_same_file_subtasks,
     parse_spec_subtasks,
     render_subtasks_markdown,
     replace_implementation_tasks_section,
@@ -81,7 +82,11 @@ class SpecAgent(BaseAgent):
             "deterministic interfaces with no hidden global state).\n"
             "3. Before labeling ANY sub-task `COMPLEX` or `VERY_COMPLEX`, first check whether it can be decomposed "
             "into 2–3 smaller, single-file `SIMPLE` (or `MEDIUM`) sub-tasks connected via `[DEPENDS: ...]`.\n"
-            "4. Only keep `COMPLEX` / `VERY_COMPLEX` when splitting further would break an indivisible algorithm or invariant.\n\n"
+            "4. Only keep `COMPLEX` / `VERY_COMPLEX` when splitting further would break an indivisible algorithm or invariant.\n"
+            "5. Avoid over-fragmentation: consolidate tightly coupled edits to the same file or function into ONE sub-task "
+            "(do NOT split a single function's changes or one test file's test cases across multiple sequential sub-tasks targeting the same file).\n"
+            "6. NEVER emit no-op review/verify-only sub-tasks (e.g. 'review file X to confirm no changes needed') for files that require no code modifications — "
+            "every sub-task MUST create or modify code.\n\n"
             "Use this exact human-editable format for each sub-task (so the user can review/edit tags during approval):\n"
             "- **T1**: <short title> [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: path/to/file1]\n"
             "  <1-2 concise executable sentences referencing the exact interfaces/methods to implement>\n"
@@ -201,6 +206,39 @@ class SpecAgent(BaseAgent):
 
         return refined_raw
 
+    def coalesce_redundant_subtasks(self, spec: str) -> str:
+        """Deterministically merge adjacent DAG sub-tasks targeting the same single file."""
+        parsed = parse_spec_subtasks(spec)
+        if len(parsed) < 2:
+            return spec
+        coalesced = coalesce_same_file_subtasks(parsed)
+        if len(coalesced) >= len(parsed):
+            return spec
+        schemas = [
+            SubTaskSchema(
+                id=t.id,
+                title=t.title,
+                complexity=cast(
+                    Literal["SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"],
+                    t.complexity,
+                ),
+                depends_on=list(t.depends_on),
+                files=list(t.target_files),
+                description=t.description,
+            )
+            for t in coalesced
+        ]
+        rendered_md = render_subtasks_markdown(schemas)
+        candidate_spec = replace_implementation_tasks_section(spec, rendered_md)
+        re_parsed = parse_spec_subtasks(candidate_spec)
+        if not re_parsed:
+            return spec
+        try:
+            build_execution_order(re_parsed, allow_cycle_break=False)
+            return candidate_spec
+        except TaskDAGCycleError:
+            return spec
+
     def run(
         self,
         task_description: str,
@@ -226,6 +264,7 @@ class SpecAgent(BaseAgent):
         )
         spec = self._generate(prompt, system_instruction)
         spec = self.simplify_complex_subtasks(spec, task_description)
+        spec = self.coalesce_redundant_subtasks(spec)
         self.record_research_outcome(
             research_trace,
             spec,

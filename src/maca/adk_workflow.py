@@ -1289,7 +1289,24 @@ def verify_completion_node(ctx: Context):
             )
         _save_task_context(ctx, tc)
 
-        if is_done or attempt >= max_attempts - 1:
+        stagnant_limit = 3
+        feedback_sig = "" if is_done else _failure_output_signature(feedback)
+        prev_sig = str(ctx.state.get("verify_last_sig") or "")
+        stagnant_count = 0
+        if not is_done and feedback_sig:
+            stagnant_count = (
+                int(ctx.state.get("verify_stagnant_count", 0)) + 1
+                if feedback_sig == prev_sig
+                else 1
+            )
+            ctx.state["verify_last_sig"] = feedback_sig
+            ctx.state["verify_stagnant_count"] = stagnant_count
+        else:
+            ctx.state["verify_last_sig"] = ""
+            ctx.state["verify_stagnant_count"] = 0
+
+        hit_stagnant_limit = not is_done and stagnant_count >= stagnant_limit
+        if is_done or hit_stagnant_limit or attempt >= max_attempts - 1:
             if is_done:
                 console.print(
                     "[bold green]Coder confirmed all planned tasks are complete![/bold green]"
@@ -1298,9 +1315,12 @@ def verify_completion_node(ctx: Context):
                 console.print(
                     f"[bold red]Coder has NOT completed all steps. Feedback:[/bold red]\n{feedback}"
                 )
-                console.print(
-                    "[bold red]Reached maximum coder nudge attempts. Proceeding to review.[/bold red]"
+                reason = (
+                    f"Repeated identical verification failure {stagnant_count} times; advancing to QA triage."
+                    if hit_stagnant_limit
+                    else "Reached maximum coder nudge attempts. Proceeding to review."
                 )
+                console.print(f"[bold red]{reason}[/bold red]")
             store_updates: Dict[str, Any] = {
                 "stage": "coded",
                 "generated_files": list(generated_files.keys()),

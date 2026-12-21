@@ -324,6 +324,25 @@ def _run_isolated_command(
     src_dir = cwd / "src"
     if src_dir.is_dir():
         extra_paths.insert(0, str(src_dir))
+    try:
+        for child in sorted(cwd.iterdir()):
+            if (
+                not child.is_dir()
+                or child.name.startswith(".")
+                or child.name in _SKIP_COPY_DIRS
+                or child.name in {"src", "tests", "test"}
+            ):
+                continue
+            has_nested_layout = (
+                (child / "tests").is_dir() or (child / "test").is_dir() or (child / "src").is_dir()
+            )
+            if has_nested_layout:
+                nested_src = child / "src"
+                if nested_src.is_dir():
+                    extra_paths.append(str(nested_src))
+                extra_paths.append(str(child))
+    except OSError:
+        pass
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([existing_pp] if existing_pp else []))
 
@@ -991,9 +1010,25 @@ def _uses_pytest_project(sandbox_dir: Path) -> bool:
     pyproject = sandbox_dir / "pyproject.toml"
     if pyproject.is_file():
         try:
-            return "pytest" in pyproject.read_text(encoding="utf-8", errors="replace").lower()
+            if "pytest" in pyproject.read_text(encoding="utf-8", errors="replace").lower():
+                return True
         except OSError:
-            return False
+            pass
+    pytest_import_re = re.compile(r"^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)", re.M)
+    for py_path in sandbox_dir.rglob("*.py"):
+        try:
+            rel = py_path.relative_to(sandbox_dir).as_posix()
+        except ValueError:
+            continue
+        if any(part in _SKIP_COPY_DIRS for part in py_path.relative_to(sandbox_dir).parts):
+            continue
+        if not is_test_file_path(rel):
+            continue
+        try:
+            if pytest_import_re.search(py_path.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
     return False
 
 

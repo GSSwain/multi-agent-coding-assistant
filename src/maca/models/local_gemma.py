@@ -81,6 +81,74 @@ class _GenerateRequestState:
     retries: List[Dict[str, Any]] = field(default_factory=list)
 
 
+class _OllamaRepetitionLoopError(RuntimeError):
+    """Raised when a streaming Ollama response enters a degenerate repetition loop."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_text: str,
+        metrics: Dict[str, Any],
+        thinking_parts: List[str],
+    ):
+        super().__init__(message)
+        self.partial_text = partial_text
+        self.metrics = metrics
+        self.thinking_parts = thinking_parts
+
+
+def _detect_repetition_loop(text: str) -> bool:
+    """Return True when ``text`` ends with a degenerate multi-line or substring loop."""
+    if len(text) < 600:
+        return False
+
+    tail = text[-900:]
+
+    # 1. Identical non-trivial line repeated consecutively or dominating the tail
+    lines = [ln.strip() for ln in tail.splitlines() if len(ln.strip()) >= 12]
+    if len(lines) >= 8:
+        recent = lines[-14:]
+        last = recent[-1]
+        if any(ch.isalnum() for ch in last):
+            if len(recent) >= 8 and all(ln == last for ln in recent[-8:]):
+                return True
+            if recent.count(last) >= 10:
+                return True
+
+    # 2. Exact substring block (20..120 chars) repeated >= 6 times consecutively at tail
+    for period in range(20, 121):
+        span = period * 6
+        if len(tail) < span:
+            break
+        unit = tail[-period:]
+        if not unit.strip() or not any(ch.isalnum() for ch in unit):
+            continue
+        if tail.endswith(unit * 6):
+            return True
+
+    return False
+
+
+def _trim_repetition_tail(text: str) -> str:
+    """Collapse trailing repeated blocks/lines down to a single clean occurrence."""
+    if not text:
+        return ""
+    for period in range(20, 121):
+        unit = text[-period:]
+        if len(text) < period * 3 or not unit.strip():
+            continue
+        if text.endswith(unit * 3):
+            trimmed = text
+            while trimmed.endswith(unit * 2):
+                trimmed = trimmed[:-period]
+            return trimmed.rstrip()
+    lines = text.splitlines()
+    while len(lines) >= 3 and lines[-1].strip() and lines[-1].strip() == lines[-2].strip():
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
 def _is_timeout_error(err: Exception, *, check_message: bool = False) -> bool:
     """Return True when ``err`` represents a socket, urllib, or stream read timeout."""
     if isinstance(err, TimeoutError):
@@ -214,6 +282,8 @@ def _read_ollama_generate_response_with_metrics(
     fp = getattr(response, "fp", None)
     raw_sock = getattr(fp, "raw", None)
     sock = getattr(raw_sock, "_sock", None) if raw_sock is not None else None
+    chunk_count = 0
+    total_chars = 0
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -236,8 +306,22 @@ def _read_ollama_generate_response_with_metrics(
         chunk = json.loads(line)
         if not isinstance(chunk, dict):
             continue
-        if _consume_chunk(chunk, parts):
+        piece = chunk.get("response", "")
+        if piece:
+            total_chars += len(str(piece))
+        chunk_count += 1
+        done = _consume_chunk(chunk, parts)
+        if done:
             break
+        if total_chars >= 600 and chunk_count % 24 == 0:
+            window = "".join(parts[-200:])
+            if _detect_repetition_loop(window):
+                raise _OllamaRepetitionLoopError(
+                    "Detected degenerate repetition loop in Ollama stream",
+                    partial_text="".join(parts),
+                    metrics=last_metrics,
+                    thinking_parts=thinking_parts,
+                )
     return "".join(parts), last_metrics, thinking_parts
 
 
@@ -393,6 +477,12 @@ class LocalOllamaClient:
         options: Dict[str, Any] = {"temperature": config.resolve_llm_temperature(temperature)}
         if config.OLLAMA_NUM_CTX > 0:
             options["num_ctx"] = config.OLLAMA_NUM_CTX
+        repeat_penalty = float(getattr(config, "OLLAMA_REPEAT_PENALTY", 1.1) or 1.0)
+        if repeat_penalty > 1.0:
+            options["repeat_penalty"] = round(repeat_penalty, 3)
+        num_predict = int(getattr(config, "OLLAMA_NUM_PREDICT", 0) or 0)
+        if num_predict > 0:
+            options["num_predict"] = num_predict
         payload["options"] = options
         return payload
 
@@ -525,6 +615,41 @@ class LocalOllamaClient:
                 text, metrics, thinking_parts = self._post_with_400_fallback(
                     payload, timeout_seconds, state
                 )
+            except _OllamaRepetitionLoopError as loop_err:
+                # Break degenerate greedy repetition loops early and retry once with
+                # higher repeat_penalty and slightly warmer sampling temperature.
+                prev_opts = dict(payload.get("options") or {})
+                prev_rp = float(prev_opts.get("repeat_penalty", 1.1) or 1.1)
+                prev_temp = float(prev_opts.get("temperature", 0.1) or 0.1)
+                new_rp = round(min(1.5, max(1.18, prev_rp + 0.08)), 3)
+                new_temp = round(max(0.25, prev_temp), 3)
+                logger.warning(
+                    "Repetition loop detected from Ollama (%s); retrying with repeat_penalty=%.2f, temperature=%.2f",
+                    self.model,
+                    new_rp,
+                    new_temp,
+                )
+                state.retries.append(
+                    {
+                        "reason": "repetition_loop_retry",
+                        "from_repeat_penalty": prev_rp,
+                        "to_repeat_penalty": new_rp,
+                        "duration_seconds": round(time.monotonic() - t_attempt, 3),
+                    }
+                )
+                prev_opts["repeat_penalty"] = new_rp
+                prev_opts["temperature"] = new_temp
+                payload["options"] = prev_opts
+                try:
+                    text, metrics, thinking_parts = self._post_generate_with_metrics(
+                        payload, state.timeout
+                    )
+                except _OllamaRepetitionLoopError as second_loop_err:
+                    text = _trim_repetition_tail(
+                        second_loop_err.partial_text or loop_err.partial_text
+                    )
+                    metrics = second_loop_err.metrics or loop_err.metrics
+                    thinking_parts = second_loop_err.thinking_parts or loop_err.thinking_parts
             except (TimeoutError, urllib.error.URLError) as err:
                 # Runaway thinking-token guard: if a thinking-ON call times out (and user didn't
                 # force a global OLLAMA_THINK override), retry once with think=False.

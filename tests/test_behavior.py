@@ -358,6 +358,30 @@ class BehaviorTests(unittest.TestCase):
         task, model, is_cmd = parse_interactive_command("implement a custom tokenizer", parser)
         self.assertFalse(is_cmd)
 
+    def test_parse_files_normalizes_leading_slash_case_and_fence_tags(self):
+        from maca.agents.coder import SimpleCoderAgent
+
+        agent = SimpleCoderAgent("SimpleCoder", mock.MagicMock())
+        raw = (
+            "[file: /src/calc.py]\n"
+            "```python:src/calc.py\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+            "```\n\n"
+            "[FILE: ./tests/test_calc.py]\n"
+            "```python\n"
+            "import unittest\n"
+            "```\n"
+        )
+        parsed = agent.parse_files(raw)
+        self.assertIn("src/calc.py", parsed)
+        self.assertIn("tests/test_calc.py", parsed)
+        self.assertNotIn("/src/calc.py", parsed)
+
+        fallback_raw = "### File: /pkg/helper.cpp\n```c++\nint f() { return 1; }\n```\n"
+        parsed_fb = agent.parse_files(fallback_raw)
+        self.assertEqual(parsed_fb, {"pkg/helper.cpp": "int f() { return 1; }"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -344,7 +344,11 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertEqual(res, "ok")
             self.assertEqual(
                 captured_payloads[-1]["options"],
-                {"num_ctx": 32768, "temperature": config.LLM_TEMPERATURE},
+                {
+                    "num_ctx": 32768,
+                    "temperature": config.LLM_TEMPERATURE,
+                    "repeat_penalty": config.OLLAMA_REPEAT_PENALTY,
+                },
             )
 
             config.OLLAMA_NUM_CTX = 0
@@ -385,6 +389,73 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertEqual(res_remote, "proxied_response")
             mock_build.assert_not_called()
             mock_open.assert_called_once_with(req_remote, timeout=3)
+
+    def test_ollama_repetition_loop_detector_and_auto_retry(self):
+        import io
+
+        from maca.models.local_gemma import (
+            LocalGemmaClient,
+            _detect_repetition_loop,
+            _trim_repetition_tail,
+        )
+
+        normal_code = (
+            "def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n\n" * 10
+        )
+        # Distinct lines shouldn't trigger false positives
+        distinct_code = "\n".join(f"def helper_{i}(x): return x + {i}" for i in range(40))
+        self.assertFalse(_detect_repetition_loop(distinct_code))
+
+        # Repeated line loop triggers cleanly and trims back
+        looped = "def ok():\n    return 1\n" + ("# repeating comment line here\n" * 30)
+        self.assertTrue(_detect_repetition_loop(looped))
+        self.assertLess(len(_trim_repetition_tail(looped)), len(looped))
+        self.assertTrue(_detect_repetition_loop(normal_code))
+
+        # End-to-end client retry on streaming repetition loop
+        sent_options = []
+        attempt = {"n": 0}
+
+        class _FakeStreamResp:
+            def __init__(self, lines):
+                self._buf = io.BytesIO("".join(lines).encode("utf-8"))
+
+            def readline(self):
+                return self._buf.readline()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_open(req, timeout=30.0):
+            body = json.loads(req.data.decode("utf-8"))
+            sent_options.append(body["options"])
+            attempt["n"] += 1
+            if attempt["n"] == 1:
+                chunks = [
+                    json.dumps({"response": "# repeating loop line forever\n", "done": False})
+                    + "\n"
+                    for _ in range(48)
+                ]
+                return _FakeStreamResp(chunks)
+            return _FakeStreamResp([json.dumps({"response": "clean answer", "done": True}) + "\n"])
+
+        client = LocalGemmaClient(model="qwen2.5-coder:3b-instruct-q4_K_M")
+        old_np = config.OLLAMA_NUM_PREDICT
+        try:
+            config.OLLAMA_NUM_PREDICT = 1024
+            with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=_fake_open):
+                out = client.generate("Write code", "Sys", think=False)
+        finally:
+            config.OLLAMA_NUM_PREDICT = old_np
+
+        self.assertEqual(out, "clean answer")
+        self.assertEqual(len(sent_options), 2)
+        self.assertEqual(sent_options[0]["num_predict"], 1024)
+        self.assertGreater(sent_options[1]["repeat_penalty"], sent_options[0]["repeat_penalty"])
+        self.assertGreaterEqual(sent_options[1]["temperature"], 0.25)
 
 
 class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
