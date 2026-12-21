@@ -2,6 +2,7 @@ import time
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
+from maca.model_knowledge import format_model_backend
 from maca.models.adk_bridge import run_adk_structured_agent
 from maca.models.local_gemma import LocalGemmaClient
 from maca.models.usage import extract_client_usage
@@ -102,9 +103,11 @@ class ComplexityEvaluator:
                 response_text=raw_response,
             )
             model_name = str(getattr(self.gemma_client, "model", "gemma"))
+            backend_label = format_model_backend(self.gemma_client)
             record_usage_on_current_span(
                 agent="ComplexityEvaluator",
                 model=model_name,
+                model_backend=backend_label,
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
                 thinking_tokens=usage.thinking_tokens,
@@ -118,6 +121,7 @@ class ComplexityEvaluator:
                     agent="ComplexityEvaluator",
                     model=model_name,
                     provider=type(self.gemma_client).__name__,
+                    model_backend=backend_label,
                     duration_seconds=elapsed,
                     thinking_level=think_level
                     if isinstance(self.gemma_client, LocalGemmaClient)

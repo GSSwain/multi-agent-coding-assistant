@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
+from maca.model_knowledge import format_model_backend
 from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
@@ -76,6 +77,10 @@ class BaseAgent(abc.ABC):
         cls_name = type(self.model_client).__name__.lower()
         return "localgemma" in cls_name or "ollama" in cls_name
 
+    def model_backend_label(self) -> str:
+        """Return a descriptive trace backend label such as ``local (gemma4:26b-a4b-it-q8_0)``."""
+        return format_model_backend(self.model_client, is_local_override=self.is_local_model())
+
     def should_consult_researcher(self, force: bool = False) -> bool:
         """Determine whether this agent should consult ResearcherAgent point-to-point.
 
@@ -129,7 +134,7 @@ class BaseAgent(abc.ABC):
                 stage=stage,
                 context_summary=context_summary,
                 task_name=task_name,
-                model_backend="local" if self.is_local_model() else "cloud",
+                model_backend=self.model_backend_label(),
             )
         except Exception as exc:
             logger.warning(
@@ -334,6 +339,7 @@ class BaseAgent(abc.ABC):
             or getattr(self.model_client, "model_name", None)
             or type(self.model_client).__name__
         )
+        backend_label = self.model_backend_label()
         budget = self.last_budget_result
         in_est = budget.estimated_input_tokens if budget is not None else None
         in_tok = usage.input_tokens if usage is not None else (in_est or 0)
@@ -346,6 +352,7 @@ class BaseAgent(abc.ABC):
         record_usage_on_current_span(
             agent=self.name,
             model=client_model,
+            model_backend=backend_label,
             input_tokens=in_tok,
             output_tokens=out_tok,
             thinking_tokens=think_tok,
@@ -362,6 +369,7 @@ class BaseAgent(abc.ABC):
             agent=self.name,
             model=client_model,
             provider=type(self.model_client).__name__,
+            model_backend=backend_label,
             duration_seconds=duration_seconds,
             thinking_level=(
                 resolved_think if isinstance(self.model_client, LocalGemmaClient) else None

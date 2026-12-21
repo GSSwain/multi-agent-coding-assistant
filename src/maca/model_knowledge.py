@@ -131,6 +131,32 @@ def get_client_model_info(model_client: Any) -> Tuple[str, Optional[date], bool]
     return model_id, cutoff, is_local
 
 
+def format_model_backend(model_client: Any, *, is_local_override: Optional[bool] = None) -> str:
+    """Format a trace-friendly backend label with concrete model ID.
+
+    Examples:
+        - ``local (gemma4:26b-a4b-it-q8_0)``
+        - ``local (qwen4:35b-a3b)``
+        - ``cloud (gemini-2.5-pro)``
+        - ``local`` / ``cloud`` when the client exposes no concrete model ID
+    """
+    if model_client is None:
+        return "unknown"
+
+    model_id, _, detected_local = get_client_model_info(model_client)
+    is_local = detected_local if is_local_override is None else bool(is_local_override)
+    backend = "local" if is_local else "cloud"
+
+    raw_model = str(
+        getattr(model_client, "model", None) or getattr(model_client, "model_name", None) or ""
+    ).strip()
+    if raw_model:
+        return f"{backend} ({raw_model})"
+    if model_id and model_id.lower() not in ("unknown", type(model_client).__name__.lower()):
+        return f"{backend} ({model_id})"
+    return backend
+
+
 @dataclass(frozen=True)
 class ModelCoverageReport:
     """Result of comparing active model training cutoff against technology versions in context."""

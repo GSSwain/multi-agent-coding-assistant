@@ -219,6 +219,7 @@ class TaskContext:
         model: str,
         provider: str,
         duration_seconds: float,
+        model_backend: Optional[str] = None,
         thinking_level: Any = None,
         temperature: Optional[float] = None,
         complexity: Optional[str] = None,
@@ -257,6 +258,12 @@ class TaskContext:
         )
         eff_source = usage_source if usage_source in ("provider", "estimated") else "estimated"
         eff_stage = stage or get_active_workflow_stage() or infer_workflow_stage(agent, phase or "")
+        eff_backend = (model_backend or "").strip()
+        if not eff_backend:
+            prov_l = (provider or "").lower()
+            is_local_prov = "localgemma" in prov_l or "localllm" in prov_l or "ollama" in prov_l
+            base_backend = "local" if is_local_prov else "cloud"
+            eff_backend = f"{base_backend} ({model})" if model else base_backend
         record: Dict[str, Any] = {
             "call_index": len(self.model_calls) + 1,
             "agent": agent,
@@ -265,6 +272,7 @@ class TaskContext:
             "phase": phase or "",
             "complexity": complexity or "",
             "provider": provider,
+            "model_backend": eff_backend,
             "model": model,
             "thinking_level": thinking_level,
             "temperature": temperature,

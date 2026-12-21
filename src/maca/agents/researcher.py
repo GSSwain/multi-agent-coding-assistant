@@ -48,6 +48,7 @@ from maca.knowledge_store import (
 )
 from maca.model_knowledge import (
     evaluate_model_tech_coverage,
+    format_model_backend,
     get_build_system_requirements,
     get_client_model_info,
 )
@@ -847,7 +848,7 @@ class ResearcherAgent(BaseAgent):
         trace = A2AResearchTrace.create(
             caller_agent=caller_agent,
             stage="bootstrap",
-            model_backend="local" if self.is_local_model() else "cloud",
+            model_backend=self.model_backend_label(),
             query=f"Bootstrap global knowledge lookup & latest recommendations: {task_description}",
             tech_stack={"project_type": "greenfield", "technologies": ", ".join(expanded)},
             sources=official_sources,
@@ -1111,7 +1112,7 @@ class ResearcherAgent(BaseAgent):
             trace = A2AResearchTrace.create(
                 caller_agent="PlanningStage",
                 stage="compatibility_check",
-                model_backend="local" if is_local else "cloud",
+                model_backend=format_model_backend(active_client),
                 query=f"Verify version compatibility & compatible build tool ({checked_via}): {bootstrap_config}",
                 tech_stack={k: str(v) for k, v in bootstrap_config.items()},
                 sources=sources,
@@ -1296,7 +1297,7 @@ class ResearcherAgent(BaseAgent):
             trace = A2AResearchTrace.create(
                 caller_agent="PlanningStage",
                 stage="brownfield_discovery",
-                model_backend="local" if is_local else "cloud",
+                model_backend=format_model_backend(active_client),
                 query=(
                     "Brownfield tech-stack discovery & model cutoff check: "
                     + ", ".join(
@@ -1586,11 +1587,10 @@ class ResearcherAgent(BaseAgent):
         if not verdict.conclusive:
             verdict.ruling = "INCONCLUSIVE"
 
-        _, _, is_local_arb = get_client_model_info(self.model_client)
         trace = A2AResearchTrace.create(
             caller_agent="ReviewRebuttal",
             stage="review_arbitration",
-            model_backend="local" if is_local_arb else "cloud",
+            model_backend=format_model_backend(self.model_client),
             query=f"Arbitrate review dispute on {topic}: {finding}",
             tech_stack=tech_stack,
             sources=sources,
