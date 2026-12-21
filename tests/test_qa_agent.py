@@ -133,6 +133,58 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.tests_run, 1)
             self.assertEqual(res.errors, 0)
 
+    def test_uses_pytest_project_detects_pytest_import_without_config_file(self):
+        from maca.test_runner import _uses_pytest_project
+
+        with tempfile.TemporaryDirectory(prefix="maca-pytest-import-") as tmpdir:
+            tests_dir = Path(tmpdir) / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_multiply.py").write_text(
+                "import pytest\n\ndef test_mul():\n    assert 3 * 4 == 12\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(_uses_pytest_project(Path(tmpdir)))
+
+    def test_verify_completion_exits_early_on_stagnant_identical_failures(self):
+        from types import SimpleNamespace
+
+        from maca.adk_workflow import verify_completion_node
+
+        with tempfile.TemporaryDirectory(prefix="maca-stagnant-verify-") as tmpdir:
+            orch = Orchestrator(repo_path=tmpdir)
+            ctx = SimpleNamespace(state={})
+            ctx.state["task"] = "Implement clamp"
+            ctx.state["task_name"] = "implement-clamp"
+            ctx.state["spec"] = "Implement clamp"
+            ctx.state["generated_files"] = {"math_utils.py": "def clamp(v, lo, hi): return v\n"}
+            ctx.state["max_nudge_attempts"] = 10
+            ctx.state["verify_attempt"] = 2
+            ctx.state["verify_last_sig"] = "AssertionError: assert -5 == -10"
+            ctx.state["verify_stagnant_count"] = 2
+
+            repeated_feedback = (
+                "NO - Automated unit tests FAILED:\nAssertionError: assert -5 == -10"
+            )
+            with (
+                mock.patch("maca.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "maca.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("maca.adk_workflow._save_task_context"),
+                mock.patch("maca.adk_workflow._sync_checkpoint"),
+                mock.patch("maca.adk_workflow._update_store"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, repeated_feedback)
+                ):
+                    events = list(verify_completion_node._unwrapped_func(ctx))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].actions.route, "done")
+            self.assertEqual(events[0].output["stage"], "verify_max_reached")
+            self.assertEqual(ctx.state["verify_stagnant_count"], 3)
+
     def test_timeout_kills_hung_test_process_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="maca-runner-timeout-") as tmpdir:
             files = {

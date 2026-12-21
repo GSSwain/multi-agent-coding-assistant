@@ -1,13 +1,14 @@
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional, cast
 
 from maca.agents.base import BaseAgent
 from maca.research_trace import format_research_context
-from maca.schemas import SpecDAGInput, SpecDAGOutput
+from maca.schemas import SpecDAGInput, SpecDAGOutput, SubTaskSchema
 from maca.task_dag import (
     SubTask,
     TaskDAGCycleError,
     build_execution_order,
+    coalesce_same_file_subtasks,
     parse_spec_subtasks,
     render_subtasks_markdown,
     replace_implementation_tasks_section,
@@ -205,6 +206,39 @@ class SpecAgent(BaseAgent):
 
         return refined_raw
 
+    def coalesce_redundant_subtasks(self, spec: str) -> str:
+        """Deterministically merge adjacent DAG sub-tasks targeting the same single file."""
+        parsed = parse_spec_subtasks(spec)
+        if len(parsed) < 2:
+            return spec
+        coalesced = coalesce_same_file_subtasks(parsed)
+        if len(coalesced) >= len(parsed):
+            return spec
+        schemas = [
+            SubTaskSchema(
+                id=t.id,
+                title=t.title,
+                complexity=cast(
+                    Literal["SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"],
+                    t.complexity,
+                ),
+                depends_on=list(t.depends_on),
+                files=list(t.target_files),
+                description=t.description,
+            )
+            for t in coalesced
+        ]
+        rendered_md = render_subtasks_markdown(schemas)
+        candidate_spec = replace_implementation_tasks_section(spec, rendered_md)
+        re_parsed = parse_spec_subtasks(candidate_spec)
+        if not re_parsed:
+            return spec
+        try:
+            build_execution_order(re_parsed, allow_cycle_break=False)
+            return candidate_spec
+        except TaskDAGCycleError:
+            return spec
+
     def run(
         self,
         task_description: str,
@@ -230,6 +264,7 @@ class SpecAgent(BaseAgent):
         )
         spec = self._generate(prompt, system_instruction)
         spec = self.simplify_complex_subtasks(spec, task_description)
+        spec = self.coalesce_redundant_subtasks(spec)
         self.record_research_outcome(
             research_trace,
             spec,
