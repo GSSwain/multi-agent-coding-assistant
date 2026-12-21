@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 import httpx
 
 from maca import maca_config as config
+from maca.security.injection import sanitize_untrusted_text
 
 # Strict allowlist of official vendor documentation and primary package registries.
 AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
@@ -715,6 +716,7 @@ class WebAccessTool:
         parsed_title, markdown = convert_bytes_to_markdown(
             raw_bytes, url=final_url, content_type=content_type
         )
+        markdown, _ = sanitize_untrusted_text(markdown)
         if max_chars > 0 and len(markdown) > max_chars:
             markdown = markdown[:max_chars].rstrip() + "\n\n[... truncated ...]"
         domain = (urllib.parse.urlparse(final_url).hostname or "").lower()

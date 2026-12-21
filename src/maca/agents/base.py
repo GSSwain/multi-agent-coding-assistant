@@ -20,6 +20,9 @@ from maca.research_trace import (
     evaluate_research_fruitfulness,
     update_research_trace_outcome,
 )
+from maca.security.guardrails import load_consumption_budget_from_env
+from maca.security.injection import UNTRUSTED_DATA_POLICY
+from maca.security.redaction import redact_secrets
 from maca.tech_skills import has_detected_skill, render_skill_instructions
 from maca.telemetry import record_usage_on_current_span
 from maca.thinking_policy import ThinkingLevel, resolve_thinking_level
@@ -44,13 +47,14 @@ ANTI_HALLUCINATION_DIRECTIVE = (
 
 
 def apply_grounding_policy(system_instruction: str) -> str:
-    """Append the shared anti-hallucination and ask-for-help policy to an agent system prompt."""
+    """Append the shared anti-hallucination and untrusted-data hierarchy policy to system prompts."""
     base = (system_instruction or "").rstrip()
-    if "STRICT GROUNDING & HONESTY POLICY:" in base:
-        return base
-    if not base:
-        return ANTI_HALLUCINATION_DIRECTIVE
-    return f"{base}\n\n{ANTI_HALLUCINATION_DIRECTIVE}"
+    parts: List[str] = [base] if base else []
+    if "STRICT GROUNDING & HONESTY POLICY:" not in base:
+        parts.append(ANTI_HALLUCINATION_DIRECTIVE)
+    if "SECURITY INSTRUCTION HIERARCHY:" not in base:
+        parts.append(UNTRUSTED_DATA_POLICY)
+    return "\n\n".join(parts)
 
 
 class BaseAgent(abc.ABC):
@@ -402,10 +406,29 @@ class BaseAgent(abc.ABC):
         attempt: int,
         invoke: Callable[[str, str, Optional[ThinkingLevel]], _TResult],
     ) -> _TResult:
-        """Apply token budgeting, resolve thinking level, invoke ``invoke``, and record telemetry."""
+        """Apply token budgeting, security checks, resolve thinking level, invoke, and record telemetry."""
+        # OWASP LLM06:2026 — enforce configurable per-task token/duration consumption caps.
+        budget = load_consumption_budget_from_env()
+        if budget.max_tokens > 0 or budget.max_duration_seconds > 0:
+            active_ctx = get_active_task_context()
+            if active_ctx is not None:
+                stats = (
+                    active_ctx.execution_stats
+                    if isinstance(active_ctx.execution_stats, dict)
+                    else {}
+                )
+                budget.check(
+                    total_tokens=int(stats.get("total_tokens") or 0),
+                    elapsed_seconds=float(stats.get("total_wall_duration_seconds") or 0.0),
+                )
+
         final_prompt, final_system, max_context_tokens = self._apply_token_budget(
             prompt, system_instruction
         )
+        # OWASP LLM02:2026 — scrub accidental secrets before sending prompts to remote cloud LLMs.
+        if not isinstance(self.model_client, LocalGemmaClient):
+            final_prompt, _ = redact_secrets(final_prompt)
+            final_system, _ = redact_secrets(final_system)
         resolved_think = resolve_thinking_level(
             self.name,
             complexity=complexity,

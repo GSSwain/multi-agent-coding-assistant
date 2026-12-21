@@ -22,6 +22,7 @@ from maca.schemas import (
     CodebaseExploreTurnInput,
     CodebaseExploreTurnOutput,
 )
+from maca.security.redaction import is_sensitive_secret_path
 from maca.test_runner import is_test_file_path
 from maca.workspace import WorkspaceManager
 
@@ -203,6 +204,8 @@ def build_directory_tree(repo_files: Sequence[str], max_dirs: int = 60) -> str:
 def _is_searchable_text_file(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/").lstrip("/")
     if norm.startswith(".maca/") or "/.maca/" in norm:
+        return False
+    if is_sensitive_secret_path(norm):
         return False
     ext = os.path.splitext(norm)[1].lower()
     if ext in _BINARY_EXTENSIONS:

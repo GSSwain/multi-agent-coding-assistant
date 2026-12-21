@@ -6,6 +6,9 @@ import shutil
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from maca.security.guardrails import validate_safe_output_path
+from maca.security.redaction import is_sensitive_secret_path, redact_secrets, redact_structure
+
 
 class WorkspaceManager:
     """Manages workspace file interactions, repository exploration, diff line block tracking,
@@ -131,7 +134,10 @@ class WorkspaceManager:
             for file in sorted(files):
                 if not file.startswith("."):
                     rel_path = os.path.relpath(os.path.join(root, file), self.repo_path)
-                    files_list.append(rel_path.replace("\\", "/"))
+                    norm_rel = rel_path.replace("\\", "/")
+                    if is_sensitive_secret_path(norm_rel):
+                        continue
+                    files_list.append(norm_rel)
         return files_list
 
     def read_file(self, rel_path: str) -> str:
@@ -144,6 +150,8 @@ class WorkspaceManager:
             return f"Error: Path {rel_path} escapes repository root {self.repo_path}"
         clean_rel = os.path.relpath(abs_path, self.repo_path).replace("\\", "/")
         is_maca_internal = clean_rel == ".maca" or clean_rel.startswith(".maca/")
+        if not is_maca_internal and is_sensitive_secret_path(clean_rel):
+            return f"Error: Access blocked for sensitive secret file: {rel_path}"
         if not is_maca_internal and not self.is_path_under_allowed_directory(prepared):
             return f"Error: Path {rel_path} is outside allowed directory {self.allowed_directory}"
         try:
@@ -294,6 +302,12 @@ class WorkspaceManager:
         abs_path = os.path.abspath(os.path.join(self.repo_path, prepared))
         if not self.is_path_safe(abs_path):
             return f"Error: Path {rel_path} escapes repository root {self.repo_path}"
+        clean_rel = os.path.relpath(abs_path, self.repo_path).replace("\\", "/")
+        is_maca_internal = clean_rel == ".maca" or clean_rel.startswith(".maca/")
+        if not is_maca_internal:
+            ok, reason = validate_safe_output_path(clean_rel)
+            if not ok:
+                return f"Error: Write blocked ({reason})"
         try:
             os.makedirs(os.path.dirname(abs_path), exist_ok=True)
             with open(abs_path, "w", encoding="utf-8") as f:
@@ -704,9 +718,12 @@ class WorkspaceManager:
             if isinstance(ctx_payload.get("attempt_history"), list):
                 task_data["attempt_history"] = ctx_payload["attempt_history"]
 
+        # Redact any accidental secrets before persisting task metadata (OWASP LLM02:2026).
+        safe_task_data = redact_structure(task_data)
+
         # Write JSON meta file
         with open(meta_file, "w", encoding="utf-8") as f:
-            json.dump(task_data, f, indent=2)
+            json.dump(safe_task_data, f, indent=2)
 
         # Write human-readable progress markdown
         md_lines = [
@@ -745,8 +762,9 @@ class WorkspaceManager:
         ):
             md_lines.extend(self._format_execution_summary_markdown(exec_stats))
 
+        safe_progress_md, _ = redact_secrets("\n".join(md_lines) + "\n")
         with open(progress_md_file, "w", encoding="utf-8") as f:
-            f.write("\n".join(md_lines) + "\n")
+            f.write(safe_progress_md)
 
         return meta_file
 

@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from maca.security.injection import sanitize_terminal_output
+
 _SKIP_COPY_DIRS = frozenset(
     {
         ".git",
@@ -343,7 +345,12 @@ def _run_isolated_command(
     proc = subprocess.Popen(list(cmd), **popen_kwargs)
     try:
         stdout, stderr = proc.communicate(timeout=timeout_seconds)
-        return int(proc.returncode or 0), stdout or "", stderr or "", False
+        return (
+            int(proc.returncode or 0),
+            sanitize_terminal_output(stdout or ""),
+            sanitize_terminal_output(stderr or ""),
+            False,
+        )
     except subprocess.TimeoutExpired:
         _kill_process_tree(proc)
         try:
@@ -352,7 +359,12 @@ def _run_isolated_command(
             stdout, stderr = "", ""
         timeout_msg = f"Command timed out after {timeout_seconds:.0f}s: {' '.join(cmd)}"
         merged_err = f"{stderr}\n{timeout_msg}".strip() if stderr else timeout_msg
-        return 124, stdout or "", merged_err, True
+        return (
+            124,
+            sanitize_terminal_output(stdout or ""),
+            sanitize_terminal_output(merged_err),
+            True,
+        )
     except BaseException:
         _kill_process_tree(proc)
         raise
