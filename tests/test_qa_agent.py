@@ -114,6 +114,25 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.failures, 0)
             self.assertEqual(res.errors, 0)
 
+    def test_nested_python_project_subdir_is_added_to_pythonpath(self):
+        """Regression test: `my_python_project/greeting.py` + `my_python_project/tests/test_greeting.py`
+        importing `from greeting import greet` must pass without ModuleNotFoundError."""
+        with tempfile.TemporaryDirectory(prefix="maca-runner-nested-") as tmpdir:
+            files = {
+                "my_python_project/greeting.py": "def greet(name: str) -> str:\n    return f'Hello, {name}'\n",
+                "my_python_project/tests/test_greeting.py": (
+                    "import unittest\n"
+                    "from greeting import greet\n\n"
+                    "class TestGreeting(unittest.TestCase):\n"
+                    "    def test_greet(self):\n"
+                    "        self.assertEqual(greet('MACA'), 'Hello, MACA')\n"
+                ),
+            }
+            res = run_build_and_tests(tmpdir, files, require_tests_run=True)
+            self.assertTrue(res.passed, res.summary + "\n" + res.stderr)
+            self.assertEqual(res.tests_run, 1)
+            self.assertEqual(res.errors, 0)
+
     def test_timeout_kills_hung_test_process_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="maca-runner-timeout-") as tmpdir:
             files = {

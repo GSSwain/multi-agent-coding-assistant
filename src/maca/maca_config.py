@@ -122,6 +122,21 @@ OLLAMA_ADAPTIVE_THINKING: bool = os.environ.get(
     "MACA_ADAPTIVE_THINKING", "true"
 ).strip().lower() not in ("0", "false", "no", "off")
 
+# Anti-repetition & max output token guardrails for local Ollama models
+try:
+    _raw_rp = float(os.environ.get("OLLAMA_REPEAT_PENALTY", "1.1").strip() or "1.1")
+    OLLAMA_REPEAT_PENALTY: float = (
+        1.1 if math.isnan(_raw_rp) or math.isinf(_raw_rp) else max(1.0, min(2.0, _raw_rp))
+    )
+except ValueError:
+    OLLAMA_REPEAT_PENALTY = 1.1
+
+try:
+    _raw_np = int(os.environ.get("OLLAMA_NUM_PREDICT", "0").strip() or "0")
+    OLLAMA_NUM_PREDICT: int = max(0, _raw_np)
+except ValueError:
+    OLLAMA_NUM_PREDICT = 0
+
 # Configurable timeouts (seconds) for local and cloud model API calls
 _raw_ollama_timeout = os.environ.get("OLLAMA_TIMEOUT_SECONDS", "").strip()
 OLLAMA_TIMEOUT_EXPLICIT: Optional[float] = None

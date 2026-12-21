@@ -117,6 +117,44 @@ class TestStageReview(unittest.TestCase):
             mock_coder.assert_called_once()
             mock_apply.assert_called_once()
 
+    def test_reviewer_normalizes_minor_only_findings_to_approved(self):
+        from maca.agents.reviewer import ReviewerAgent
+        from maca.schemas import ReviewFinding, ReviewOutput
+
+        minor_only = ReviewOutput(
+            approved=False,
+            summary="Code works; missing type hints.",
+            findings=[
+                ReviewFinding(
+                    severity="MINOR",
+                    file="src/math_utils.py",
+                    summary="Missing type hints",
+                    suggestion="Add type hints",
+                ),
+                ReviewFinding(
+                    severity="SUGGESTION",
+                    file="src/math_utils.py",
+                    summary="Add docstring example",
+                ),
+            ],
+        )
+        normalized = ReviewerAgent._normalize_review_approval(minor_only)
+        self.assertTrue(normalized.approved)
+
+        major_finding = ReviewOutput(
+            approved=False,
+            summary="Logic bug in clamp.",
+            findings=[
+                ReviewFinding(
+                    severity="MAJOR",
+                    file="src/math_utils.py",
+                    summary="Swapped low/high bounds",
+                )
+            ],
+        )
+        still_rejected = ReviewerAgent._normalize_review_approval(major_finding)
+        self.assertFalse(still_rejected.approved)
+
 
 if __name__ == "__main__":
     unittest.main()

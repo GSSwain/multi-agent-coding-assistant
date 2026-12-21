@@ -324,6 +324,25 @@ def _run_isolated_command(
     src_dir = cwd / "src"
     if src_dir.is_dir():
         extra_paths.insert(0, str(src_dir))
+    try:
+        for child in sorted(cwd.iterdir()):
+            if (
+                not child.is_dir()
+                or child.name.startswith(".")
+                or child.name in _SKIP_COPY_DIRS
+                or child.name in {"src", "tests", "test"}
+            ):
+                continue
+            has_nested_layout = (
+                (child / "tests").is_dir() or (child / "test").is_dir() or (child / "src").is_dir()
+            )
+            if has_nested_layout:
+                nested_src = child / "src"
+                if nested_src.is_dir():
+                    extra_paths.append(str(nested_src))
+                extra_paths.append(str(child))
+    except OSError:
+        pass
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([existing_pp] if existing_pp else []))
 

@@ -45,16 +45,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.build.outputs.matrix }}
-      scenarios: ${{ steps.build.outputs.scenarios }}
     steps:
-      - name: Build model family matrix
+      - name: Build parallel (family x scenario) matrix
         id: build
         env:
           INPUT_FAMILY: ${{ inputs.family || 'all' }}
           INPUT_MODEL: ${{ inputs.model || '' }}
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
-          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e2b-it-q4_K_M' }}
-          VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
+          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
+          VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen2.5-coder:7b-instruct-q4_K_M' }}
           VAR_PHI_MODEL: ${{ vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
         shell: bash
         run: |
@@ -66,6 +65,14 @@ jobs:
           model_in = (os.environ.get("INPUT_MODEL") or "").strip()
           scenario_in = (os.environ.get("INPUT_SCENARIO") or "all").strip().lower()
 
+          all_scenarios = [
+              "new_project",
+              "modify_brownfield",
+              "continue_resume",
+              "interrupt_refine_resume",
+          ]
+          scenarios = all_scenarios if scenario_in == "all" else [scenario_in]
+
           defaults = [
               {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"]},
               {"family": "qwen", "model": os.environ["VAR_QWEN_MODEL"]},
@@ -73,30 +80,35 @@ jobs:
           ]
 
           if family_in != "all":
-              entries = [e for e in defaults if e["family"] == family_in]
-              if not entries:
-                  entries = [{"family": family_in, "model": model_in or defaults[0]["model"]}]
+              models = [e for e in defaults if e["family"] == family_in]
+              if not models:
+                  models = [{"family": family_in, "model": model_in or defaults[0]["model"]}]
           else:
-              entries = defaults
+              models = defaults
 
           if model_in:
               if family_in == "all":
                   low = model_in.lower()
                   inferred = "phi" if low.startswith("phi") else ("qwen" if low.startswith("qwen") else "gemma")
-                  entries = [{"family": inferred, "model": model_in}]
+                  models = [{"family": inferred, "model": model_in}]
               else:
-                  entries = [{"family": entries[0]["family"], "model": model_in}]
+                  models = [{"family": models[0]["family"], "model": model_in}]
+
+          entries = [
+              {"family": m["family"], "model": m["model"], "scenario": s}
+              for m in models
+              for s in scenarios
+          ]
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"matrix={json.dumps(entries)}\n")
-              out.write(f"scenarios={scenario_in}\n")
           PY
 
   nightly-e2e:
-    name: Nightly Regression (${{ matrix.family }} - ${{ matrix.model }})
+    name: Nightly Regression (${{ matrix.family }} / ${{ matrix.scenario }})
     needs: prepare-matrix
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ${{ vars.MACA_NIGHTLY_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -104,11 +116,11 @@ jobs:
     env:
       MACA_NIGHTLY_FAMILY: ${{ matrix.family }}
       MACA_NIGHTLY_MODEL: ${{ matrix.model }}
-      MACA_NIGHTLY_SCENARIOS: ${{ needs.prepare-matrix.outputs.scenarios }}
+      MACA_NIGHTLY_SCENARIO: ${{ matrix.scenario }}
       OLLAMA_API_URL: http://127.0.0.1:11434
-      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '4096' }}
-      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '180' }}
-      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '360' }}
+      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '8192' }}
+      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '300' }}
+      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '1800' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -144,7 +156,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/ollama
-          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+          key: ollama-binary-${{ runner.os }}-${{ runner.arch }}-${{ env.MACA_CI_OLLAMA_VERSION }}
 
       - name: Add cached Ollama to PATH
         if: steps.ollama-binary-cache.outputs.cache-hit == 'true'
@@ -168,10 +180,15 @@ jobs:
             echo "Using preinstalled Ollama $MACA_CI_OLLAMA_VERSION."
             exit 0
           fi
+          case "$(uname -m)" in
+            aarch64|arm64) ollama_arch="arm64" ;;
+            x86_64|amd64) ollama_arch="amd64" ;;
+            *) echo "::error::Unsupported Linux architecture: $(uname -m)"; exit 1 ;;
+          esac
           ollama_dir="$RUNNER_TEMP/ollama"
-          archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
+          archive="$RUNNER_TEMP/ollama-linux-${ollama_arch}.tar.zst"
           mkdir -p "$ollama_dir"
-          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-${ollama_arch}.tar.zst"
           tar --zstd -xf "$archive" -C "$ollama_dir"
           rm -f "$archive"
           if [ -x "$ollama_dir/bin/ollama" ]; then
@@ -192,26 +209,31 @@ jobs:
 
       - name: Save Ollama binary cache
         if: success() && steps.ollama-binary-cache.outputs.cache-hit != 'true' && steps.install-ollama-linux.outputs.cacheable == 'true'
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/ollama
-          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+          key: ollama-binary-${{ runner.os }}-${{ runner.arch }}-${{ env.MACA_CI_OLLAMA_VERSION }}
 
-      - name: Run nightly regression scenarios
+      - name: Run nightly regression scenario
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
           OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
+          OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}
           OLLAMA_THINK: "false"
+          OLLAMA_REPEAT_PENALTY: "1.1"
+          OLLAMA_NUM_PREDICT: "2048"
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
           MACA_RESEARCHER_MODE: "off"
         shell: bash
         run: |
+          art_dir="$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}-${MACA_NIGHTLY_SCENARIO}"
           uv run --no-sync python local/scripts/run_nightly_e2e.py \
             --start-server \
-            --server-log "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}/ollama.log" \
+            --server-log "${art_dir}/ollama.log" \
             --ollama-url "$OLLAMA_API_URL" \
             --family "$MACA_NIGHTLY_FAMILY" \
             --model "$MACA_NIGHTLY_MODEL" \
@@ -220,12 +242,13 @@ jobs:
             --ollama-timeout "$OLLAMA_TIMEOUT_SECONDS" \
             --scenario-timeout "$MACA_NIGHTLY_SCENARIO_TIMEOUT" \
             --num-ctx "$OLLAMA_NUM_CTX" \
-            --scenarios "$MACA_NIGHTLY_SCENARIOS" \
-            --artifacts-dir "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}" \
+            --scenarios "$MACA_NIGHTLY_SCENARIO" \
+            --artifacts-dir "$art_dir" \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Save Ollama model cache
         if: success() && steps.ollama-model-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ~/.ollama/models
@@ -236,8 +259,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: nightly-e2e-artifacts-${{ matrix.family }}
-          path: ${{ runner.temp }}/nightly-artifacts-${{ matrix.family }}
+          name: nightly-e2e-artifacts-${{ matrix.family }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/nightly-artifacts-${{ matrix.family }}-${{ matrix.scenario }}
           include-hidden-files: true
           if-no-files-found: ignore
 

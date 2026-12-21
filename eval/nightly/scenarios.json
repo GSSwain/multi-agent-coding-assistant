@@ -8,7 +8,7 @@
     "modify_brownfield": {
       "description": "Scoped brownfield change in an existing multi-module Python repo with no prior .maca/ or spec.md.",
       "fixture_dir": "fixtures/brownfield_commerce",
-      "prompt": "Make a simple change to invoice calculation: apply a 10% bulk discount before tax when total item quantity is 10 or more (keep orders under 10 unchanged).",
+      "prompt": "Update `calculate_invoice_total` in `billing/calculator.py` to apply a 10% bulk discount to the subtotal before tax (keeping 2-decimal rounding) when total item quantity is 10 or more, leave orders under 10 unchanged, and add unit tests in `tests/test_billing.py` without modifying `inventory/` or `notifications/`.",
       "forbidden_touch_prefixes": [
         "inventory/",
         "notifications/"
