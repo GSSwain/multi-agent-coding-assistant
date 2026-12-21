@@ -161,8 +161,8 @@ All tasks are defined once in [pyproject.toml](pyproject.toml) via [`poethepoet`
 
 ```sh
 # Identical on Linux, macOS, and Windows (no make or extra tools required)
-uv run poe build                                     # Full CI-parity (check + live Ollama E2E)
-uv run poe check                                     # Fast loop (lint, format, mypy, bandit, test, eval)
+uv run poe build                                     # Full CI-parity (check + live evals + live Ollama E2E)
+uv run poe check                                     # Fast loop (lock-check, workflow-check, lint, format, mypy, bandit, test)
 uv run poe format                                    # Auto-format and fix import order
 uv run poe clean                                     # Remove local cache directories
 uv run poe --help                                    # List all tasks
