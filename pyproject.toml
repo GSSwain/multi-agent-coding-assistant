@@ -74,6 +74,8 @@ env = { PYTHONPATH = "src", PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8" }
 
 [tool.poe.tasks]
 sync = { cmd = "uv sync --locked", help = "Provision or update .venv from uv.lock" }
+lock-check = { cmd = "uv lock --check", help = "Verify uv.lock matches pyproject.toml without modifying it" }
+workflow-check = { cmd = "python local/scripts/check_workflows.py", help = "Validate GitHub Actions workflows, least-privilege permissions, Ollama pin, and shell scripts locally" }
 lint = { cmd = "ruff check .", help = "Run Ruff linter" }
 format-check = { cmd = "ruff format --check .", help = "Verify Ruff formatting without modifying files" }
 typecheck = { cmd = "mypy src", help = "Run Mypy static type analysis on src/" }
@@ -93,7 +95,7 @@ sequence = [
 
 [tool.poe.tasks.check]
 help = "Run all static checks and unit tests"
-sequence = ["lint", "format-check", "typecheck", "audit", "test"]
+sequence = ["lock-check", "workflow-check", "lint", "format-check", "typecheck", "audit", "test"]
 
 [tool.poe.tasks.build]
 help = "Run full CI-parity pipeline (check + live evals + live Ollama E2E)"

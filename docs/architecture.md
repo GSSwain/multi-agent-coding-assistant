@@ -306,5 +306,5 @@ Dependencies and tasks are managed with `uv` + `poethepoet` (`pyproject.toml` + 
 | Scope | Command (Linux / macOS / Windows) | Notes |
 | :--- | :--- | :--- |
 | **Full CI-parity build** | `uv run poe build` | Static checks + tests + evals + live Ollama E2E (`build.sh` / `build.ps1` delegate here) |
-| **Fast check (no E2E)** | `uv run poe check` | `lint`, `format-check`, `typecheck`, `audit`, `test`, `eval` |
-| **Individual gates** | `uv run poe <task>` | `lint`, `format`, `format-check`, `typecheck`, `audit`, `test`, `eval`, `e2e`, `nightly-e2e`, `ui`, `clean` |
+| **Fast check (no E2E)** | `uv run poe check` | `lock-check`, `workflow-check`, `lint`, `format-check`, `typecheck`, `audit`, `test` |
+| **Individual gates** | `uv run poe <task>` | `lock-check`, `workflow-check`, `lint`, `format`, `format-check`, `typecheck`, `audit`, `test`, `eval`, `e2e`, `nightly-e2e`, `ui`, `clean` |

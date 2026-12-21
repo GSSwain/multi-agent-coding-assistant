@@ -12,13 +12,15 @@
 ## Validation
 Dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv`; if `pyproject.toml` changes, run `uv lock` and commit `uv.lock`.
 
-Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: Ruff lint/format, Mypy, Bandit, `unittest`, live output quality evals, Ollama readiness gate, and live Ollama E2E) identically across **Linux, macOS, and Windows** via `poethepoet` (`pyproject.toml`):
+Run the full local CI-parity pipeline (mirrors `ci-linux.yml`, `ci-windows.yml`, and `ci-macos.yml`: `uv.lock` consistency, GitHub Actions workflow & shell script hygiene, Ruff lint/format, Mypy, Bandit, `unittest`, live output quality evals, Ollama readiness gate, and live Ollama E2E) identically across **Linux, macOS, and Windows** via `poethepoet` (`pyproject.toml`):
 
 - **Full CI-parity build (all OS):** `uv run poe build` (wrappers: `./local/scripts/build.sh` or `.\local\scripts\build.ps1`)
-- **Fast loop without live LLM calls (all OS):** `uv run poe check` (helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
+- **Fast loop without live LLM calls (all OS):** `uv run poe check` (runs `lock-check`, `workflow-check`, `lint`, `format-check`, `typecheck`, `audit`, `test`; helpers: `uv run poe format`, `uv run poe ui`, `uv run poe clean`, `uv run poe --help`)
 
 Individual tasks (any OS):
 ```sh
+uv run poe lock-check
+uv run poe workflow-check
 uv run poe lint
 uv run poe format-check
 uv run poe typecheck
