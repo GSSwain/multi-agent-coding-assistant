@@ -34,6 +34,39 @@ _JAVA_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;?", f
 _GO_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", flags=re.MULTILINE)
 _MAX_SUMMARY_SYMBOLS = 20
 _MAX_IMPORTED_DEPENDENCY_FILES = 12
+_MAX_MULTIMODULE_MANIFEST_FILES = 24
+
+_MANIFEST_ECOSYSTEM_GROUPS: Tuple[Set[str], ...] = (
+    {"pom.xml"},
+    {
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "gradle.properties",
+    },
+    {"package.json", "pnpm-workspace.yaml"},
+    {"cargo.toml"},
+    {"pyproject.toml"},
+    {"go.mod", "go.work"},
+)
+_BUILD_MANIFEST_BASENAMES: Set[str] = set().union(*_MANIFEST_ECOSYSTEM_GROUPS)
+_DEPENDENCY_FAILURE_MARKERS: Tuple[str, ...] = (
+    "could not find artifact",
+    "could not resolve dependencies",
+    "could not resolve all files",
+    "could not resolve all dependencies",
+    "non-resolvable parent pom",
+    "failed to collect dependencies",
+    "failed to execute goal",
+    "project with path",
+    "was not found in",
+    "cannot find module",
+    "err_pnpm_workspace",
+    "no matching package named",
+    "cannot find package",
+    "missing go.sum entry",
+)
 
 
 def _normalize_path(path: str) -> str:
@@ -323,6 +356,53 @@ def summarize_unchanged_file(filepath: str, content: str) -> str:
     return f"# [UNCHANGED SUMMARY: {filepath} | {line_count} lines | symbols: {symbols_str}]"
 
 
+def _extract_multimodule_manifests(
+    mentioned_files: Set[str],
+    merged: Dict[str, str],
+    feedback: str = "",
+    *,
+    max_manifests: int = _MAX_MULTIMODULE_MANIFEST_FILES,
+) -> Set[str]:
+    """Include root and sibling build manifests when a build/dependency error involves a manifest.
+
+    In multi-module Maven, Gradle, Node/TypeScript, Cargo, Python, or Go workspaces,
+    a failure referencing one module manifest (e.g., ``web/pom.xml``) frequently stems
+    from a version/groupId/module mismatch in the root or sibling module manifests.
+    """
+    if not merged or max_manifests <= 0:
+        return set()
+
+    mentioned_basenames = {
+        os.path.basename(_normalize_path(fp)).lower() for fp in mentioned_files if fp
+    }
+    matched_manifest_names = mentioned_basenames & _BUILD_MANIFEST_BASENAMES
+    fb_lower = (feedback or "").lower()
+    has_dep_marker = any(marker in fb_lower for marker in _DEPENDENCY_FAILURE_MARKERS)
+
+    if not matched_manifest_names and not has_dep_marker:
+        return set()
+
+    if matched_manifest_names:
+        target_basenames: Set[str] = set()
+        for group in _MANIFEST_ECOSYSTEM_GROUPS:
+            if matched_manifest_names & group:
+                target_basenames |= group
+    else:
+        target_basenames = _BUILD_MANIFEST_BASENAMES
+
+    candidates: List[Tuple[int, str, str]] = []
+    for orig_fp in merged:
+        norm_fp = _normalize_path(orig_fp)
+        base = os.path.basename(norm_fp).lower()
+        if base in target_basenames:
+            depth = norm_fp.count("/")
+            candidates.append((depth, norm_fp, orig_fp))
+
+    # Prioritize root manifests (depth 0) before nested module manifests.
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return {orig_fp for _, _, orig_fp in candidates[:max_manifests]}
+
+
 def build_delta_file_context(
     repo_files_content: Dict[str, str],
     generated_files: Dict[str, str],
@@ -332,29 +412,37 @@ def build_delta_file_context(
 
     Files referenced in ``feedback`` retain their full content (with ``generated_files``
     taking precedence over ``repo_files_content``). Unmentioned files are replaced with
-    compact one-line summaries. When ``feedback`` mentions no specific files, all
-    ``generated_files`` are kept in full for safety while unchanged ``repo_files_content``
-    entries are summarized.
+    compact one-line summaries. When ``feedback`` mentions a build manifest or reports
+    dependency-resolution errors, root and sibling module manifests are also kept in full.
+    When ``feedback`` mentions no specific files, all ``generated_files`` (plus any
+    multi-module manifests on dependency failures) are kept in full while unchanged
+    ``repo_files_content`` entries are summarized.
     """
     merged: Dict[str, str] = {**repo_files_content, **generated_files}
     if not merged:
         return {}
 
     mentioned = extract_mentioned_files(feedback, merged.keys())
+    related_manifests = _extract_multimodule_manifests(mentioned, merged, feedback)
     delta_context: Dict[str, str] = {}
 
     if mentioned:
-        # Include 1-hop imported project dependencies in full so fix passes can inspect
-        # DTO/model/interface definitions referenced by the failing file(s).
-        expanded = mentioned | _extract_imported_dependencies(mentioned, merged, feedback)
+        # Include 1-hop imported project dependencies and related multi-module build
+        # manifests in full so fix passes can inspect cross-module definitions/versions.
+        expanded = (
+            mentioned
+            | _extract_imported_dependencies(mentioned, merged, feedback)
+            | related_manifests
+        )
         for filepath, content in merged.items():
             if filepath in expanded:
                 delta_context[filepath] = content
             else:
                 delta_context[filepath] = summarize_unchanged_file(filepath, content)
     else:
+        kept = set(generated_files.keys()) | related_manifests
         for filepath, content in merged.items():
-            if filepath in generated_files:
+            if filepath in kept:
                 delta_context[filepath] = content
             else:
                 delta_context[filepath] = summarize_unchanged_file(filepath, content)

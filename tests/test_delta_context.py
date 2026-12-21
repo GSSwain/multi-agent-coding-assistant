@@ -386,5 +386,95 @@ class TestDeltaContextStageIntegration(unittest.TestCase):
         self.assertTrue(sent["config.py"].startswith("# [UNCHANGED SUMMARY: config.py |"))
 
 
+class TestMultiModuleManifestDeltaContext(unittest.TestCase):
+    def test_maven_module_manifest_failure_includes_root_and_sibling_poms(self):
+        repo_files = {
+            "pom.xml": "<project><groupId>example.api</groupId><version>1.0.0-SNAPSHOT</version></project>",
+            "common/pom.xml": "<project><artifactId>common</artifactId><version>1.0.0-SNAPSHOT</version></project>",
+            "core/pom.xml": "<project><artifactId>core</artifactId><version>1.0.0-SNAPSHOT</version></project>",
+            "mail-lib/pom.xml": "<project><groupId>example.mail</groupId><artifactId>mail-lib</artifactId></project>",
+            "web/src/main/java/App.java": "class App {}",
+        }
+        generated_files = {
+            "web/pom.xml": "<project><dependency><artifactId>core</artifactId><version>1.0-SNAPSHOT</version></dependency></project>",
+        }
+        feedback = (
+            "[ERROR] Failed to execute goal on project web (web/pom.xml): "
+            "Could not find artifact example.api:core:jar:1.0-SNAPSHOT"
+        )
+
+        delta = build_delta_file_context(repo_files, generated_files, feedback)
+
+        self.assertEqual(delta["web/pom.xml"], generated_files["web/pom.xml"])
+        self.assertEqual(delta["pom.xml"], repo_files["pom.xml"])
+        self.assertEqual(delta["common/pom.xml"], repo_files["common/pom.xml"])
+        self.assertEqual(delta["core/pom.xml"], repo_files["core/pom.xml"])
+        self.assertEqual(delta["mail-lib/pom.xml"], repo_files["mail-lib/pom.xml"])
+        # Unrelated source files remain summarized.
+        self.assertTrue(delta["web/src/main/java/App.java"].startswith("# [UNCHANGED SUMMARY:"))
+
+    def test_gradle_multimodule_dependency_failure_includes_settings_and_subprojects(self):
+        repo_files = {
+            "settings.gradle.kts": 'include("api", "core")',
+            "build.gradle.kts": "plugins { java }",
+            "core/build.gradle.kts": "dependencies { }",
+            "core/src/main/java/Core.java": "class Core {}",
+        }
+        generated_files = {
+            "api/build.gradle.kts": 'dependencies { implementation(project(":missing")) }',
+        }
+        feedback = "Project with path ':missing' could not be found in project ':api' (api/build.gradle.kts)."
+
+        delta = build_delta_file_context(repo_files, generated_files, feedback)
+
+        self.assertEqual(delta["settings.gradle.kts"], repo_files["settings.gradle.kts"])
+        self.assertEqual(delta["build.gradle.kts"], repo_files["build.gradle.kts"])
+        self.assertEqual(delta["core/build.gradle.kts"], repo_files["core/build.gradle.kts"])
+        self.assertEqual(delta["api/build.gradle.kts"], generated_files["api/build.gradle.kts"])
+        self.assertTrue(delta["core/src/main/java/Core.java"].startswith("# [UNCHANGED SUMMARY:"))
+
+    def test_node_monorepo_dependency_error_without_explicit_filename_keeps_manifests(self):
+        repo_files = {
+            "package.json": '{"workspaces": ["packages/*"]}',
+            "pnpm-workspace.yaml": "packages:\n  - packages/*",
+            "packages/shared/package.json": '{"name": "@app/shared", "version": "1.0.0"}',
+            "packages/shared/src/index.ts": "export const x = 1;",
+        }
+        generated_files = {
+            "packages/api/src/app.ts": "import { x } from '@app/shared';",
+        }
+        feedback = "Error: Cannot find module '@app/shared' (ERR_PNPM_WORKSPACE_PKG_NOT_FOUND)"
+
+        delta = build_delta_file_context(repo_files, generated_files, feedback)
+
+        self.assertEqual(delta["package.json"], repo_files["package.json"])
+        self.assertEqual(delta["pnpm-workspace.yaml"], repo_files["pnpm-workspace.yaml"])
+        self.assertEqual(
+            delta["packages/shared/package.json"], repo_files["packages/shared/package.json"]
+        )
+        self.assertEqual(
+            delta["packages/api/src/app.ts"], generated_files["packages/api/src/app.ts"]
+        )
+        self.assertTrue(delta["packages/shared/src/index.ts"].startswith("# [UNCHANGED SUMMARY:"))
+
+    def test_regular_source_error_does_not_expand_unmentioned_manifests(self):
+        repo_files = {
+            "pom.xml": "<project/>",
+            "core/pom.xml": "<project/>",
+        }
+        generated_files = {
+            "core/src/main/java/Calc.java": "class Calc { int add() { return 1; } }",
+        }
+        feedback = "AssertionError in core/src/main/java/Calc.java: expected 2 but got 1"
+
+        delta = build_delta_file_context(repo_files, generated_files, feedback)
+
+        self.assertEqual(
+            delta["core/src/main/java/Calc.java"], generated_files["core/src/main/java/Calc.java"]
+        )
+        self.assertTrue(delta["pom.xml"].startswith("# [UNCHANGED SUMMARY:"))
+        self.assertTrue(delta["core/pom.xml"].startswith("# [UNCHANGED SUMMARY:"))
+
+
 if __name__ == "__main__":
     unittest.main()
