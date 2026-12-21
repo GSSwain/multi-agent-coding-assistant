@@ -262,8 +262,7 @@ class TaskContext:
         if not eff_backend:
             prov_l = (provider or "").lower()
             is_local_prov = "localgemma" in prov_l or "localllm" in prov_l or "ollama" in prov_l
-            base_backend = "local" if is_local_prov else "cloud"
-            eff_backend = f"{base_backend} ({model})" if model else base_backend
+            eff_backend = "local" if is_local_prov else "cloud"
         record: Dict[str, Any] = {
             "call_index": len(self.model_calls) + 1,
             "agent": agent,

@@ -131,17 +131,21 @@ def get_client_model_info(model_client: Any) -> Tuple[str, Optional[date], bool]
     return model_id, cutoff, is_local
 
 
-def format_model_backend(model_client: Any, *, is_local_override: Optional[bool] = None) -> str:
-    """Format a trace-friendly backend label with concrete model ID.
+def resolve_model_backend_and_name(
+    model_client: Any, *, is_local_override: Optional[bool] = None
+) -> Tuple[str, str]:
+    """Return ``(model_backend, model)`` for structured trace & telemetry recording.
 
     Examples:
-        - ``local (gemma4:26b-a4b-it-q8_0)``
-        - ``local (qwen4:35b-a3b)``
-        - ``cloud (gemini-2.5-pro)``
-        - ``local`` / ``cloud`` when the client exposes no concrete model ID
+        - ``("local", "gemma4:26b-a4b-it-q8_0")``
+        - ``("local", "qwen4:35b-a3b")``
+        - ``("cloud", "gemini-2.5-pro")``
+        - ``("cloud", "claude-sonnet-4-6")``
+        - ``("cloud", "")`` when a stub client exposes no concrete model ID
+        - ``("unknown", "")`` when ``model_client`` is ``None``
     """
     if model_client is None:
-        return "unknown"
+        return "unknown", ""
 
     model_id, _, detected_local = get_client_model_info(model_client)
     is_local = detected_local if is_local_override is None else bool(is_local_override)
@@ -151,10 +155,10 @@ def format_model_backend(model_client: Any, *, is_local_override: Optional[bool]
         getattr(model_client, "model", None) or getattr(model_client, "model_name", None) or ""
     ).strip()
     if raw_model:
-        return f"{backend} ({raw_model})"
+        return backend, raw_model
     if model_id and model_id.lower() not in ("unknown", type(model_client).__name__.lower()):
-        return f"{backend} ({model_id})"
-    return backend
+        return backend, model_id
+    return backend, ""
 
 
 @dataclass(frozen=True)

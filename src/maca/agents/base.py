@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from maca import maca_config as config
 from maca.context import get_active_task_context
-from maca.model_knowledge import format_model_backend
+from maca.model_knowledge import resolve_model_backend_and_name
 from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
@@ -77,9 +77,11 @@ class BaseAgent(abc.ABC):
         cls_name = type(self.model_client).__name__.lower()
         return "localgemma" in cls_name or "ollama" in cls_name
 
-    def model_backend_label(self) -> str:
-        """Return a descriptive trace backend label such as ``local (gemma4:26b-a4b-it-q8_0)``."""
-        return format_model_backend(self.model_client, is_local_override=self.is_local_model())
+    def model_backend_info(self) -> Tuple[str, str]:
+        """Return ``(model_backend, model)`` e.g. ``("local", "gemma4:26b-a4b-it-q8_0")``."""
+        return resolve_model_backend_and_name(
+            self.model_client, is_local_override=self.is_local_model()
+        )
 
     def should_consult_researcher(self, force: bool = False) -> bool:
         """Determine whether this agent should consult ResearcherAgent point-to-point.
@@ -127,6 +129,7 @@ class BaseAgent(abc.ABC):
         if not self.should_consult_researcher(force=force):
             return None
         peer = self._get_researcher_peer()
+        backend, model_name = self.model_backend_info()
         try:
             trace: A2AResearchTrace = peer.research(
                 query=query,
@@ -134,7 +137,8 @@ class BaseAgent(abc.ABC):
                 stage=stage,
                 context_summary=context_summary,
                 task_name=task_name,
-                model_backend=self.model_backend_label(),
+                model_backend=backend,
+                model=model_name,
             )
         except Exception as exc:
             logger.warning(
@@ -334,12 +338,8 @@ class BaseAgent(abc.ABC):
         error: str = "",
     ) -> None:
         """Record model-call telemetry on the active TaskContext and OpenTelemetry span."""
-        client_model = str(
-            getattr(self.model_client, "model", None)
-            or getattr(self.model_client, "model_name", None)
-            or type(self.model_client).__name__
-        )
-        backend_label = self.model_backend_label()
+        backend_label, resolved_model = self.model_backend_info()
+        client_model = resolved_model or str(type(self.model_client).__name__)
         budget = self.last_budget_result
         in_est = budget.estimated_input_tokens if budget is not None else None
         in_tok = usage.input_tokens if usage is not None else (in_est or 0)

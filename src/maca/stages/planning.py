@@ -9,8 +9,8 @@ from maca.agents.spec import SpecAgent
 from maca.context import TaskContext
 from maca.model_knowledge import (
     evaluate_model_tech_coverage,
-    format_model_backend,
     get_client_model_info,
+    resolve_model_backend_and_name,
 )
 from maca.repo_summarizer import build_repo_map
 from maca.research_trace import A2AResearchTrace, record_research_trace
@@ -148,13 +148,15 @@ class PlanningStage:
                 return
             task_context.version_examples = examples
             coverage_dict["examples_injected"] = True
+            cutoff_backend, cutoff_model = resolve_model_backend_and_name(target_client)
             record_research_trace(
                 self.orch.repo_path,
                 task_context.task_name,
                 A2AResearchTrace.create(
                     caller_agent="PlanningStage",
                     stage="cutoff_example_injection",
-                    model_backend=format_model_backend(target_client),
+                    model_backend=cutoff_backend,
+                    model=cutoff_model,
                     query=(
                         f"Model cutoff gap check ({coverage_dict.get('model_id')}, "
                         f"cutoff={coverage_dict.get('model_knowledge_cutoff')}) for: "

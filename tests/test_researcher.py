@@ -205,10 +205,8 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 self.assertEqual(len(spec_agent.research_traces), 1)
                 self.assertEqual(spec_agent.research_traces[0].caller_agent, "SpecWriter")
                 self.assertEqual(spec_agent.research_traces[0].stage, "spec")
-                self.assertEqual(
-                    spec_agent.research_traces[0].model_backend,
-                    f"local ({local_client.model})",
-                )
+                self.assertEqual(spec_agent.research_traces[0].model_backend, "local")
+                self.assertEqual(spec_agent.research_traces[0].model, local_client.model)
 
                 # 2. SimpleCoderAgent directly consults ResearcherAgent
                 coder = SimpleCoderAgent("SimpleCoder", local_client, repo_path=str(root))
@@ -243,7 +241,8 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 )
                 for entry in traces:
                     self.assertTrue(entry["trace_id"].startswith("a2a-"))
-                    self.assertEqual(entry["model_backend"], f"local ({local_client.model})")
+                    self.assertEqual(entry["model_backend"], "local")
+                    self.assertEqual(entry["model"], local_client.model)
                     for src in entry["sources"]:
                         self.assertTrue(is_authoritative_url(src["url"]))
 
@@ -448,49 +447,67 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         self.assertIn("greet.py", parsed)
         self.assertIn("def greet(name):", parsed["greet.py"])
 
-    def test_model_backend_captures_concrete_local_and_cloud_models_across_traces(self):
+    def test_model_backend_and_model_split_across_local_and_cloud_traces(self):
         from maca.context import TaskContext
-        from maca.model_knowledge import format_model_backend
+        from maca.model_knowledge import resolve_model_backend_and_name
         from maca.telemetry import record_usage_on_current_span
 
-        class _NamedCloudClient:
+        class _NamedGeminiClient:
             model = "gemini-2.5-pro"
+
+        class _NamedClaudeClient:
+            model = "claude-sonnet-4-6"
 
         gemma_client = LocalGemmaClient(model="gemma4:26b-a4b-it-q8_0")
         qwen_client = LocalGemmaClient(model="qwen4:35b-a3b")
 
         self.assertEqual(
-            format_model_backend(gemma_client),
-            "local (gemma4:26b-a4b-it-q8_0)",
+            resolve_model_backend_and_name(gemma_client),
+            ("local", "gemma4:26b-a4b-it-q8_0"),
         )
         self.assertEqual(
-            format_model_backend(qwen_client),
-            "local (qwen4:35b-a3b)",
+            resolve_model_backend_and_name(qwen_client),
+            ("local", "qwen4:35b-a3b"),
         )
         self.assertEqual(
-            format_model_backend(_NamedCloudClient()),
-            "cloud (gemini-2.5-pro)",
+            resolve_model_backend_and_name(_NamedGeminiClient()),
+            ("cloud", "gemini-2.5-pro"),
         )
-        self.assertEqual(format_model_backend(_FakeCloudClient()), "cloud")
-        self.assertEqual(format_model_backend(None), "unknown")
+        self.assertEqual(
+            resolve_model_backend_and_name(_NamedClaudeClient()),
+            ("cloud", "claude-sonnet-4-6"),
+        )
+        self.assertEqual(resolve_model_backend_and_name(_FakeCloudClient()), ("cloud", ""))
+        self.assertEqual(resolve_model_backend_and_name(None), ("unknown", ""))
 
         tc = TaskContext(task="test", task_name="trace-model-test", repo_path=".")
-        rec_explicit = tc.record_model_call(
+        rec_local = tc.record_model_call(
             agent="SpecCoder",
             model="gemma4:26b-a4b-it-q8_0",
             provider="LocalGemmaClient",
-            model_backend="local (gemma4:26b-a4b-it-q8_0)",
+            model_backend="local",
             duration_seconds=1.2,
         )
-        self.assertEqual(rec_explicit["model_backend"], "local (gemma4:26b-a4b-it-q8_0)")
+        self.assertEqual(rec_local["model_backend"], "local")
+        self.assertEqual(rec_local["model"], "gemma4:26b-a4b-it-q8_0")
 
-        rec_derived = tc.record_model_call(
+        rec_derived_local = tc.record_model_call(
             agent="Reviewer",
             model="qwen4:35b-a3b",
             provider="LocalGemmaClient",
             duration_seconds=0.8,
         )
-        self.assertEqual(rec_derived["model_backend"], "local (qwen4:35b-a3b)")
+        self.assertEqual(rec_derived_local["model_backend"], "local")
+        self.assertEqual(rec_derived_local["model"], "qwen4:35b-a3b")
+
+        rec_derived_cloud = tc.record_model_call(
+            agent="Planner",
+            model="gemini-2.5-pro",
+            provider="GeminiClient",
+            duration_seconds=0.5,
+        )
+        self.assertEqual(rec_derived_cloud["model_backend"], "cloud")
+        self.assertEqual(rec_derived_cloud["model"], "gemini-2.5-pro")
 
         fake_span = mock.MagicMock()
         fake_span.is_recording.return_value = True
@@ -498,13 +515,12 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             record_usage_on_current_span(
                 agent="SpecCoder",
                 model="gemma4:26b-a4b-it-q8_0",
-                model_backend="local (gemma4:26b-a4b-it-q8_0)",
+                model_backend="local",
                 input_tokens=100,
                 output_tokens=50,
             )
-        fake_span.set_attribute.assert_any_call(
-            "maca.model_backend", "local (gemma4:26b-a4b-it-q8_0)"
-        )
+        fake_span.set_attribute.assert_any_call("maca.model_backend", "local")
+        fake_span.set_attribute.assert_any_call("gen_ai.request.model", "gemma4:26b-a4b-it-q8_0")
 
 
 if __name__ == "__main__":

@@ -84,6 +84,7 @@ class A2AResearchTrace:
     stage: str
     model_backend: str
     query: str
+    model: str = ""
     tech_stack: Dict[str, str] = field(default_factory=dict)
     sources: List[Dict[str, str]] = field(default_factory=list)
     feedback: str = ""
@@ -102,6 +103,7 @@ class A2AResearchTrace:
         stage: str,
         model_backend: str,
         query: str,
+        model: str = "",
         tech_stack: Optional[Dict[str, str]] = None,
         sources: Optional[List[Dict[str, str]]] = None,
         feedback: str = "",
@@ -116,6 +118,7 @@ class A2AResearchTrace:
             callee_agent=callee_agent,
             stage=stage,
             model_backend=model_backend,
+            model=model,
             query=query,
             tech_stack=dict(tech_stack or {}),
             sources=list(sources or []),
