@@ -23,6 +23,7 @@ from maca.permissions import (  # noqa: E402
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
 from maca.task_refiner import TaskTerminatedInterrupt, format_resume_command  # noqa: E402
 from maca.tech_discovery import is_workspace_empty  # noqa: E402
+from maca.version import format_version_string, get_maca_version  # noqa: E402
 
 console = Console()
 
@@ -45,7 +46,7 @@ def display_welcome(orch=None):
     console.print(
         Panel(
             welcome_text,
-            title="[bold white]MACA CLI v1.0.0-alpha[/bold white]",
+            title=f"[bold white]MACA CLI v{get_maca_version()}[/bold white]",
             border_style="cyan",
         )
     )
@@ -424,6 +425,13 @@ def _parse_model_arg(value: str) -> str:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Multi-Agent Coding Assistant (MACA)")
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=format_version_string(),
+        help="Show MACA package version and exit",
+    )
     parser.add_argument(
         "task",
         nargs="*",

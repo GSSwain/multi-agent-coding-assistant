@@ -5,10 +5,39 @@ build-backend = "hatchling.build"
 [project]
 name = "maca-ai"
 version = "1.0.0a0"
-description = "MACA: A Multi-Agent Coding Assistant utilizing local Gemma and remote Gemini"
+description = "MACA: A Multi-Agent Coding Assistant supporting local open-weight models (Gemma, Qwen, Phi-4 via Ollama) and cloud LLMs (Gemini, Claude)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
+authors = [
+    { name = "GSSwain" },
+]
+keywords = [
+    "ai",
+    "coding-assistant",
+    "multi-agent",
+    "ollama",
+    "gemma",
+    "qwen",
+    "phi-4",
+    "gemini",
+    "claude",
+    "llm",
+    "adk",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = [
     "rich>=13.0.0",
     "certifi>=2023.0.0",
@@ -16,6 +45,12 @@ dependencies = [
     "markitdown>=0.1.0",
     "google-adk>=2.16.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/GSSwain/multi-agent-coding-assistant"
+Repository = "https://github.com/GSSwain/multi-agent-coding-assistant"
+Issues = "https://github.com/GSSwain/multi-agent-coding-assistant/issues"
+Changelog = "https://github.com/GSSwain/multi-agent-coding-assistant/blob/main/CHANGELOG.md"
 
 [project.scripts]
 maca = "maca.main:main"
@@ -85,6 +120,7 @@ eval = { cmd = "python -m maca.eval_runner", help = "Run output quality evaluati
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
 nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly regression test scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
 ui = { cmd = "maca --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
+wheel-test = { cmd = "python local/scripts/verify_wheel_install.py", help = "Build wheel/sdist locally, install into an isolated venv outside the repo, and smoke-test maca CLI" }
 
 [tool.poe.tasks.format]
 help = "Auto-format code and fix import order with Ruff"
