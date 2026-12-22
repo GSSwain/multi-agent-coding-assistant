@@ -1,0 +1,233 @@
+name: Publish Dry-Run to TestPyPI
+
+# SAFETY: This workflow is strictly opt-in via manual workflow_dispatch and
+# publishes ONLY to TestPyPI (https://test.pypi.org/legacy/) using OIDC Trusted
+# Publishing. It NEVER triggers on push/PR/tags and NEVER targets production PyPI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_install:
+        description: Smoke-test installing the published version from test.pypi.org after upload
+        required: false
+        type: boolean
+        default: true
+      dry_run_only:
+        description: Build and validate distributions without uploading to TestPyPI
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-testpypi-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-dist:
+    name: Build & Verify Distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run static checks and unit tests
+        run: uv run --no-sync poe check
+
+      - name: Build wheel and sdist
+        run: uv build --out-dir dist
+
+      - name: Validate wheel locally in isolated venv outside repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/maca_ai-*.whl)
+          sdists=(dist/maca_ai-*.tar.gz)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 built wheel under dist/, found ${#wheels[@]}."
+            ls -la dist/
+            exit 1
+          fi
+          if [ "${#sdists[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 built sdist under dist/, found ${#sdists[@]}."
+            ls -la dist/
+            exit 1
+          fi
+
+          abs_wheel="$(realpath "${wheels[0]}")"
+          repo_root="$(realpath .)"
+          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-wheel-verify.XXXXXX")"
+          trap 'rm -rf "$venv_root"' EXIT
+
+          uv venv "$venv_root/venv" --python 3.11
+          uv pip install --python "$venv_root/venv/bin/python" "$abs_wheel"
+
+          (
+            cd "$venv_root"
+            "$venv_root/venv/bin/maca" --help >/dev/null
+            REPO_ROOT="$repo_root" VENV_DIR="$venv_root/venv" "$venv_root/venv/bin/python" -c '
+          import importlib.metadata as metadata
+          import os
+          from pathlib import Path
+          import maca
+
+          maca_path = Path(maca.__file__).resolve()
+          venv_dir = Path(os.environ["VENV_DIR"]).resolve()
+          repo_root = Path(os.environ["REPO_ROOT"]).resolve()
+          assert venv_dir in maca_path.parents, f"Expected import from {venv_dir}, got {maca_path}"
+          assert repo_root not in maca_path.parents, f"Unexpected import from repo checkout: {maca_path}"
+          print("Verified local wheel:", metadata.version("maca-ai"), maca_path)
+          '
+          )
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: testpypi-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-testpypi:
+    name: Publish to TestPyPI (OIDC Dry-Run)
+    needs: build-dist
+    if: ${{ inputs.dry_run_only != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/maca-ai
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v7
+        with:
+          name: testpypi-dist
+          path: dist/
+
+      - name: Assert TestPyPI repository target (never production PyPI)
+        shell: bash
+        env:
+          REPOSITORY_URL: https://test.pypi.org/legacy/
+        run: |
+          set -euo pipefail
+          if [ "$REPOSITORY_URL" != "https://test.pypi.org/legacy/" ]; then
+            echo "::error::Refusing to publish: REPOSITORY_URL must be https://test.pypi.org/legacy/, got '$REPOSITORY_URL'."
+            exit 1
+          fi
+          if [[ "$REPOSITORY_URL" == *"upload.pypi.org"* ]]; then
+            echo "::error::Refusing to publish to production upload.pypi.org."
+            exit 1
+          fi
+          ls -la dist/
+
+      - name: Publish distributions to TestPyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
+          skip-existing: true
+
+  smoke-test-testpypi:
+    name: Smoke-Test Install from TestPyPI
+    needs: [build-dist, publish-testpypi]
+    if: ${{ inputs.dry_run_only != true && inputs.verify_install == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+          python-version: "3.11"
+
+      - name: Read package version from pyproject.toml
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(uv run --no-project --python 3.11 python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+          if [[ ! "$version" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Invalid or empty project.version in pyproject.toml: '$version'."
+            exit 1
+          fi
+          echo "Package version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install and smoke-test maca-ai from TestPyPI
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
+          TESTPYPI_INDEX_URL: https://test.pypi.org/simple/
+          PYPI_EXTRA_INDEX_URL: https://pypi.org/simple
+        run: |
+          set -euo pipefail
+          repo_root="$(realpath .)"
+          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-testpypi-smoke.XXXXXX")"
+          trap 'rm -rf "$venv_root"' EXIT
+
+          uv venv "$venv_root/venv" --python 3.11
+
+          installed=false
+          for attempt in 1 2 3 4 5; do
+            echo "Attempt ${attempt}/5: installing maca-ai==${PACKAGE_VERSION} from ${TESTPYPI_INDEX_URL}"
+            if uv pip install \
+              --python "$venv_root/venv/bin/python" \
+              --index-url "$TESTPYPI_INDEX_URL" \
+              --extra-index-url "$PYPI_EXTRA_INDEX_URL" \
+              --index-strategy unsafe-best-match \
+              --refresh-package maca-ai \
+              "maca-ai==${PACKAGE_VERSION}"; then
+              installed=true
+              break
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "TestPyPI index may still be propagating; retrying in 15s..."
+              sleep 15
+            fi
+          done
+
+          if [ "$installed" != "true" ]; then
+            echo "::error::Failed to install maca-ai==${PACKAGE_VERSION} from TestPyPI after 5 attempts."
+            exit 1
+          fi
+
+          (
+            cd "$venv_root"
+            "$venv_root/venv/bin/maca" --help >/dev/null
+            REPO_ROOT="$repo_root" VENV_DIR="$venv_root/venv" "$venv_root/venv/bin/python" -c '
+          import importlib.metadata as metadata
+          import os
+          from pathlib import Path
+          import maca
+
+          maca_path = Path(maca.__file__).resolve()
+          venv_dir = Path(os.environ["VENV_DIR"]).resolve()
+          repo_root = Path(os.environ["REPO_ROOT"]).resolve()
+          installed_version = metadata.version("maca-ai")
+          expected_version = os.environ["PACKAGE_VERSION"]
+          assert venv_dir in maca_path.parents, f"Expected import from {venv_dir}, got {maca_path}"
+          assert repo_root not in maca_path.parents, f"Unexpected import from repo checkout: {maca_path}"
+          assert installed_version == expected_version, f"Expected {expected_version}, got {installed_version}"
+          print("Verified TestPyPI install:", installed_version, maca_path)
+          '
+          )
