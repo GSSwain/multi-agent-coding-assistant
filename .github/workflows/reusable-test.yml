@@ -69,6 +69,7 @@ jobs:
           uv run --no-sync poe format-check
           uv run --no-sync poe typecheck
           uv run --no-sync poe audit
+          uv run --no-sync poe dep-audit
       - name: Run unit tests
         run: uv run --no-sync poe test
 
