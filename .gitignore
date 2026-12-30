@@ -33,3 +33,6 @@ output/
 .idea/
 *.code-workspace
 .maca/
+.coverage
+.coverage.*
+coverage.json

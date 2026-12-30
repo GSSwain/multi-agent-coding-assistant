@@ -65,6 +65,7 @@ dev = [
     "pre-commit>=3.5.0",
     "poethepoet>=0.32.0",
     "pip-audit>=2.7.0",
+    "coverage>=7.6.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -108,6 +109,16 @@ ignore_missing_imports = true
 exclude_dirs = ["tests", ".venv"]
 skips = ["B101", "B110", "B310", "B404", "B603", "B607"]
 
+[tool.coverage.run]
+source = ["src/maca"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+fail_under = 80.01
+precision = 2
+show_missing = true
+skip_covered = true
+
 [tool.poe]
 env = { PYTHONPATH = "src", PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8" }
 
@@ -121,6 +132,8 @@ typecheck = { cmd = "mypy src", help = "Run Mypy static type analysis on src/" }
 audit = { cmd = "bandit -c pyproject.toml -r src/", help = "Run Bandit security vulnerability audit on src/" }
 dep-audit = { cmd = "pip-audit --skip-editable", help = "Audit locked third-party dependencies for known CVEs with pip-audit" }
 test = { cmd = "python -m unittest discover -s tests -v", help = "Run all unit tests" }
+coverage-run = { cmd = "coverage run -m unittest discover -s tests -v", help = "Run all unit tests under coverage" }
+coverage-report = { cmd = "coverage report", help = "Enforce coverage threshold (> 80%) and print missing lines" }
 eval = { cmd = "python -m maca.eval_runner", help = "Run output quality evaluation suite" }
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
 nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly regression test scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
@@ -134,9 +147,13 @@ sequence = [
     { cmd = "ruff format ." },
 ]
 
+[tool.poe.tasks.coverage]
+help = "Run unit tests under coverage and enforce > 80% threshold"
+sequence = ["coverage-run", "coverage-report"]
+
 [tool.poe.tasks.check]
-help = "Run all static checks and unit tests"
-sequence = ["lock-check", "workflow-check", "lint", "format-check", "typecheck", "audit", "dep-audit", "test"]
+help = "Run all static checks, security audits, and coverage-gated unit tests"
+sequence = ["lock-check", "workflow-check", "lint", "format-check", "typecheck", "audit", "dep-audit", "coverage"]
 
 [tool.poe.tasks.build]
 help = "Run full CI-parity pipeline (check + live evals + live Ollama E2E)"
@@ -149,9 +166,10 @@ expr = """
 (
     None
     if [
-        shutil.rmtree(p, ignore_errors=True)
+        (p.unlink() if p.is_file() else shutil.rmtree(p, ignore_errors=True))
         for p in (
-            *map(pathlib.Path, (".mypy_cache", ".ruff_cache", "build", "dist")),
+            *map(pathlib.Path, (".mypy_cache", ".ruff_cache", "build", "dist", ".coverage", "coverage.json")),
+            *pathlib.Path(".").glob(".coverage.*"),
             *pathlib.Path(".").glob("*.egg-info"),
             *pathlib.Path("src").glob("*.egg-info"),
             *pathlib.Path("src").rglob("__pycache__"),
