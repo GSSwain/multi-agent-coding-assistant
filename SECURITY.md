@@ -1,11 +1,11 @@
 # Security Policy
 
-Thank you for helping keep **MACA (Multi-Agent Coding Assistant)** and its users safe.
+Thank you for helping keep **Swainiti** (formerly MACA / `multi-agent-coding-assistant`) and its users safe.
 
 ## Supported Versions
 
 > [!WARNING]
-> **MACA is still in active Alpha development (`1.0.0a*`).** Expect breaking changes and unfinished features. Security fixes are applied on a best-effort basis to the latest `main` branch.
+> **Swainiti is still in active Alpha development (`1.0.0a*`).** Expect breaking changes and unfinished features. Security fixes are applied on a best-effort basis to the latest `main` branch.
 
 | Version | Supported |
 | :--- | :--- |
@@ -32,4 +32,4 @@ When submitting a report, please include:
 
 ## Security Architecture
 
-For details on MACA's runtime guardrails, sandboxing, supply-chain controls, and alignment with the OWASP Top 10 for LLM Applications (2026), see [docs/security.md](docs/security.md).
+For details on Swainiti's runtime guardrails, sandboxing, supply-chain controls, and alignment with the OWASP Top 10 for LLM Applications (2026), see [docs/security.md](docs/security.md).

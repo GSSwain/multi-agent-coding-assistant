@@ -2,13 +2,13 @@ import shutil
 import tempfile
 import unittest
 
-from maca.agents.clarifier import ClarifierAgent
-from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-from maca.agents.coder import SimpleCoderAgent
-from maca.agents.planner import PlannerAgent
-from maca.agents.reviewer import ReviewerAgent
-from maca.agents.spec import SpecAgent
-from maca.todo import (
+from swainiti.agents.clarifier import ClarifierAgent
+from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.agents.planner import PlannerAgent
+from swainiti.agents.reviewer import ReviewerAgent
+from swainiti.agents.spec import SpecAgent
+from swainiti.todo import (
     init_todo_file,
     parse_plan_to_items,
     read_todo_file,
@@ -141,7 +141,7 @@ class TestTodoTracking(unittest.TestCase):
 
         # Prompt must include the todo content and continuation instructions
         self.assertIn(
-            "Current Todo Progress Checklist (.maca/<task>/coder.todo):", client.last_prompt
+            "Current Todo Progress Checklist (.swainiti/<task>/coder.todo):", client.last_prompt
         )
         self.assertIn(
             "CONTINUATION INSTRUCTION: Items marked [x] are ALREADY COMPLETED. Do NOT start over.",

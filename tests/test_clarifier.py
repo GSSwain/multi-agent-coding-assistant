@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import MagicMock
 
-from maca.agents.clarifier import ClarifierAgent
-from maca.clarifier import FrameworkBootstrapClarifier
+from swainiti.agents.clarifier import ClarifierAgent
+from swainiti.clarifier import FrameworkBootstrapClarifier
 
 _SAMPLE_SPRING_RESEARCH = {
     "versions": {
@@ -436,12 +436,12 @@ class TestFunctionalRequirementsClarifier(unittest.TestCase):
     def test_headless_defaults_persist_in_task_context_and_propagate_to_roles(self):
         import tempfile
 
-        from maca.context import TaskContext
-        from maca.stages.common import (
+        from swainiti.context import TaskContext
+        from swainiti.stages.common import (
             build_verify_task_description,
             format_bootstrap_task_description,
         )
-        from maca.todo import read_todo_file, write_todo_file
+        from swainiti.todo import read_todo_file, write_todo_file
 
         with tempfile.TemporaryDirectory() as tmpdir:
             task_name = "invoice-discount"
@@ -522,9 +522,9 @@ class TestFunctionalRequirementsClarifier(unittest.TestCase):
         from pathlib import Path
         from unittest import mock
 
-        from maca.context import TaskContext
-        from maca.stages.planning import PlanningStage
-        from maca.workspace import WorkspaceManager
+        from swainiti.context import TaskContext
+        from swainiti.stages.planning import PlanningStage
+        from swainiti.workspace import WorkspaceManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             (Path(tmpdir) / "billing.py").write_text(
@@ -550,7 +550,7 @@ class TestFunctionalRequirementsClarifier(unittest.TestCase):
                 brownfield_localization={"target_files": ["billing.py"]},
             )
             stage = PlanningStage(orch)
-            with mock.patch("maca.orchestrator.ClarifierAgent", ClarifierAgent):
+            with mock.patch("swainiti.orchestrator.ClarifierAgent", ClarifierAgent):
                 result = stage.clarify_functional_requirements(
                     ctx.task, ctx, client=client, interactive=False
                 )
@@ -561,9 +561,9 @@ class TestFunctionalRequirementsClarifier(unittest.TestCase):
             self.assertIn("round(sum(items), 2)", sent_prompt)
 
     def test_downstream_agents_include_brownfield_contract_preservation_rules(self):
-        from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
-        from maca.agents.planner import PlannerAgent
-        from maca.agents.spec import SpecAgent
+        from swainiti.agents.coder import SimpleCoderAgent, SpecCoderAgent
+        from swainiti.agents.planner import PlannerAgent
+        from swainiti.agents.spec import SpecAgent
 
         dummy_client = MagicMock()
         planner_sys = PlannerAgent(dummy_client)._build_system_instruction()

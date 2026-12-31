@@ -1,6 +1,6 @@
-# Secure Key Setup Guide for MACA
+# Secure Key Setup Guide for Swainiti
 
-MACA reads `GEMINI_API_KEY` and `CLAUDE_API_KEY` from the process environment. Use your OS keyring/credential store rather than plain-text shell files.
+Swainiti reads `GEMINI_API_KEY` and `CLAUDE_API_KEY` from the process environment. Use your OS keyring/credential store rather than plain-text shell files.
 
 ## 1. Acquire Keys
 - **Google Gemini:** [Google AI Studio](https://aistudio.google.com/) → **Get API key** → **Create API key** (also enables Gemini Google Search grounding for `ResearcherAgent` official-docs discovery).
@@ -11,14 +11,14 @@ MACA reads `GEMINI_API_KEY` and `CLAUDE_API_KEY` from the process environment. U
 1. Install `secret-tool` (`sudo apt install libsecret-tools` or `sudo dnf install libsecret`).
 2. Store keys:
    ```bash
-   secret-tool store --label="MACA Gemini API Key" service maca key GEMINI_API_KEY
-   secret-tool store --label="MACA Claude API Key" service maca key CLAUDE_API_KEY
+   secret-tool store --label="Swainiti Gemini API Key" service swainiti key GEMINI_API_KEY
+   secret-tool store --label="Swainiti Claude API Key" service swainiti key CLAUDE_API_KEY
    ```
 3. Load in `~/.bashrc` (or `~/.zshrc`):
    ```bash
    cat <<'EOF' >> ~/.bashrc
-   export GEMINI_API_KEY="$(secret-tool lookup service maca key GEMINI_API_KEY 2>/dev/null)"
-   export CLAUDE_API_KEY="$(secret-tool lookup service maca key CLAUDE_API_KEY 2>/dev/null)"
+   export GEMINI_API_KEY="$(secret-tool lookup service swainiti key GEMINI_API_KEY 2>/dev/null)"
+   export CLAUDE_API_KEY="$(secret-tool lookup service swainiti key CLAUDE_API_KEY 2>/dev/null)"
    EOF
    source ~/.bashrc
    ```
@@ -57,6 +57,6 @@ source ~/.zshenv
 ```
 
 ## 5. Verify
-- **Linux:** `secret-tool lookup service maca key GEMINI_API_KEY >/dev/null && echo "OK (${#GEMINI_API_KEY} chars)"`
+- **Linux:** `secret-tool lookup service swainiti key GEMINI_API_KEY >/dev/null && echo "OK (${#GEMINI_API_KEY} chars)"`
 - **Windows:** `(Get-StoredCredential -Target "GEMINI_API_KEY") -ne $null; "Len: $($env:GEMINI_API_KEY.Length)"`
 - **macOS:** `security find-generic-password -a "$USER" -s "GEMINI_API_KEY" -w >/dev/null && echo "OK (${#GEMINI_API_KEY} chars)"`

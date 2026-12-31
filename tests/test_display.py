@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from maca.display import OrchestratorDisplay
+from swainiti.display import OrchestratorDisplay
 
 
 class TestOrchestratorDisplay(unittest.TestCase):
@@ -23,11 +23,11 @@ class TestOrchestratorDisplay(unittest.TestCase):
         self.assertEqual(self.mock_console.print.call_count, 2)
 
     def test_show_plan(self):
-        self.display.show_plan("1. Step one", ".maca/test/plan.md")
+        self.display.show_plan("1. Step one", ".swainiti/test/plan.md")
         self.assertEqual(self.mock_console.print.call_count, 2)
 
     def test_show_spec(self):
-        self.display.show_spec("Spec details", ".maca/test/spec.md")
+        self.display.show_spec("Spec details", ".swainiti/test/spec.md")
         self.assertEqual(self.mock_console.print.call_count, 2)
 
     def test_show_generated_files(self):

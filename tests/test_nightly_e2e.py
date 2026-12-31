@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
+from swainiti import swainiti_config as config
 from tests.fake_llm import patch_fake_llm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -213,7 +213,7 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
 
         bf_path = Path(str(scenarios["modify_brownfield"]["fixture_path"]))
         self.assertTrue(bf_path.is_dir())
-        self.assertFalse((bf_path / ".maca").exists())
+        self.assertFalse((bf_path / ".swainiti").exists())
         self.assertFalse((bf_path / "spec.md").exists())
         tests_run, tests_passed, output = nightly._compile_and_run_python_tests(bf_path)
         self.assertTrue(tests_passed, f"Baseline brownfield fixture tests failed:\n{output}")

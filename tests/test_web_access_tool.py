@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 
-from maca.tools.web_access import WebAccessTool, convert_bytes_to_markdown
+from swainiti.tools.web_access import WebAccessTool, convert_bytes_to_markdown
 
 
 class TestWebAccessTool(unittest.TestCase):
@@ -131,8 +131,8 @@ class TestWebAccessTool(unittest.TestCase):
         self.assertIn("Hello", md)
 
     def test_rust_authoritative_domains_and_catalog(self):
-        from maca.agents.research_registry import _TECH_CATALOG, _identify_technologies
-        from maca.tools.web_access import is_authoritative_url
+        from swainiti.agents.research_registry import _TECH_CATALOG, _identify_technologies
+        from swainiti.tools.web_access import is_authoritative_url
 
         for url in (
             "https://docs.rs/axum/latest/axum/",

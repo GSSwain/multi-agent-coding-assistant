@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.pipeline import WorkflowPipeline
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.pipeline import WorkflowPipeline
 
 
 class TestWorkflowPipeline(unittest.TestCase):
@@ -54,8 +54,8 @@ class TestWorkflowPipeline(unittest.TestCase):
             allowed_directory=".",
         )
         with (
-            mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value="/cancel"),
+            mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value="/cancel"),
         ):
             mock_spec = mock_spec_cls.return_value
             mock_spec.run.return_value = "Spec content"

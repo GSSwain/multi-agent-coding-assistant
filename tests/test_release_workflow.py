@@ -123,7 +123,7 @@ class TestReleaseWorkflow(unittest.TestCase):
         self.assertIn("uv venv", build_runs)
         self.assertIn("uv pip install", build_runs)
         self.assertIn("--help", build_runs)
-        self.assertIn("import maca", build_runs)
+        self.assertIn("import swainiti", build_runs)
         self.assertIn("sha256sum", build_runs)
         self.assertIn("SHA256SUMS.txt", build_runs)
 

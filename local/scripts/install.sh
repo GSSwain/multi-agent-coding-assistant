@@ -17,7 +17,7 @@ fi
 
 if [ -z "$UV_BIN" ]; then
   cat >&2 <<'EOF'
-uv is required to install and run MACA.
+uv is required to install and run Swainiti.
 Install uv first:
   curl -LsSf https://astral.sh/uv/install.sh | sh
   # Or on macOS with Homebrew:
@@ -57,4 +57,4 @@ elif [ -f "$ROOT_DIR/local/scripts/setup_local_llm.sh" ]; then
   bash "$ROOT_DIR/local/scripts/setup_local_llm.sh" "$@"
 fi
 
-echo "Installation complete. Run: ./local/scripts/run.sh (or: uv run maca)"
+echo "Installation complete. Run: ./local/scripts/run.sh (or: uv run swainiti)"

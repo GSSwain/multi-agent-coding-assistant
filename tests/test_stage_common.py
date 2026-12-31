@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.stages.common import (
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.common import (
     _get_orch_attr,
     _is_mock,
     build_agent_payload,
@@ -42,7 +42,7 @@ class TestStageCommon(unittest.TestCase):
 
     def test_get_orch_attr(self):
         # Existing attribute on orchestrator
-        from maca.agents.planner import PlannerAgent
+        from swainiti.agents.planner import PlannerAgent
 
         val = _get_orch_attr("PlannerAgent", fallback=None)
         self.assertEqual(val, PlannerAgent)
@@ -75,7 +75,7 @@ class TestStageCommon(unittest.TestCase):
             status="COMPLETED",
             summary="Plan generated successfully",
             details={"step_count": 3},
-            file_path=".maca/add-oauth/plan.md",
+            file_path=".swainiti/add-oauth/plan.md",
         )
         self.assertTrue(self.ctx.agent_updates["planner"]["completed"])
         self.assertEqual(

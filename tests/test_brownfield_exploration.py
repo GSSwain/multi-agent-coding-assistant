@@ -9,8 +9,8 @@ import unittest
 from typing import Any, List
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.codebase_explorer import (
+from swainiti import swainiti_config as config
+from swainiti.agents.codebase_explorer import (
     CodebaseExplorerAgent,
     build_directory_tree,
     extract_search_keywords,
@@ -19,11 +19,11 @@ from maca.agents.codebase_explorer import (
     format_localization_context,
     search_codebase,
 )
-from maca.orchestrator import Orchestrator
-from maca.permissions import PERMISSIONS_FILE_ENV
-from maca.repo_summarizer import build_repo_map
-from maca.schemas import BrownfieldLocalizationOutput
-from maca.workspace import WorkspaceManager
+from swainiti.orchestrator import Orchestrator
+from swainiti.permissions import PERMISSIONS_FILE_ENV
+from swainiti.repo_summarizer import build_repo_map
+from swainiti.schemas import BrownfieldLocalizationOutput
+from swainiti.workspace import WorkspaceManager
 from tests.fake_llm import patch_fake_llm
 
 
@@ -40,7 +40,7 @@ class _StubExplorerClient:
 
 
 def _create_large_multimodule_repo(root: str) -> None:
-    """Create a 60+ file multi-module brownfield repo with NO .maca/ folder and NO spec.md."""
+    """Create a 60+ file multi-module brownfield repo with NO .swainiti/ folder and NO spec.md."""
     # Seed 50 decoy modules alphabetically BEFORE 'z_webhooks' so a first-40-file map misses it
     for idx in range(50):
         mod_dir = os.path.join(root, f"a_module_{idx:02d}")
@@ -234,10 +234,10 @@ class TestBrownfieldHitlWorkflow(unittest.TestCase):
     def test_brownfield_simple_task_triggers_exploration_clarification_and_plan_hitl(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             _create_large_multimodule_repo(tmpdir)
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
-            # Ensure zero prior .maca folder exists
-            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".maca")))
+            # Ensure zero prior .swainiti folder exists
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".swainiti")))
 
             fake_loc = BrownfieldLocalizationOutput(
                 understood_intent="Add retry support to WebhookDispatcher",
@@ -262,7 +262,7 @@ class TestBrownfieldHitlWorkflow(unittest.TestCase):
             with (
                 mock.patch.object(CodebaseExplorerAgent, "explore", return_value=fake_loc),
                 mock.patch(
-                    "maca.orchestrator.Prompt.ask", return_value="3 retries with 100ms backoff"
+                    "swainiti.orchestrator.Prompt.ask", return_value="3 retries with 100ms backoff"
                 ),
             ):
                 result = orch.run_task(
@@ -284,7 +284,7 @@ class TestBrownfieldHitlWorkflow(unittest.TestCase):
     def test_brownfield_plan_hitl_cancel_pauses_without_modifying_repo(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             _create_large_multimodule_repo(tmpdir)
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             fake_loc = BrownfieldLocalizationOutput(

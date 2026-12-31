@@ -1,8 +1,8 @@
-"""Test-only deterministic fake LLM harness for MACA unit tests and offline CI evals.
+"""Test-only deterministic fake LLM harness for Swainiti unit tests and offline CI evals.
 
 Replaces the removed production ``MOCK_GEMMA_FALLBACK`` / ``--mock`` mode with
 explicit, test-scoped ``unittest.mock`` patching so zero mock logic ships in
-``src/maca/``.
+``src/swainiti/``.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ import re
 from typing import Any, Dict, Iterator, List, Optional
 from unittest import mock
 
-from maca import maca_config as config
-from maca.clarifier import FrameworkBootstrapClarifier, _extract_version_from_prompt
-from maca.models.usage import estimate_usage
+from swainiti import swainiti_config as config
+from swainiti.clarifier import FrameworkBootstrapClarifier, _extract_version_from_prompt
+from swainiti.models.usage import estimate_usage
 
 
 def _extract_prompt_version(prompt: str, pattern: str, fallback: str) -> str:
@@ -288,7 +288,7 @@ def generate_fake_response(provider: str, prompt: str, system_instruction: str =
     is_plain_java = "java" in prompt_lower and not (is_spring_boot or is_spring_framework)
 
     if "task routing agent" in sys_lower or "classify the user task" in sys_lower:
-        from maca.evaluator import ComplexityEvaluator
+        from swainiti.evaluator import ComplexityEvaluator
 
         task_text = prompt
         if "Input JSON:" in prompt:
@@ -572,10 +572,10 @@ def patch_fake_llm(
     disable_web: bool = True,
     static_tech_discovery: bool = True,
 ) -> Iterator[None]:
-    """Patch MACA model clients and offline external probes strictly inside tests/evals."""
-    from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-    from maca.agents.qa import QAEngineerAgent
-    from maca.test_runner import BuildTestResult
+    """Patch Swainiti model clients and offline external probes strictly inside tests/evals."""
+    from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+    from swainiti.agents.qa import QAEngineerAgent
+    from swainiti.test_runner import BuildTestResult
 
     orig_qa_run_tests = QAEngineerAgent.run_tests
     orig_verify_build = CodeCompletionVerifierAgent.verify_build_and_tests
@@ -611,50 +611,50 @@ def patch_fake_llm(
     with contextlib.ExitStack() as stack:
         stack.enter_context(
             mock.patch(
-                "maca.models.local_llm.LocalOllamaClient.generate",
+                "swainiti.models.local_llm.LocalOllamaClient.generate",
                 new=_fake_generate("gemma"),
             )
         )
         stack.enter_context(
             mock.patch(
-                "maca.models.local_llm.LocalOllamaClient.get_context_window",
+                "swainiti.models.local_llm.LocalOllamaClient.get_context_window",
                 new=_fake_get_context_window,
             )
         )
         stack.enter_context(
             mock.patch(
-                "maca.models.gemini.GeminiClient.generate",
+                "swainiti.models.gemini.GeminiClient.generate",
                 new=_fake_generate("gemini"),
             )
         )
         stack.enter_context(
             mock.patch(
-                "maca.models.claude.ClaudeClient.generate",
+                "swainiti.models.claude.ClaudeClient.generate",
                 new=_fake_generate("claude"),
             )
         )
         stack.enter_context(
             mock.patch(
-                "maca.test_runner._maybe_wrap_python_with_uv",
+                "swainiti.test_runner._maybe_wrap_python_with_uv",
                 side_effect=lambda cmd, _sandbox_dir: cmd,
             )
         )
         stack.enter_context(
-            mock.patch("maca.toolchain_probe.probe_local_toolchain", return_value={})
+            mock.patch("swainiti.toolchain_probe.probe_local_toolchain", return_value={})
         )
         stack.enter_context(
-            mock.patch("maca.agents.researcher.probe_local_toolchain", return_value={})
+            mock.patch("swainiti.agents.researcher.probe_local_toolchain", return_value={})
         )
         if online_cloud:
             stack.enter_context(
                 mock.patch(
-                    "maca.health.BackendHealthService.is_gemini_online",
+                    "swainiti.health.BackendHealthService.is_gemini_online",
                     side_effect=lambda _self=None: bool(config.get_gemini_api_key()),
                 )
             )
             stack.enter_context(
                 mock.patch(
-                    "maca.health.BackendHealthService.is_claude_online",
+                    "swainiti.health.BackendHealthService.is_claude_online",
                     side_effect=lambda _self=None: bool(config.get_claude_api_key()),
                 )
             )
@@ -662,7 +662,7 @@ def patch_fake_llm(
             stack.enter_context(mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False))
         if static_tech_discovery:
             stack.enter_context(
-                mock.patch("maca.tech_discovery._is_mock_client", return_value=True)
+                mock.patch("swainiti.tech_discovery._is_mock_client", return_value=True)
             )
         if skip_non_python_build:
             stack.enter_context(

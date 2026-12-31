@@ -11,10 +11,10 @@ from unittest import mock
 
 import httpx
 
-from maca import maca_config as config
-from maca.agents.researcher import ResearcherAgent
-from maca.knowledge_store import load_knowledge
-from maca.tools.web_access import (
+from swainiti import swainiti_config as config
+from swainiti.agents.researcher import ResearcherAgent
+from swainiti.knowledge_store import load_knowledge
+from swainiti.tools.web_access import (
     WebAccessTool,
     build_official_docs_search_query,
     is_blocked_third_party_domain,
@@ -366,7 +366,7 @@ class TestResearcherAgentGoogleDocsIntegration(unittest.TestCase):
                 self.assertTrue(stub_llm.prompts)
                 self.assertIn("hx-get and hx-swap", stub_llm.prompts[0])
                 # Trace file persisted on disk with Google Search metadata
-                trace_file = os.path.join(tmpdir, ".maca", "htmx-demo", "research_trace.json")
+                trace_file = os.path.join(tmpdir, ".swainiti", "htmx-demo", "research_trace.json")
                 self.assertTrue(os.path.exists(trace_file))
                 with open(trace_file, "r", encoding="utf-8") as fh:
                     trace_data = json.load(fh)

@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca.tech_skills import render_skill_instructions
-from maca.test_runner import (
+from swainiti.tech_skills import render_skill_instructions
+from swainiti.test_runner import (
     _execute_test_command_with_retries,
     _extract_pyproject_dependencies,
     _find_stdlib_deps_in_pyproject,
@@ -19,7 +19,7 @@ from maca.test_runner import (
     _TestExecutionOutcome,
     resolve_test_command,
 )
-from maca.workspace import WorkspaceManager
+from swainiti.workspace import WorkspaceManager
 
 
 class TestPythonUvQaProvisioning(unittest.TestCase):
@@ -81,20 +81,20 @@ dependencies = ["fastapi>=0.100.0", "sqlite3", "asyncio>=1.0"]
 [project]
 name = "demo"
 version = "0.1.0"
-dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
+dependencies = ["nonexistent_swainiti_pkg_xyz>=1.0.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0.0"]
 """,
                 encoding="utf-8",
             )
-            with mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/bin/uv"):
+            with mock.patch("swainiti.test_runner.shutil.which", return_value="/usr/local/bin/uv"):
                 cmd = resolve_test_command(root)
             self.assertIsNotNone(cmd)
             assert cmd is not None
             self.assertEqual(cmd[:3], ["uv", "run", "--no-project"])
             self.assertIn("--with", cmd)
-            self.assertIn("nonexistent_maca_pkg_xyz>=1.0.0", cmd)
+            self.assertIn("nonexistent_swainiti_pkg_xyz>=1.0.0", cmd)
             self.assertIn("pytest", cmd)
 
     def test_python_skill_warns_against_stdlib_packages_in_pyproject(self):
@@ -115,7 +115,7 @@ dev = ["pytest>=7.0.0"]
 [project]
 name = "demo"
 version = "0.1.0"
-dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
+dependencies = ["nonexistent_swainiti_pkg_xyz>=1.0.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0.0"]
@@ -126,7 +126,7 @@ dev = ["pytest>=7.0.0"]
             def fake_which(name: str):
                 return "/Users/test/.local/bin/uv" if name == "uv" else None
 
-            with mock.patch("maca.test_runner.shutil.which", side_effect=fake_which):
+            with mock.patch("swainiti.test_runner.shutil.which", side_effect=fake_which):
                 cmd = resolve_test_command(root)
             self.assertIsNotNone(cmd)
             assert cmd is not None
@@ -143,8 +143,8 @@ dev = ["pytest>=7.0.0"]
             local_uv.write_text("#!/bin/sh\n", encoding="utf-8")
             local_uv.chmod(0o755)
             with (
-                mock.patch("maca.test_runner.shutil.which", return_value=None),
-                mock.patch("maca.test_runner.Path.home", return_value=fake_home),
+                mock.patch("swainiti.test_runner.shutil.which", return_value=None),
+                mock.patch("swainiti.test_runner.Path.home", return_value=fake_home),
             ):
                 resolved = _find_uv_executable()
             self.assertEqual(resolved, str(local_uv))
@@ -162,7 +162,7 @@ dev = ["pytest>=7.0.0"]
 [project]
 name = "demo"
 version = "0.1.0"
-dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
+dependencies = ["nonexistent_swainiti_pkg_xyz>=1.0.0"]
 """,
                 encoding="utf-8",
             )
@@ -184,8 +184,8 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
                 return 0, "1 passed in 0.10s", "", False
 
             with (
-                mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/bin/uv"),
-                mock.patch("maca.test_runner._run_isolated_command", side_effect=fake_run),
+                mock.patch("swainiti.test_runner.shutil.which", return_value="/usr/local/bin/uv"),
+                mock.patch("swainiti.test_runner._run_isolated_command", side_effect=fake_run),
             ):
                 res = _retry_zero_discovered_python_tests(
                     root, ["tests/conftest.py", "tests/test_api.py"], 30.0, initial
@@ -194,7 +194,7 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
             self.assertEqual(len(seen_cmds), 1)
             self.assertEqual(seen_cmds[0][:3], ["uv", "run", "--no-project"])
             self.assertIn("pytest", seen_cmds[0])
-            self.assertIn("nonexistent_maca_pkg_xyz>=1.0.0", seen_cmds[0])
+            self.assertIn("nonexistent_swainiti_pkg_xyz>=1.0.0", seen_cmds[0])
 
     def test_exit4_pytest_fallback_wraps_with_uv(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,7 +204,7 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
 [project]
 name = "demo"
 version = "0.1.0"
-dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
+dependencies = ["nonexistent_swainiti_pkg_xyz>=1.0.0"]
 """,
                 encoding="utf-8",
             )
@@ -217,8 +217,8 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
                 return 0, "2 passed in 0.05s", "", False
 
             with (
-                mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/bin/uv"),
-                mock.patch("maca.test_runner._run_isolated_command", side_effect=fake_run),
+                mock.patch("swainiti.test_runner.shutil.which", return_value="/usr/local/bin/uv"),
+                mock.patch("swainiti.test_runner._run_isolated_command", side_effect=fake_run),
             ):
                 outcome, _ = _execute_test_command_with_retries(
                     root,
@@ -239,7 +239,7 @@ dependencies = ["nonexistent_maca_pkg_xyz>=1.0.0"]
             self.assertEqual(outcome.tests_run, 2)
             self.assertEqual(len(seen_cmds), 2)
             self.assertEqual(seen_cmds[1][:3], ["uv", "run", "--no-project"])
-            self.assertIn("nonexistent_maca_pkg_xyz>=1.0.0", seen_cmds[1])
+            self.assertIn("nonexistent_swainiti_pkg_xyz>=1.0.0", seen_cmds[1])
 
     def test_python_skill_includes_sqlalchemy_staticpool_test_isolation_guidance(self):
         qa_gen = render_skill_instructions("qa_test_gen", tech_context={"language": "Python"})

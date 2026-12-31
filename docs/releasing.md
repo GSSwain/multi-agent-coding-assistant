@@ -1,6 +1,6 @@
 # Releasing & Packaging Verification Guide
 
-MACA uses a **3-stage safe release ladder** to validate packaging, wheel installation, release artifacts, and OIDC Trusted Publishing end-to-end **without ever touching production PyPI (`pypi.org`)** prior to final `v1.0.0` sign-off.
+Swainiti uses a **3-stage safe release ladder** to validate packaging, wheel installation, release artifacts, and OIDC Trusted Publishing end-to-end **without ever touching production PyPI (`pypi.org`)** prior to final `v1.0.0` sign-off.
 
 > [!IMPORTANT]
 > **Production `pypi.org` publishing is intentionally deferred** until final `v1.0.0` release sign-off. No workflow in this repository publishes to `upload.pypi.org` or production `pypi.org`.
@@ -30,7 +30,7 @@ uv run poe wheel-test
 What this validates:
 - All static checks (Ruff lint/format, Mypy, Bandit) and unit tests pass.
 - `uv build` produces a valid `.whl` and `.tar.gz` under `dist/`.
-- Installing the built wheel into a clean, isolated virtual environment outside the repo succeeds and exposes working `maca` CLI entry points (`maca --help`, `maca --version`) and `import maca` from the installed wheel rather than the source tree.
+- Installing the built wheel into a clean, isolated virtual environment outside the repo succeeds and exposes working `swainiti` CLI entry points (`swainiti --help`, `swainiti --version`) and `import swainiti` from the installed wheel rather than the source tree.
 
 ---
 
@@ -67,9 +67,9 @@ Before running Stage 3 with `dry_run_only: false` for the first time, a reposito
    - *(Recommended)* Add **Required reviewers** or branch restrictions so only approved maintainers can trigger uploads.
 2. **Register a Pending Trusted Publisher on TestPyPI:**
    - Sign in to **[https://test.pypi.org](https://test.pypi.org)** (separate account from production `pypi.org`).
-   - Open **Your Account → Publishing → Add a new pending publisher** (or **Manage → Publishing** on an existing `maca-ai` TestPyPI project).
+   - Open **Your Account → Publishing → Add a new pending publisher** (or **Manage → Publishing** on an existing `swainiti` TestPyPI project).
    - Fill in the exact fields:
-     - **PyPI Project Name:** `maca-ai`
+     - **PyPI Project Name:** `swainiti`
      - **Owner:** `GSSwain`
      - **Repository name:** `multi-agent-coding-assistant`
      - **Workflow name:** `publish-testpypi.yml`
@@ -93,16 +93,16 @@ gh workflow run publish-testpypi.yml -f dry_run_only=false -f verify_install=tru
 After a successful upload, anyone can test installing the pre-release from TestPyPI in a clean temporary environment (using `--extra-index-url https://pypi.org/simple` so transitive dependencies resolve from PyPI):
 
 ```sh
-uv venv /tmp/maca-testpypi-check --python 3.11
+uv venv /tmp/swainiti-testpypi-check --python 3.11
 uv pip install \
-  --python /tmp/maca-testpypi-check/bin/python \
+  --python /tmp/swainiti-testpypi-check/bin/python \
   --index-url https://test.pypi.org/simple/ \
   --extra-index-url https://pypi.org/simple \
   --index-strategy unsafe-best-match \
-  "maca-ai==1.0.0a0"
+  "swainiti==1.0.0a0"
 
-/tmp/maca-testpypi-check/bin/maca --help
-/tmp/maca-testpypi-check/bin/python -c "import maca; print(maca.__file__)"
+/tmp/swainiti-testpypi-check/bin/swainiti --help
+/tmp/swainiti-testpypi-check/bin/python -c "import swainiti; print(swainiti.__file__)"
 ```
 
 ---

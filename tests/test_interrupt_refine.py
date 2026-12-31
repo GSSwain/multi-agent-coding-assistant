@@ -9,14 +9,14 @@ import unittest
 from typing import Any, Dict, List
 from unittest import mock
 
-from maca import maca_config as config
-from maca.adk_runner import default_console_interrupt_handler
-from maca.agents.refiner import TaskRefinerAgent, fallback_analyze_delta
-from maca.main import resume_task_by_id
-from maca.orchestrator import Orchestrator
-from maca.permissions import PERMISSIONS_FILE_ENV
-from maca.schemas import TaskRefinementOutput
-from maca.task_refiner import (
+from swainiti import swainiti_config as config
+from swainiti.adk_runner import default_console_interrupt_handler
+from swainiti.agents.refiner import TaskRefinerAgent, fallback_analyze_delta
+from swainiti.main import resume_task_by_id
+from swainiti.orchestrator import Orchestrator
+from swainiti.permissions import PERMISSIONS_FILE_ENV
+from swainiti.schemas import TaskRefinementOutput
+from swainiti.task_refiner import (
     InterruptDecision,
     WorkflowCheckpoint,
     compute_unified_diff,
@@ -24,7 +24,7 @@ from maca.task_refiner import (
     should_double_check_with_user,
     summarize_diff_stats,
 )
-from maca.test_runner import BuildTestResult
+from swainiti.test_runner import BuildTestResult
 from tests.fake_llm import patch_fake_llm
 
 
@@ -136,14 +136,16 @@ class TestDeltaAndIntentUtilities(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             orch = Orchestrator(tmpdir)
             record = orch.task_store.create_task("Temp task", task_name="temp-task")
-            orch.workspace.write_file(".maca/temp-task/plan.md", "# Plan\n")
+            orch.workspace.write_file(".swainiti/temp-task/plan.md", "# Plan\n")
             orch.workspace.flush_to_staging("temp-task", {"foo.py": "x = 1\n"})
-            self.assertTrue(os.path.exists(os.path.join(tmpdir, ".maca", "temp-task", "staging")))
+            self.assertTrue(
+                os.path.exists(os.path.join(tmpdir, ".swainiti", "temp-task", "staging"))
+            )
 
             removed, rel = orch.workspace.cleanup_task("temp-task")
             self.assertTrue(removed)
-            self.assertEqual(rel, ".maca/temp-task")
-            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".maca", "temp-task")))
+            self.assertEqual(rel, ".swainiti/temp-task")
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".swainiti", "temp-task")))
 
             self.assertIsNotNone(orch.task_store.get_task_by_id(record["task_id"]))
             self.assertTrue(orch.task_store.delete_task(record["task_id"]))
@@ -151,7 +153,7 @@ class TestDeltaAndIntentUtilities(unittest.TestCase):
 
     def test_format_resume_command(self):
         self.assertEqual(
-            format_resume_command("abc123456789", os.getcwd()), "maca --resume abc123456789"
+            format_resume_command("abc123456789", os.getcwd()), "swainiti --resume abc123456789"
         )
         other_cmd = format_resume_command("abc123456789", "/tmp/some-other-repo")
         self.assertIn("--resume abc123456789", other_cmd)
@@ -176,7 +178,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_continue_resumes_and_completes_without_replanning(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             orig_run_coder = orch.pipeline.coding_stage.run_coder_step
             interrupted_once = {"done": False}
@@ -218,7 +220,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_stop_keep_work_saves_wip_and_allows_direct_id_resume(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             with (
@@ -262,7 +264,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_stop_discard_cleans_up_wip_and_task_record(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             with mock.patch.object(
@@ -280,14 +282,14 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
             self.assertEqual(result.status, "stopped_cleaned")
             self.assertTrue(result.cancelled)
-            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".maca", result.task_name)))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, ".swainiti", result.task_name)))
             self.assertEqual(orch.task_store.load_tasks(), [])
             # Target workspace was never modified
             self.assertFalse(os.path.exists(os.path.join(tmpdir, "output_gemma.py")))
 
     def test_interrupt_refine_detects_delta_double_checks_and_applies_targeted_update(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             orig_qa = orch.pipeline.qa_stage.run_qa_gate_step
             interrupted_once = {"done": False}
@@ -389,7 +391,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_refine_major_rewrite_clears_staging_and_replans(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             orig_qa = orch.pipeline.qa_stage.run_qa_gate_step
             interrupted_once = {"done": False}
@@ -446,7 +448,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_non_interactive_pauses_and_prints_resume_command(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             with (
@@ -481,21 +483,21 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
             )
             payload = {
                 "checkpoint": cp,
-                "plan_path": ".maca/demo/plan.md",
-                "spec_path": ".maca/demo/spec.md",
+                "plan_path": ".swainiti/demo/plan.md",
+                "spec_path": ".swainiti/demo/spec.md",
                 "staged_files": ["app.py"],
                 "display": orch.display,
             }
 
             # Stop + discard (n)
-            with mock.patch("maca.orchestrator.Prompt.ask", side_effect=["stop", "n"]):
+            with mock.patch("swainiti.orchestrator.Prompt.ask", side_effect=["stop", "n"]):
                 dec = default_console_interrupt_handler("menu", payload)
             self.assertEqual(dec.action, "stop")
             self.assertFalse(dec.keep_work)
 
             # Refine with instructions
             with mock.patch(
-                "maca.orchestrator.Prompt.ask", side_effect=["refine", "Add logging to app.py"]
+                "swainiti.orchestrator.Prompt.ask", side_effect=["refine", "Add logging to app.py"]
             ):
                 dec = default_console_interrupt_handler("menu", payload)
             self.assertEqual(dec.action, "refine")
@@ -510,7 +512,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
                 needs_confirmation=True,
                 confidence="MEDIUM",
             )
-            with mock.patch("maca.orchestrator.Prompt.ask", return_value="y"):
+            with mock.patch("swainiti.orchestrator.Prompt.ask", return_value="y"):
                 reply = default_console_interrupt_handler(
                     "confirm_refinement",
                     {
@@ -525,7 +527,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_refine_removes_obsolete_staged_files_during_spec_update(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             interrupted_once = {"done": False}
 
@@ -588,7 +590,7 @@ class TestInterruptPauseRefineStopWorkflow(unittest.TestCase):
 
     def test_interrupt_refine_plan_pivot_regenerates_spec_on_medium_task(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             orig_coder = orch.pipeline.coding_stage.run_coder_step
             interrupted_once = {"done": False}

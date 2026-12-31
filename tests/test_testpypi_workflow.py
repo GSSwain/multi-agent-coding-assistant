@@ -134,7 +134,7 @@ class TestTestPyPIWorkflow(unittest.TestCase):
         env_cfg = publish_job.get("environment")
         self.assertIsInstance(env_cfg, dict)
         self.assertEqual(env_cfg.get("name"), "testpypi")
-        self.assertEqual(env_cfg.get("url"), "https://test.pypi.org/p/maca-ai")
+        self.assertEqual(env_cfg.get("url"), "https://test.pypi.org/p/swainiti")
         self.assertEqual(publish_job.get("needs"), "build-dist")
         self.assertIn("inputs.dry_run_only != true", str(publish_job.get("if", "")))
 

@@ -3,10 +3,10 @@
 
 Builds both wheel (``.whl``) and sdist (``.tar.gz``) into a temporary directory outside
 the repository checkout via ``uv build``, inspects the wheel archive to ensure expected
-``maca/`` modules are packaged without leaking local/repo-only artifacts (``.maca/``,
+``swainiti/`` modules are packaged without leaking local/repo-only artifacts (``.swainiti/``,
 ``.env``, ``tests/``, ``skills/``), installs ONLY the built wheel into a fresh isolated
-virtual environment outside the repository, and smoke-tests ``maca --version``,
-``maca -V``, ``maca --help``, and ``import maca, maca.security`` from a clean working
+virtual environment outside the repository, and smoke-tests ``swainiti --version``,
+``swainiti -V``, ``swainiti --help``, and ``import swainiti, swainiti.security`` from a clean working
 directory outside the repository.
 """
 
@@ -25,14 +25,14 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 REQUIRED_WHEEL_MODULES: Tuple[str, ...] = (
-    "maca/__init__.py",
-    "maca/main.py",
-    "maca/version.py",
-    "maca/security/__init__.py",
+    "swainiti/__init__.py",
+    "swainiti/main.py",
+    "swainiti/version.py",
+    "swainiti/security/__init__.py",
 )
 
 FORBIDDEN_WHEEL_PREFIXES: Tuple[str, ...] = (
-    ".maca/",
+    ".swainiti/",
     "tests/",
     "skills/",
     ".github/",
@@ -88,16 +88,16 @@ def validate_wheel_entries(entries: Sequence[str]) -> List[str]:
             errors.append(f"Missing required packaged module in wheel: {required}")
 
     has_metadata = any(
-        e.endswith(".dist-info/METADATA") and e.startswith("maca_ai-") for e in normalized
+        e.endswith(".dist-info/METADATA") and e.startswith("swainiti-") for e in normalized
     )
     if not has_metadata:
-        errors.append("Missing maca_ai-*.dist-info/METADATA in wheel")
+        errors.append("Missing swainiti-*.dist-info/METADATA in wheel")
 
     has_entry_points = any(
-        e.endswith(".dist-info/entry_points.txt") and e.startswith("maca_ai-") for e in normalized
+        e.endswith(".dist-info/entry_points.txt") and e.startswith("swainiti-") for e in normalized
     )
     if not has_entry_points:
-        errors.append("Missing maca_ai-*.dist-info/entry_points.txt in wheel")
+        errors.append("Missing swainiti-*.dist-info/entry_points.txt in wheel")
 
     for entry in normalized:
         lower = entry.lower()
@@ -109,8 +109,8 @@ def validate_wheel_entries(entries: Sequence[str]) -> List[str]:
                 errors.append(f"Forbidden path leaked into wheel ({forbidden_prefix}): {entry}")
                 break
 
-        if ".maca" in parts and not lower.startswith(".maca/"):
-            errors.append(f"Forbidden .maca directory leaked into wheel: {entry}")
+        if ".swainiti" in parts and not lower.startswith(".swainiti/"):
+            errors.append(f"Forbidden .swainiti directory leaked into wheel: {entry}")
 
         if basename == ".env" or basename.startswith(".env."):
             errors.append(f"Forbidden environment file leaked into wheel: {entry}")
@@ -139,13 +139,13 @@ def get_venv_executables(
     *,
     is_windows: Optional[bool] = None,
 ) -> Tuple[Path, Path]:
-    """Return ``(python_exe, maca_exe)`` paths for a virtual environment across OSes."""
+    """Return ``(python_exe, swainiti_exe)`` paths for a virtual environment across OSes."""
     win = (os.name == "nt") if is_windows is None else is_windows
     if win:
         scripts_dir = venv_dir / "Scripts"
-        return scripts_dir / "python.exe", scripts_dir / "maca.exe"
+        return scripts_dir / "python.exe", scripts_dir / "swainiti.exe"
     bin_dir = venv_dir / "bin"
-    return bin_dir / "python", bin_dir / "maca"
+    return bin_dir / "python", bin_dir / "swainiti"
 
 
 def build_clean_subprocess_env(base_env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
@@ -175,22 +175,22 @@ def verify_imported_module_location(
     venv_dir: Path,
     repo_src_dir: Path,
 ) -> Path:
-    """Assert that ``maca.__file__`` resolves inside the isolated venv site-packages."""
+    """Assert that ``swainiti.__file__`` resolves inside the isolated venv site-packages."""
     cleaned = imported_file.strip()
     if not cleaned:
-        raise RuntimeError("Isolated import check produced an empty maca.__file__ path.")
+        raise RuntimeError("Isolated import check produced an empty swainiti.__file__ path.")
 
     imported_path = Path(cleaned).resolve()
     if _is_subpath(imported_path, repo_src_dir):
         raise RuntimeError(
-            f"maca imported from repository source ({imported_path}) instead of installed wheel!"
+            f"swainiti imported from repository source ({imported_path}) instead of installed wheel!"
         )
     if not _is_subpath(imported_path, venv_dir):
         raise RuntimeError(
-            f"maca imported from outside isolated venv ({imported_path}); expected inside {venv_dir}"
+            f"swainiti imported from outside isolated venv ({imported_path}); expected inside {venv_dir}"
         )
     if "site-packages" not in [part.lower() for part in imported_path.parts]:
-        raise RuntimeError(f"Expected maca.__file__ inside site-packages, got: {imported_path}")
+        raise RuntimeError(f"Expected swainiti.__file__ inside site-packages, got: {imported_path}")
     return imported_path
 
 
@@ -234,7 +234,7 @@ def verify_wheel_install(repo_root: Optional[Path] = None, keep_temp: bool = Fal
     pkg_name, expected_version = read_expected_project_metadata(root)
     expected_banner = f"{pkg_name} {expected_version}"
 
-    temp_root = Path(tempfile.mkdtemp(prefix="maca-wheel-test-")).resolve()
+    temp_root = Path(tempfile.mkdtemp(prefix="swainiti-wheel-test-")).resolve()
     try:
         if _is_subpath(temp_root, root):
             raise RuntimeError(
@@ -266,7 +266,7 @@ def verify_wheel_install(repo_root: Optional[Path] = None, keep_temp: bool = Fal
             formatted = "\n  - ".join(all_errors)
             raise RuntimeError(f"Package content validation failed:\n  - {formatted}")
         print(
-            "      Archive inspection passed (required maca/ modules present, no forbidden leaks)."
+            "      Archive inspection passed (required swainiti/ modules present, no forbidden leaks)."
         )
 
         print(f"[3/6] Creating isolated virtual environment outside repo: {venv_dir}")
@@ -276,7 +276,7 @@ def verify_wheel_install(repo_root: Optional[Path] = None, keep_temp: bool = Fal
             env=build_clean_subprocess_env(),
             step_name="uv venv",
         )
-        venv_python, maca_bin = get_venv_executables(venv_dir)
+        venv_python, swainiti_bin = get_venv_executables(venv_dir)
         if not venv_python.exists():
             raise RuntimeError(f"Expected venv Python executable not found: {venv_python}")
 
@@ -287,64 +287,68 @@ def verify_wheel_install(repo_root: Optional[Path] = None, keep_temp: bool = Fal
             env=build_clean_subprocess_env(),
             step_name="uv pip install wheel",
         )
-        if not maca_bin.exists():
-            raise RuntimeError(f"Expected installed CLI entry point not found: {maca_bin}")
+        if not swainiti_bin.exists():
+            raise RuntimeError(f"Expected installed CLI entry point not found: {swainiti_bin}")
 
         clean_env = build_clean_subprocess_env()
 
         print("[5/6] Smoke-testing installed CLI from clean external working directory...")
         ver_proc = _run_checked(
-            [str(maca_bin), "--version"],
+            [str(swainiti_bin), "--version"],
             cwd=work_dir,
             env=clean_env,
-            step_name="maca --version",
+            step_name="swainiti --version",
         )
         ver_out = ver_proc.stdout.strip()
         if expected_banner not in ver_out:
             raise RuntimeError(
-                f"Unexpected `maca --version` output: expected '{expected_banner}', got '{ver_out}'"
+                f"Unexpected `swainiti --version` output: expected '{expected_banner}', got '{ver_out}'"
             )
-        print(f"      maca --version -> {ver_out}")
+        print(f"      swainiti --version -> {ver_out}")
 
         short_ver_proc = _run_checked(
-            [str(maca_bin), "-V"],
+            [str(swainiti_bin), "-V"],
             cwd=work_dir,
             env=clean_env,
-            step_name="maca -V",
+            step_name="swainiti -V",
         )
         if short_ver_proc.stdout.strip() != ver_out:
             raise RuntimeError(
-                f"`maca -V` output '{short_ver_proc.stdout.strip()}' did not match "
-                f"`maca --version` output '{ver_out}'"
+                f"`swainiti -V` output '{short_ver_proc.stdout.strip()}' did not match "
+                f"`swainiti --version` output '{ver_out}'"
             )
 
         help_proc = _run_checked(
-            [str(maca_bin), "--help"],
+            [str(swainiti_bin), "--help"],
             cwd=work_dir,
             env=clean_env,
-            step_name="maca --help",
+            step_name="swainiti --help",
         )
         help_out = help_proc.stdout
         for required_flag in ("--version", "--model", "--resume"):
             if required_flag not in help_out:
                 raise RuntimeError(
-                    f"`maca --help` output missing expected flag '{required_flag}'.\n{help_out}"
+                    f"`swainiti --help` output missing expected flag '{required_flag}'.\n{help_out}"
                 )
-        print("      maca --help    -> OK (--version, --model, --resume present)")
+        print("      swainiti --help    -> OK (--version, --model, --resume present)")
 
         print("[6/6] Verifying installed package import path is inside isolated site-packages...")
         imp_proc = _run_checked(
-            [str(venv_python), "-c", "import maca, maca.security; print(maca.__file__)"],
+            [
+                str(venv_python),
+                "-c",
+                "import swainiti, swainiti.security; print(swainiti.__file__)",
+            ],
             cwd=work_dir,
             env=clean_env,
-            step_name="isolated python import maca",
+            step_name="isolated python import swainiti",
         )
         imported_path = verify_imported_module_location(
             imp_proc.stdout,
             venv_dir=venv_dir,
             repo_src_dir=repo_src_dir,
         )
-        print(f"      maca.__file__  -> {imported_path}")
+        print(f"      swainiti.__file__  -> {imported_path}")
         print(f"SUCCESS: Local wheel build & isolated venv smoke test passed ({expected_banner}).")
     finally:
         if keep_temp:
@@ -355,7 +359,7 @@ def verify_wheel_install(repo_root: Optional[Path] = None, keep_temp: bool = Fal
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build MACA wheel/sdist locally and smoke-test install in an isolated venv."
+        description="Build Swainiti wheel/sdist locally and smoke-test install in an isolated venv."
     )
     parser.add_argument(
         "--keep-temp",

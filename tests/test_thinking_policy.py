@@ -6,12 +6,12 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-from maca.agents.planner import PlannerAgent
-from maca.agents.qa import QAEngineerAgent
-from maca.models.local_llm import LocalOllamaClient
-from maca.thinking_policy import (
+from swainiti import swainiti_config as config
+from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from swainiti.agents.planner import PlannerAgent
+from swainiti.agents.qa import QAEngineerAgent
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.thinking_policy import (
     format_cli_think_flag,
     parse_thinking_level,
     resolve_thinking_level,
@@ -324,7 +324,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         with (
             mock.patch("urllib.request.urlopen", side_effect=OSError("http down")),
             mock.patch("subprocess.run") as run_mock,
-            self.assertLogs("maca.models.local_llm", level="ERROR") as logs,
+            self.assertLogs("swainiti.models.local_llm", level="ERROR") as logs,
             self.assertRaises(RuntimeError) as ctx,
         ):
             client.generate("hello", think="low")
@@ -353,8 +353,8 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from maca.context import TaskContext, bind_task_context
-        from maca.workspace import WorkspaceManager
+        from swainiti.context import TaskContext, bind_task_context
+        from swainiti.workspace import WorkspaceManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = Path(tmpdir)
@@ -389,7 +389,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 {"status": "PASSED", "context": tc.to_dict()},
                 task_description=tc.task,
             )
-            saved = json.loads((repo / ".maca" / tc.task_name / "task.json").read_text("utf-8"))
+            saved = json.loads((repo / ".swainiti" / tc.task_name / "task.json").read_text("utf-8"))
             self.assertEqual(saved["execution_stats"]["total_model_calls"], 2)
             self.assertEqual(saved["execution_stats"]["attempts"]["qa_gate"], 2)
             self.assertEqual(len(saved["model_calls"]), 2)

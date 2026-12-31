@@ -4,19 +4,19 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca import maca_config as config
-from maca.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
-from maca.main import (
+from swainiti import swainiti_config as config
+from swainiti.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
+from swainiti.main import (
     _build_arg_parser,
     _execute_task_prompt,
     handle_continue_intent,
     parse_interactive_command,
     resume_task_by_id,
 )
-from maca.orchestrator import Orchestrator
-from maca.task_refiner import TaskTerminatedInterrupt
-from maca.task_store import TaskStore
-from maca.test_runner import BuildTestResult
+from swainiti.orchestrator import Orchestrator
+from swainiti.task_refiner import TaskTerminatedInterrupt
+from swainiti.task_store import TaskStore
+from swainiti.test_runner import BuildTestResult
 from tests.fake_llm import patch_fake_llm
 
 
@@ -161,7 +161,7 @@ class ContinueTaskTests(unittest.TestCase):
 
             # Newest-first: 1 -> Latest task, 2 -> Older task (2 hours older, still selectable!)
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="1"),
+                mock.patch("swainiti.main.Prompt.ask", return_value="1"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
                 mock.patch.object(orch.evaluator, "evaluate") as eval_mock,
             ):
@@ -175,7 +175,7 @@ class ContinueTaskTests(unittest.TestCase):
 
             # Select the 2-hour-old session directly (#2)
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="2"),
+                mock.patch("swainiti.main.Prompt.ask", return_value="2"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 resumed_older = handle_continue_intent(orch)
@@ -184,7 +184,7 @@ class ContinueTaskTests(unittest.TestCase):
             self.assertEqual(resume_mock.call_args[0][0]["task_id"], older["task_id"])
 
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="cancel"),
+                mock.patch("swainiti.main.Prompt.ask", return_value="cancel"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 resumed_cancelled = handle_continue_intent(orch)
@@ -211,7 +211,7 @@ class ContinueTaskTests(unittest.TestCase):
             # Navigate page 1 -> next (page 2) -> prev (page 1) -> next (page 2) -> pick "12"
             with (
                 mock.patch(
-                    "maca.main.Prompt.ask", side_effect=["n", "p", "next", "12"]
+                    "swainiti.main.Prompt.ask", side_effect=["n", "p", "next", "12"]
                 ) as ask_mock,
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
@@ -224,7 +224,7 @@ class ContinueTaskTests(unittest.TestCase):
 
             # User can also type a conversation ID from page 3 directly at page 1 prompt
             with (
-                mock.patch("maca.main.Prompt.ask", return_value=oldest_conv["task_id"]),
+                mock.patch("swainiti.main.Prompt.ask", return_value=oldest_conv["task_id"]),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 resumed_by_typed_id = handle_continue_intent(orch)
@@ -239,7 +239,9 @@ class ContinueTaskTests(unittest.TestCase):
             orch.task_store.create_task("Newest session", complexity="SIMPLE", now_ts=90000.0)
 
             with (
-                mock.patch("maca.main.Prompt.ask", side_effect=AssertionError("should not prompt")),
+                mock.patch(
+                    "swainiti.main.Prompt.ask", side_effect=AssertionError("should not prompt")
+                ),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 _execute_task_prompt(
@@ -256,7 +258,7 @@ class ContinueTaskTests(unittest.TestCase):
             # Unknown ID returns False cleanly
             self.assertFalse(resume_task_by_id(orch, "nonexistent99"))
 
-            # CLI parser supports both `maca --resume <id>` and `maca continue <id>`
+            # CLI parser supports both `swainiti --resume <id>` and `swainiti continue <id>`
             parser = _build_arg_parser()
             args_flag = parser.parse_args(["--resume", target["task_id"]])
             self.assertEqual(args_flag.resume, target["task_id"])
@@ -264,9 +266,9 @@ class ContinueTaskTests(unittest.TestCase):
             args_pos = parser.parse_args(["continue", target["task_id"]])
             self.assertEqual(" ".join(args_pos.task), f"continue {target['task_id']}")
 
-            # Pasting printed `maca --resume <id>` into REPL works
+            # Pasting printed `swainiti --resume <id>` into REPL works
             sub_task, _, is_cmd = parse_interactive_command(
-                f"maca --resume {target['task_id']}", parser
+                f"swainiti --resume {target['task_id']}", parser
             )
             self.assertTrue(is_cmd)
             self.assertEqual(sub_task, f"resume {target['task_id']}")
@@ -332,7 +334,7 @@ class ContinueTaskTests(unittest.TestCase):
 
             # Newest-first order: 1 -> Task B, 2 -> Task A. User picks "2".
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="2") as prompt_mock,
+                mock.patch("swainiti.main.Prompt.ask", return_value="2") as prompt_mock,
                 mock.patch.object(orch, "resume_task") as resume_mock,
                 mock.patch.object(orch.evaluator, "evaluate") as eval_mock,
             ):
@@ -346,7 +348,7 @@ class ContinueTaskTests(unittest.TestCase):
 
             # User chooses cancel
             with (
-                mock.patch("maca.main.Prompt.ask", return_value="cancel"),
+                mock.patch("swainiti.main.Prompt.ask", return_value="cancel"),
                 mock.patch.object(orch, "resume_task") as resume_mock,
             ):
                 resumed_cancel = handle_continue_intent(orch)
@@ -365,9 +367,9 @@ class ContinueTaskTests(unittest.TestCase):
                 mock.patch.object(orch.evaluator, "evaluate", return_value="MEDIUM"),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
                 mock.patch.object(orch.pipeline.planning_stage, "clarify_task", return_value=None),
-                mock.patch("maca.orchestrator.PlannerAgent") as mock_planner_cls,
-                mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-                mock.patch("maca.orchestrator.Prompt.ask", return_value="/cancel"),
+                mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner_cls,
+                mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+                mock.patch("swainiti.orchestrator.Prompt.ask", return_value="/cancel"),
             ):
                 planner_inst = mock_planner_cls.return_value
                 planner_inst.list_files.return_value = []
@@ -406,9 +408,9 @@ class ContinueTaskTests(unittest.TestCase):
                     side_effect=AssertionError("should reuse saved spec"),
                 ),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
-                mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.SpecCoderAgent") as mock_coder_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
                 mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
             ):
                 qa_inst = mock_qa_cls.return_value
@@ -440,10 +442,10 @@ class ContinueTaskTests(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build a service with staged files"
             safe_name = "build-service-staged"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create service.py\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -490,8 +492,8 @@ class ContinueTaskTests(unittest.TestCase):
                         "should reuse staged files instead of re-running coder"
                     ),
                 ),
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
                 mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
             ):
                 qa_inst = mock_qa_cls.return_value
@@ -513,10 +515,10 @@ class ContinueTaskTests(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build API that failed QA previously"
             safe_name = "build-api-qa-failed"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create api.py\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -559,8 +561,8 @@ class ContinueTaskTests(unittest.TestCase):
                     "run_coder_step",
                     side_effect=AssertionError("should reuse staged files after qa_failed"),
                 ),
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
                 mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
             ):
                 qa_inst = mock_qa_cls.return_value
@@ -580,7 +582,7 @@ class ContinueTaskTests(unittest.TestCase):
     def test_is_transient_llm_error_classification(self):
         import urllib.error
 
-        from maca.adk_runner import is_transient_llm_error
+        from swainiti.adk_runner import is_transient_llm_error
 
         # Transient errors
         self.assertTrue(is_transient_llm_error(TimeoutError("read timed out")))
@@ -615,10 +617,10 @@ class ContinueTaskTests(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build a Rust API already past QA"
             safe_name = "build-rust-qa-passed"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create lib.rs\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -647,8 +649,8 @@ class ContinueTaskTests(unittest.TestCase):
                     "_is_coder_done",
                     side_effect=AssertionError("verify_completion should be skipped on qa_passed"),
                 ),
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             ):
                 qa_inst = mock_qa_cls.return_value
                 qa_inst.audit_test_coverage.side_effect = AssertionError(
@@ -674,10 +676,10 @@ class ContinueTaskTests(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build API with transient review timeout"
             safe_name = "build-api-transient-timeout"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create app.py\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -713,8 +715,8 @@ class ContinueTaskTests(unittest.TestCase):
                 mock.patch.object(orch, "_is_gemini_online", return_value=True),
                 mock.patch.object(orch, "_is_claude_online", return_value=False),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             ):
                 qa_inst = mock_qa_cls.return_value
                 qa_inst.run_tests.side_effect = AssertionError("QA should not re-run on recovery")
@@ -755,10 +757,10 @@ class ContinueTaskTests(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build API timeout exhaustion"
             safe_name = "build-api-exhaustion"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create app.py\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -782,7 +784,7 @@ class ContinueTaskTests(unittest.TestCase):
                 mock.patch.object(orch, "_is_gemini_online", return_value=True),
                 mock.patch.object(orch, "_is_claude_online", return_value=False),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             ):
                 reviewer_inst = mock_reviewer_cls.return_value
                 reviewer_inst.run.side_effect = RuntimeError("Ollama HTTP request timed out")
@@ -802,7 +804,7 @@ class ContinueTaskTests(unittest.TestCase):
                 mock.patch.object(orch, "_is_gemini_online", return_value=True),
                 mock.patch.object(orch, "_is_claude_online", return_value=False),
                 mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
-                mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+                mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             ):
                 reviewer_inst = mock_reviewer_cls.return_value
                 reviewer_inst.run.side_effect = RuntimeError("Invalid API key")

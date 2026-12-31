@@ -18,10 +18,10 @@ elif [ -x "$HOME/.cargo/bin/uv" ]; then
 fi
 
 if [ -n "$UV_BIN" ]; then
-  exec "$UV_BIN" run --project "$ROOT_DIR" --no-sync maca "$@"
+  exec "$UV_BIN" run --project "$ROOT_DIR" --no-sync swainiti "$@"
 fi
 
 # Fallback if uv is not on PATH but .venv already exists
 # shellcheck disable=SC1091
 source "$ROOT_DIR/.venv/bin/activate"
-exec maca "$@"
+exec swainiti "$@"

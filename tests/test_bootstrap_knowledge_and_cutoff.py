@@ -1,5 +1,5 @@
 """Tests for Issue #61:
-- Global researched knowledge cache (~/.maca/knowledge) with 24-hour lazy refresh
+- Global researched knowledge cache (~/.swainiti/knowledge) with 24-hour lazy refresh
 - Research-backed greenfield project bootstrapping without hardcoded versions
 - Complete build-system & wrapper scaffolding requirements (gradlew, mvnw, package.json, pyproject.toml, etc.)
 - Universal tech-stack context propagation to every agent (including Verifier & Reviewer)
@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.researcher import ResearcherAgent
-from maca.context import TaskContext
-from maca.knowledge_store import (
+from swainiti import swainiti_config as config
+from swainiti.agents.researcher import ResearcherAgent
+from swainiti.context import TaskContext
+from swainiti.knowledge_store import (
     KNOWLEDGE_DIR_ENV,
     KnowledgeEntry,
     delete_knowledge,
@@ -28,24 +28,24 @@ from maca.knowledge_store import (
     normalize_tech_key,
     save_knowledge,
 )
-from maca.model_knowledge import (
+from swainiti.model_knowledge import (
     MODEL_KNOWLEDGE_CUTOFF_ENV,
     evaluate_model_tech_coverage,
     get_build_system_requirements,
     get_client_model_info,
     resolve_model_knowledge_cutoff,
 )
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.orchestrator import Orchestrator
-from maca.research_trace import load_research_traces
-from maca.stages.common import (
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.orchestrator import Orchestrator
+from swainiti.research_trace import load_research_traces
+from swainiti.stages.common import (
     build_tech_context_from_bootstrap,
     format_tech_context_block,
 )
-from maca.stages.planning import PlanningStage
-from maca.stages.review import ReviewStage
+from swainiti.stages.planning import PlanningStage
+from swainiti.stages.review import ReviewStage
 from tests.fake_llm import generate_fake_response as generate_test_mock_response
 
 
@@ -150,10 +150,10 @@ class TestGlobalKnowledgeStore(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(KNOWLEDGE_DIR_ENV, None)
             default_dir = get_knowledge_dir()
-            self.assertEqual(default_dir, Path.home() / ".maca" / "knowledge")
+            self.assertEqual(default_dir, Path.home() / ".swainiti" / "knowledge")
 
-        with mock.patch.dict(os.environ, {KNOWLEDGE_DIR_ENV: "/custom/maca/knowledge"}):
-            self.assertEqual(get_knowledge_dir(), Path("/custom/maca/knowledge"))
+        with mock.patch.dict(os.environ, {KNOWLEDGE_DIR_ENV: "/custom/swainiti/knowledge"}):
+            self.assertEqual(get_knowledge_dir(), Path("/custom/swainiti/knowledge"))
 
     def test_24_hour_ttl_freshness_and_corrupt_file_resilience(self):
         base_time = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -216,7 +216,7 @@ class TestResearcherBootstrapGlobalCache(unittest.TestCase):
                 client, repo_path=repo, web_tool=web_tool, knowledge_dir=kdir
             )
 
-            # 1. First bootstrap lookup -> cache miss -> fetches live & saves to ~/.maca/knowledge
+            # 1. First bootstrap lookup -> cache miss -> fetches live & saves to ~/.swainiti/knowledge
             res1 = researcher.research_for_bootstrap(
                 "Bootstrap a new Spring Boot app with Gradle",
                 task_name="task-boot-1",
@@ -355,7 +355,7 @@ class TestResearcherBootstrapGlobalCache(unittest.TestCase):
 
             # ClarifierAgent reconciles stale LLM defaults (Java 21 / Boot 3.3.x) to researched 25 / 4.2.0
             # and does NOT strip "4." from semver "4.2.0"!
-            from maca.agents.clarifier import ClarifierAgent
+            from swainiti.agents.clarifier import ClarifierAgent
 
             self.assertEqual(ClarifierAgent._clean_choice_value("4.2.0"), "4.2.0")
             self.assertEqual(
@@ -540,7 +540,7 @@ class TestResearcherBootstrapGlobalCache(unittest.TestCase):
             self.assertEqual(zig_res["versions"]["zig"]["version"], "0.15.2")
 
             # 7. ClarifierAgent dynamically reconciles ANY language/framework version (e.g. Rust/Axum, .NET)
-            from maca.agents.clarifier import ClarifierAgent
+            from swainiti.agents.clarifier import ClarifierAgent
 
             stale_rust_llm = _StubModelClient(
                 reply='{"is_bootstrap": true, "framework": "Axum", '
@@ -631,7 +631,7 @@ class TestResearcherBootstrapGlobalCache(unittest.TestCase):
                 },
             )
 
-            from maca.agents.clarifier import ClarifierAgent
+            from swainiti.agents.clarifier import ClarifierAgent
 
             clarifier_llm = _StubModelClient(
                 model="gemini-4-neon",
@@ -1025,7 +1025,7 @@ class TestModelCutoffAndUniversalPropagation(unittest.TestCase):
 
                 # Verify ReviewStage passes tech context & post-cutoff examples to ReviewerAgent
                 review_stage = ReviewStage(orch)
-                with mock.patch("maca.orchestrator.ReviewerAgent") as mock_rev_cls:
+                with mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_rev_cls:
                     mock_rev = mock_rev_cls.return_value
                     mock_rev.run.return_value = "APPROVED"
                     mock_rev.is_approved.return_value = True
@@ -1046,7 +1046,7 @@ class TestModelCutoffAndUniversalPropagation(unittest.TestCase):
                     self.assertIn("Reject javax.* imports", reviewer_task_arg)
 
                 # Verify format_bootstrap_task_description injects role context cleanly
-                from maca.stages.common import format_bootstrap_task_description
+                from swainiti.stages.common import format_bootstrap_task_description
 
                 enriched = format_bootstrap_task_description(
                     ctx.task, ctx.bootstrap_config, task_context=ctx, role="review"

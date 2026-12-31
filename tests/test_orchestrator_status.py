@@ -1,8 +1,8 @@
 import unittest
 from unittest import mock
 
-from maca import maca_config as config
-from maca.orchestrator import Orchestrator
+from swainiti import swainiti_config as config
+from swainiti.orchestrator import Orchestrator
 
 
 class OrchestratorStatusTests(unittest.TestCase):

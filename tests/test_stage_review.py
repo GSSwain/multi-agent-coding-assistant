@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.stages.review import ReviewStage
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.review import ReviewStage
 
 
 class TestStageReview(unittest.TestCase):
@@ -32,7 +32,7 @@ class TestStageReview(unittest.TestCase):
         # Workspace remains clean until approval and promotion
         self.assertFalse(os.path.exists(os.path.join(self.temp_dir.name, "service.py")))
 
-        # Staged files exist in .maca/<task>/staging
+        # Staged files exist in .swainiti/<task>/staging
         staging_dir = self.orch.workspace.get_staging_dir(self.ctx.task_name)
         staged_file = os.path.join(staging_dir, "service.py")
         self.assertTrue(os.path.exists(staged_file))
@@ -47,7 +47,7 @@ class TestStageReview(unittest.TestCase):
         self.assertFalse(os.path.exists(staging_dir))
 
     def test_run_reviewer_step_mock(self):
-        with mock.patch("maca.orchestrator.ReviewerAgent") as mock_rev_cls:
+        with mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_rev_cls:
             mock_rev = mock_rev_cls.return_value
             mock_rev.run.return_value = "APPROVED. Excellent work."
             mock_rev.is_approved.return_value = True

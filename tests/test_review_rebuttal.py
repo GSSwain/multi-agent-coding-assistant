@@ -5,17 +5,17 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from maca import maca_config as config
-from maca.orchestrator import Orchestrator
-from maca.review_rebuttal import (
+from swainiti import swainiti_config as config
+from swainiti.orchestrator import Orchestrator
+from swainiti.review_rebuttal import (
     apply_user_dispute_decision,
     format_resolved_disputes_for_reviewer,
     format_upheld_disputes_for_coder,
     parse_review_rebuttals,
     resolve_single_dispute,
 )
-from maca.schemas import RebuttalRoundResponse, ResearcherArbiterVerdict, ReviewRebuttal
-from maca.test_runner import BuildTestResult
+from swainiti.schemas import RebuttalRoundResponse, ResearcherArbiterVerdict, ReviewRebuttal
+from swainiti.test_runner import BuildTestResult
 
 
 class _FakeTrace:
@@ -243,10 +243,10 @@ class TestReviewRebuttalProtocol(unittest.TestCase):
             orch = Orchestrator(tmpdir)
             task_desc = "Build service with disputed review finding"
             safe_name = "build-service-disputed"
-            task_dir = os.path.join(tmpdir, ".maca", safe_name)
+            task_dir = os.path.join(tmpdir, ".swainiti", safe_name)
             os.makedirs(task_dir, exist_ok=True)
-            plan_rel = f".maca/{safe_name}/plan.md"
-            spec_rel = f".maca/{safe_name}/spec.md"
+            plan_rel = f".swainiti/{safe_name}/plan.md"
+            spec_rel = f".swainiti/{safe_name}/spec.md"
             with open(os.path.join(tmpdir, plan_rel), "w", encoding="utf-8") as fh:
                 fh.write("1. Create app.py\n")
             with open(os.path.join(tmpdir, spec_rel), "w", encoding="utf-8") as fh:
@@ -313,7 +313,7 @@ class TestReviewRebuttalProtocol(unittest.TestCase):
                 user_guidance="",
             )
 
-            from maca.review_rebuttal import DisputeResolution
+            from swainiti.review_rebuttal import DisputeResolution
 
             pending_resolution = DisputeResolution(**inconclusive_res.__dict__)
 
@@ -334,10 +334,10 @@ class TestReviewRebuttalProtocol(unittest.TestCase):
                     ),
                 ),
                 mock.patch(
-                    "maca.adk_workflow.resolve_single_dispute", return_value=pending_resolution
+                    "swainiti.adk_workflow.resolve_single_dispute", return_value=pending_resolution
                 ),
                 mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
-                mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
+                mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
             ):
                 qa_inst = mock_qa_cls.return_value
                 qa_inst.audit_test_coverage.return_value = ({}, None, "SCOPE_COMPLETE")
@@ -371,7 +371,7 @@ class TestReviewRebuttalProtocol(unittest.TestCase):
             self.assertIn("review_rebuttal_user_decision", task_meta.get("stages") or {})
 
     def test_apply_user_dispute_decision_modes(self):
-        from maca.review_rebuttal import DisputeResolution
+        from swainiti.review_rebuttal import DisputeResolution
 
         base = DisputeResolution(
             topic="app.py",

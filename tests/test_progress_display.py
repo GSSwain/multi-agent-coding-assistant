@@ -8,10 +8,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from maca import main as maca_main
-from maca.display import OrchestratorDisplay
-from maca.orchestrator import Orchestrator
-from maca.progress import (
+from swainiti import main as swainiti_main
+from swainiti.display import OrchestratorDisplay
+from swainiti.orchestrator import Orchestrator
+from swainiti.progress import (
     DEFAULT_PROGRESS_MODE,
     PROGRESS_MODE_SUMMARIZED,
     PROGRESS_MODE_VERBOSE,
@@ -67,7 +67,7 @@ class TestProgressModeAndTracker(unittest.TestCase):
 
         summary = tracker.build_completion_summary(
             final_status="qa_failed",
-            artifacts={"plan": ".maca/t/plan.md", "test_report": ".maca/t/test_report.md"},
+            artifacts={"plan": ".swainiti/t/plan.md", "test_report": ".swainiti/t/test_report.md"},
             files=["src/app.py"],
             execution_stats={
                 "total_wall_duration_seconds": 12.5,
@@ -79,7 +79,7 @@ class TestProgressModeAndTracker(unittest.TestCase):
         self.assertTrue(any("Intake & Routing" in x for x in summary["completed"]))
         self.assertTrue(any("Clarification & Discovery" in x for x in summary["skipped"]))
         self.assertTrue(any("QA Build & Test Gate" in x for x in summary["blocked_or_failed"]))
-        self.assertEqual(summary["artifacts"]["plan"], ".maca/t/plan.md")
+        self.assertEqual(summary["artifacts"]["plan"], ".swainiti/t/plan.md")
         self.assertEqual(summary["totals"]["total_tokens"], 1200)
 
 
@@ -142,7 +142,7 @@ class TestDisplayModes(unittest.TestCase):
                 "skipped": ["Clarification & Discovery"],
                 "blocked_or_failed": [],
                 "files": ["a.py"],
-                "artifacts": {"plan": ".maca/t/plan.md"},
+                "artifacts": {"plan": ".swainiti/t/plan.md"},
                 "totals": {"wall_duration_seconds": 2.3},
             }
         )
@@ -151,7 +151,7 @@ class TestDisplayModes(unittest.TestCase):
         self.assertIn("RETRY (attempt 1/3) — QA Retry", rendered)
         self.assertIn("Summary [COMPLETED]", rendered)
         self.assertIn("skipped=1", rendered)
-        self.assertIn("plan=.maca/t/plan.md", rendered)
+        self.assertIn("plan=.swainiti/t/plan.md", rendered)
 
     def test_verbose_mode_renders_rich_panels_and_switches_live(self):
         con = mock.MagicMock()
@@ -178,7 +178,7 @@ class TestDisplayModes(unittest.TestCase):
                 "completed": ["Intake & Routing"],
                 "skipped": ["Code Review & Promotion"],
                 "blocked_or_failed": ["QA Build & Test Gate: Compile error"],
-                "artifacts": {"test_report": ".maca/t/test_report.md"},
+                "artifacts": {"test_report": ".swainiti/t/test_report.md"},
                 "totals": {
                     "wall_duration_seconds": 4.0,
                     "total_model_calls": 2,
@@ -202,7 +202,7 @@ class TestDisplayModes(unittest.TestCase):
 
 class TestProgressCliAndEndToEnd(unittest.TestCase):
     def test_cli_flags_and_slash_command(self):
-        parser = maca_main._build_arg_parser()
+        parser = swainiti_main._build_arg_parser()
         self.assertEqual(parser.parse_args(["--progress", "summarized"]).progress, "summarized")
         self.assertEqual(parser.parse_args(["--progress", "verbose"]).progress, "verbose")
         self.assertEqual(parser.parse_args(["--summarized"]).progress, "summarized")
@@ -210,20 +210,24 @@ class TestProgressCliAndEndToEnd(unittest.TestCase):
         self.assertIsNone(parser.parse_args([]).progress)
 
         orch = Orchestrator(repo_path=".", progress_mode="verbose")
-        should_exit, _ = maca_main._handle_slash_command("/progress summarized", orch, None)
+        should_exit, _ = swainiti_main._handle_slash_command("/progress summarized", orch, None)
         self.assertFalse(should_exit)
         self.assertEqual(orch.display.progress_mode, "summarized")
-        maca_main._handle_slash_command("/progress verbose", orch, None)
+        swainiti_main._handle_slash_command("/progress verbose", orch, None)
         self.assertEqual(orch.display.progress_mode, "verbose")
 
     def test_orchestrator_run_task_summarized_mode_emits_progress_and_summary(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            perm_env = os.path.join(tmpdir, ".maca", "perms.json")
+            perm_env = os.path.join(tmpdir, ".swainiti", "perms.json")
             with (
                 patch_fake_llm(),
-                mock.patch.dict(os.environ, {"MACA_PERMISSIONS_FILE": perm_env}),
-                mock.patch("maca.display.OrchestratorDisplay.show_completion_summary") as mock_sum,
-                mock.patch("maca.display.OrchestratorDisplay.show_decision_rationale") as mock_dec,
+                mock.patch.dict(os.environ, {"SWAINITI_PERMISSIONS_FILE": perm_env}),
+                mock.patch(
+                    "swainiti.display.OrchestratorDisplay.show_completion_summary"
+                ) as mock_sum,
+                mock.patch(
+                    "swainiti.display.OrchestratorDisplay.show_decision_rationale"
+                ) as mock_dec,
             ):
                 orch = Orchestrator(repo_path=tmpdir, progress_mode="summarized")
                 result = orch.run_task(

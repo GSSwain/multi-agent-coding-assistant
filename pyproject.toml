@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "maca-ai"
+name = "swainiti"
 version = "1.0.0a0"
-description = "MACA: A Multi-Agent Coding Assistant supporting local open-weight models (Gemma, Qwen, Phi-4 via Ollama) and cloud LLMs (Gemini, Claude)"
+description = "Swainiti: A local-first, multi-agent AI coding assistant supporting local open-weight models (Gemma, Qwen, Phi-4 via Ollama) and cloud LLMs (Gemini, Claude)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
@@ -47,14 +47,15 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/GSSwain/multi-agent-coding-assistant"
+Homepage = "https://gsswain.com/swainiti-docs/"
+Documentation = "https://gsswain.com/swainiti-docs/"
 Repository = "https://github.com/GSSwain/multi-agent-coding-assistant"
 Issues = "https://github.com/GSSwain/multi-agent-coding-assistant/issues"
 Changelog = "https://github.com/GSSwain/multi-agent-coding-assistant/blob/main/CHANGELOG.md"
 
 [project.scripts]
-maca = "maca.main:main"
-maca-eval = "maca.eval_runner:main"
+swainiti = "swainiti.main:main"
+swainiti-eval = "swainiti.eval_runner:main"
 
 [dependency-groups]
 dev = [
@@ -69,7 +70,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/maca"]
+packages = ["src/swainiti"]
 
 [tool.uv]
 constraint-dependencies = [
@@ -88,7 +89,7 @@ select = ["E", "F", "I"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["maca"]
+known-first-party = ["swainiti"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -110,7 +111,7 @@ exclude_dirs = ["tests", ".venv"]
 skips = ["B101", "B110", "B310", "B404", "B603", "B607"]
 
 [tool.coverage.run]
-source = ["src/maca"]
+source = ["src/swainiti"]
 omit = ["tests/*"]
 
 [tool.coverage.report]
@@ -134,11 +135,11 @@ dep-audit = { cmd = "pip-audit --skip-editable", help = "Audit locked third-part
 test = { cmd = "python -m unittest discover -s tests -v", help = "Run all unit tests" }
 coverage-run = { cmd = "coverage run -m unittest discover -s tests -v", help = "Run all unit tests under coverage" }
 coverage-report = { cmd = "coverage report", help = "Enforce coverage threshold (> 80%) and print missing lines" }
-eval = { cmd = "python -m maca.eval_runner", help = "Run output quality evaluation suite" }
+eval = { cmd = "python -m swainiti.eval_runner", help = "Run output quality evaluation suite" }
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
 nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly regression test scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
-ui = { cmd = "maca --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
-wheel-test = { cmd = "python local/scripts/verify_wheel_install.py", help = "Build wheel/sdist locally, install into an isolated venv outside the repo, and smoke-test maca CLI" }
+ui = { cmd = "swainiti --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
+wheel-test = { cmd = "python local/scripts/verify_wheel_install.py", help = "Build wheel/sdist locally, install into an isolated venv outside the repo, and smoke-test swainiti CLI" }
 
 [tool.poe.tasks.format]
 help = "Auto-format code and fix import order with Ruff"

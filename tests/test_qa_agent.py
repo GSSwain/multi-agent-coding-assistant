@@ -9,17 +9,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
-from maca.adk_workflow import create_maca_workflow
-from maca.agents.qa import QAEngineerAgent
-from maca.orchestrator import Orchestrator
-from maca.permissions import PERMISSIONS_FILE_ENV
-from maca.test_runner import BuildTestResult, is_test_file_path, run_build_and_tests
+from swainiti import swainiti_config as config
+from swainiti.adk_workflow import create_swainiti_workflow
+from swainiti.agents.qa import QAEngineerAgent
+from swainiti.orchestrator import Orchestrator
+from swainiti.permissions import PERMISSIONS_FILE_ENV
+from swainiti.test_runner import BuildTestResult, is_test_file_path, run_build_and_tests
 
 
 class TestIsolatedTestRunner(unittest.TestCase):
     def test_valid_python_module_and_unittest_pass_in_isolation(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-pass-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-pass-") as tmpdir:
             files = {
                 "math_ops.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
                 "test_math_ops.py": (
@@ -42,14 +42,14 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
     def test_syntax_error_fails_compile_gate(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-syntax-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-syntax-") as tmpdir:
             res = run_build_and_tests(tmpdir, {"broken.py": "def broken(:\n    pass\n"})
             self.assertFalse(res.passed)
             self.assertFalse(res.compiled)
             self.assertNotEqual(res.exit_code, 0)
 
     def test_invalid_pyproject_fails_build_gate(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-toml-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-toml-") as tmpdir:
             res = run_build_and_tests(
                 tmpdir,
                 {
@@ -62,7 +62,7 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertFalse(res.built)
 
     def test_failing_unittest_reports_failure_count_and_stderr(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-fail-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-fail-") as tmpdir:
             files = {
                 "calc.py": "def double(x: int) -> int:\n    return x + 1\n",
                 "test_calc.py": (
@@ -82,7 +82,7 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertIn("AssertionError", res.stderr)
 
     def test_zero_tests_discovered_fails_when_tests_required(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-zero-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-zero-") as tmpdir:
             res = run_build_and_tests(
                 tmpdir,
                 {"app.py": "def greet() -> str:\n    return 'hi'\n"},
@@ -96,7 +96,7 @@ class TestIsolatedTestRunner(unittest.TestCase):
     def test_suffix_test_file_in_namespace_subdir_is_discovered_and_run(self):
         """Regression test: `src/test/greet_test.py` (no `__init__.py`, `*_test.py` suffix)
         must be discovered and executed rather than failing with 0 tests."""
-        with tempfile.TemporaryDirectory(prefix="maca-runner-ns-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-ns-") as tmpdir:
             files = {
                 "src/main/python/greet.py": "def greet(name: str) -> str:\n    return f'Hello, {name}!'\n",
                 "src/test/greet_test.py": (
@@ -115,7 +115,7 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.errors, 0)
 
     def test_timeout_kills_hung_test_process_cleanly(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-timeout-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-timeout-") as tmpdir:
             files = {
                 "test_hang.py": (
                     "import time, unittest\n"
@@ -130,19 +130,19 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.exit_code, 124)
 
     def test_path_traversal_in_generated_files_is_ignored(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-escape-") as tmpdir:
-            escape_target = Path(tmpdir).parent / "maca_should_not_exist.txt"
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-escape-") as tmpdir:
+            escape_target = Path(tmpdir).parent / "swainiti_should_not_exist.txt"
             if escape_target.exists():
                 escape_target.unlink()
             run_build_and_tests(
                 tmpdir,
-                {"../maca_should_not_exist.txt": "pwned", "app.py": "x = 1\n"},
+                {"../swainiti_should_not_exist.txt": "pwned", "app.py": "x = 1\n"},
                 require_tests_run=False,
             )
             self.assertFalse(escape_target.exists())
 
     def test_unrecognized_pytest_plugin_flag_recovers_cleanly(self):
-        with tempfile.TemporaryDirectory(prefix="maca-runner-pytest-fallback-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-pytest-fallback-") as tmpdir:
             files = {
                 "math_ops.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
                 "test_math_ops.py": (
@@ -175,7 +175,7 @@ class TestQAEngineerAgentUnit(unittest.TestCase):
         config.RESEARCHER_MODE = self.old_researcher
 
     def test_prepare_test_plan_consults_researcher_and_writes_todo(self):
-        with tempfile.TemporaryDirectory(prefix="maca-qa-plan-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-qa-plan-") as tmpdir:
             client = mock.MagicMock()
             client.generate.return_value = (
                 "## Automated Testing Specification\n"
@@ -190,7 +190,7 @@ class TestQAEngineerAgentUnit(unittest.TestCase):
             mock_res.assert_called_once()
             self.assertEqual(mock_res.call_args.kwargs["stage"], "qa_test_plan")
             self.assertIn("Automated Testing Specification", plan_section)
-            todo_path = Path(tmpdir) / ".maca" / "job-queue" / "qa.todo"
+            todo_path = Path(tmpdir) / ".swainiti" / "job-queue" / "qa.todo"
             self.assertTrue(todo_path.is_file())
 
     def test_generate_tests_parses_code_revision_and_protects_source_files(self):
@@ -267,9 +267,9 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         config.RESEARCHER_MODE = "off"
         self._fake_ctx = patch_fake_llm()
         self._fake_ctx.__enter__()
-        self.tmpdir = tempfile.TemporaryDirectory(prefix="maca-qa-wf-")
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="swainiti-qa-wf-")
         self.repo = Path(self.tmpdir.name)
-        os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".maca" / "perms.json")
+        os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".swainiti" / "perms.json")
 
     def tearDown(self):
         self._fake_ctx.__exit__(None, None, None)
@@ -282,7 +282,7 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def test_workflow_graph_contains_qa_gate_edges_before_reviewer(self):
-        wf = create_maca_workflow()
+        wf = create_swainiti_workflow()
         edges = {(e.from_node.name, e.to_node.name, e.route) for e in wf.edges}
         self.assertIn(("verify_completion", "qa_test", "done"), edges)
         self.assertIn(("qa_test", "coder_qa_fix", "fix_code"), edges)
@@ -309,9 +309,11 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
 
         with (
             mock.patch.object(orch.pipeline.review_stage, "run_reviewer_step") as mock_reviewer,
-            mock.patch("maca.agents.coder.SimpleCoderAgent.run", return_value=broken_coder_resp),
             mock.patch(
-                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                "swainiti.agents.coder.SimpleCoderAgent.run", return_value=broken_coder_resp
+            ),
+            mock.patch(
+                "swainiti.agents.qa.QAEngineerAgent.generate_tests",
                 return_value=(
                     {"test_broken.py": real_test_resp.split("```python\n")[1].split("```")[0]},
                     None,
@@ -331,10 +333,10 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         # Strict gate: Reviewer MUST NOT be engaged when tests fail!
         mock_reviewer.assert_not_called()
         # No broken files promoted to workspace root
-        non_maca = [p.name for p in self.repo.iterdir() if p.name != ".maca"]
-        self.assertEqual(non_maca, [])
-        # Test report recorded in .maca/<task>/test_report.md
-        report_path = self.repo / ".maca" / result.task_name / "test_report.md"
+        non_swainiti = [p.name for p in self.repo.iterdir() if p.name != ".swainiti"]
+        self.assertEqual(non_swainiti, [])
+        # Test report recorded in .swainiti/<task>/test_report.md
+        report_path = self.repo / ".swainiti" / result.task_name / "test_report.md"
         self.assertTrue(report_path.is_file())
         self.assertIn("FAILED", report_path.read_text(encoding="utf-8"))
 
@@ -356,13 +358,13 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         )
 
         with (
-            mock.patch("maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses),
+            mock.patch("swainiti.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses),
             mock.patch(
-                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                "swainiti.agents.qa.QAEngineerAgent.generate_tests",
                 return_value=({"test_calc.py": test_code}, None, "ok"),
             ),
             mock.patch(
-                "maca.agents.qa.QAEngineerAgent.diagnose_failure",
+                "swainiti.agents.qa.QAEngineerAgent.diagnose_failure",
                 return_value={
                     "target": "CODER",
                     "root_cause": "add() subtracts instead of adding",
@@ -383,7 +385,7 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         self.assertTrue((self.repo / "calc.py").is_file())
         self.assertTrue((self.repo / "test_calc.py").is_file())
         self.assertIn("return a + b", (self.repo / "calc.py").read_text(encoding="utf-8"))
-        report = (self.repo / ".maca" / result.task_name / "test_report.md").read_text(
+        report = (self.repo / ".swainiti" / result.task_name / "test_report.md").read_text(
             encoding="utf-8"
         )
         self.assertIn("PASSED", report)
@@ -411,9 +413,11 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
 
         with (
             mock.patch(
-                "maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
+                "swainiti.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
             ) as mock_coder,
-            mock.patch("maca.agents.qa.QAEngineerAgent.generate_tests", side_effect=qa_gen_calls),
+            mock.patch(
+                "swainiti.agents.qa.QAEngineerAgent.generate_tests", side_effect=qa_gen_calls
+            ),
             mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
         ):
             result = orch.run_task(
@@ -430,7 +434,7 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
 
     def test_completion_verifier_uses_manifest_and_summaries_for_large_codebase(self):
         """CodeCompletionVerifier emits full manifest + compact summaries for large multi-file outputs."""
-        from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
+        from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
 
         client = mock.MagicMock()
         verifier = CodeCompletionVerifierAgent(client, repo_path=str(self.repo))
@@ -503,14 +507,14 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         )
         with (
             mock.patch(
-                "maca.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
+                "swainiti.agents.coder.SimpleCoderAgent.run", side_effect=coder_responses
             ) as mock_coder,
             mock.patch(
-                "maca.agents.qa.QAEngineerAgent.generate_tests",
+                "swainiti.agents.qa.QAEngineerAgent.generate_tests",
                 return_value=({"test_math.py": test_code}, None, "ok"),
             ),
             mock.patch(
-                "maca.agents.qa.QAEngineerAgent.diagnose_failure",
+                "swainiti.agents.qa.QAEngineerAgent.diagnose_failure",
                 return_value={
                     "target": "CODER",
                     "root_cause": "add returns a - b",

@@ -9,14 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.spec import SpecAgent
-from maca.context import TaskContext
-from maca.models.local_llm import _strip_ollama_cli_thinking
-from maca.orchestrator import Orchestrator
-from maca.permissions import PERMISSIONS_FILE_ENV
-from maca.stages.coding import CodingStage
-from maca.task_dag import (
+from swainiti import swainiti_config as config
+from swainiti.agents.spec import SpecAgent
+from swainiti.context import TaskContext
+from swainiti.models.local_llm import _strip_ollama_cli_thinking
+from swainiti.orchestrator import Orchestrator
+from swainiti.permissions import PERMISSIONS_FILE_ENV
+from swainiti.stages.coding import CodingStage
+from swainiti.task_dag import (
     SubTask,
     TaskDAG,
     TaskDAGCycleError,
@@ -323,9 +323,9 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         )
         self._gemini_key_patch.start()
         self._claude_key_patch.start()
-        self.tmpdir = tempfile.TemporaryDirectory(prefix="maca-dag-test-")
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="swainiti-dag-test-")
         self.repo = Path(self.tmpdir.name)
-        os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".maca" / "perms.json")
+        os.environ[PERMISSIONS_FILE_ENV] = str(self.repo / ".swainiti" / "perms.json")
 
     def tearDown(self):
         self._claude_key_patch.stop()
@@ -428,20 +428,22 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
 
         # All files merged & staged incrementally
         self.assertEqual(sorted(gen_files.keys()), ["engine.py", "models.py", "test_app.py"])
-        staging_dir = self.repo / ".maca" / tc.task_name / "staging"
+        staging_dir = self.repo / ".swainiti" / tc.task_name / "staging"
         self.assertTrue((staging_dir / "models.py").is_file())
         self.assertTrue((staging_dir / "engine.py").is_file())
         self.assertTrue((staging_dir / "test_app.py").is_file())
 
         # coder.todo has all 3 DAG items marked completed [x]
-        todo_text = (self.repo / ".maca" / tc.task_name / "coder.todo").read_text(encoding="utf-8")
+        todo_text = (self.repo / ".swainiti" / tc.task_name / "coder.todo").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("- [x] T1:", todo_text)
         self.assertIn("- [x] T2:", todo_text)
         self.assertIn("- [x] T3:", todo_text)
         self.assertNotIn("- [ ]", todo_text)
 
         # progress.md & task.json record Sub-Tasks (DAG)
-        progress_md = (self.repo / ".maca" / tc.task_name / "progress.md").read_text(
+        progress_md = (self.repo / ".swainiti" / tc.task_name / "progress.md").read_text(
             encoding="utf-8"
         )
         self.assertIn("Sub-Tasks (DAG):", progress_md)
@@ -450,7 +452,7 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertIn("CLAUDE (REMOTE)", progress_md)
 
         task_json = json.loads(
-            (self.repo / ".maca" / tc.task_name / "task.json").read_text(encoding="utf-8")
+            (self.repo / ".swainiti" / tc.task_name / "task.json").read_text(encoding="utf-8")
         )
         self.assertEqual(len(task_json["stages"]["coding_dag"]["subtasks"]), 3)
         self.assertEqual(len(task_json["stages"]["coding_dag"]["context"]["subtask_executions"]), 3)

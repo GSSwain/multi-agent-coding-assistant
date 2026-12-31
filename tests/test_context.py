@@ -3,10 +3,10 @@ import shutil
 import tempfile
 import unittest
 
-from maca.agents.coder import SimpleCoderAgent
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.workspace import WorkspaceManager
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.workspace import WorkspaceManager
 
 
 class DummyModelClient:

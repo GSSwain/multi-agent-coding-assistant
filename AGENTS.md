@@ -1,13 +1,13 @@
 # AGENTS.md
 
-> Developer guidelines and validation rules for AI coding assistants working on MACA. For internal architecture diagrams and invariants, see [docs/architecture.md](docs/architecture.md).
+> Developer guidelines and validation rules for AI coding assistants working on Swainiti (formerly MACA; user docs at [gsswain.com/swainiti-docs](https://gsswain.com/swainiti-docs/)). For internal architecture diagrams and invariants, see [docs/architecture.md](docs/architecture.md).
 
 ## Repository Guidance
 - Prefer small, reviewable changes and preserve existing CLI behavior unless explicitly asked otherwise.
 - Keep all tests and static checks passing before submitting changes.
 - **Keep documentation synced in real time**: whenever features, architecture, agent protocols, CLI flags, directory structures, or configurations change, update `README.md`, `docs/architecture.md`, and any relevant guides in the same change.
   - Keep `docs/architecture.md` as the single source of truth for system/stage architecture diagrams, component responsibilities, and invariants; keep `README.md` aligned on the System Context and stage links.
-  - Accurately document workspace metadata (`.maca/<task>/`, `.maca/adk_sessions.db`, `.maca/traces.db`, `.maca/tasks.json`, `.maca/repo-tech.md`), global user settings (`~/.maca/permissions.json`, `~/.maca/local_model.env`, `~/.maca/knowledge/`), brownfield/greenfield `TaskContext` discovery (`src/maca/tech_discovery.py`), per-subtask complexity DAG scheduling (`src/maca/task_dag.py`), mandatory QA compile/build/test gate (`src/maca/agents/qa.py`, `src/maca/stages/qa.py`, `src/maca/test_runner.py`), eval files (`eval/maca_quality.evalset.json`, `eval/test_config.json`), and task artifacts (`plan.md`, `spec.md`, `<agent>.todo`, `test_report.md`, `progress.md`, `task.json`, `research_trace.json`).
+  - Accurately document workspace metadata (`.swainiti/<task>/`, `.swainiti/adk_sessions.db`, `.swainiti/traces.db`, `.swainiti/tasks.json`, `.swainiti/repo-tech.md`), global user settings (`~/.swainiti/permissions.json`, `~/.swainiti/local_model.env`, `~/.swainiti/knowledge/`), brownfield/greenfield `TaskContext` discovery (`src/swainiti/tech_discovery.py`), per-subtask complexity DAG scheduling (`src/swainiti/task_dag.py`), mandatory QA compile/build/test gate (`src/swainiti/agents/qa.py`, `src/swainiti/stages/qa.py`, `src/swainiti/test_runner.py`), eval files (`eval/swainiti_quality.evalset.json`, `eval/test_config.json`), and task artifacts (`plan.md`, `spec.md`, `<agent>.todo`, `test_report.md`, `progress.md`, `task.json`, `research_trace.json`).
 
 ## Validation
 Dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync --locked` to provision `.venv`; if `pyproject.toml` changes, run `uv lock` and commit `uv.lock`.

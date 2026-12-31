@@ -3,15 +3,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.history_compactor import (
+from swainiti.context import TaskContext
+from swainiti.history_compactor import (
     DEFAULT_RECENT_TURNS,
     HistoryCompactor,
     compact_conversation_history,
     get_recent_turns_limit,
 )
-from maca.orchestrator import Orchestrator
-from maca.stages.common import build_agent_payload
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.common import build_agent_payload
 
 
 class TestHistoryCompactor(unittest.TestCase):
@@ -19,7 +19,7 @@ class TestHistoryCompactor(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {}, clear=False)
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop("MACA_HISTORY_RECENT_TURNS", None)
+        os.environ.pop("SWAINITI_HISTORY_RECENT_TURNS", None)
 
     def test_empty_history_passthrough(self):
         compacted, summary = compact_conversation_history([])
@@ -154,17 +154,17 @@ class TestHistoryCompactor(unittest.TestCase):
     def test_env_var_override_recent_turns(self):
         history = [f"User Request: Task {i}" for i in range(5)]
 
-        with mock.patch.dict(os.environ, {"MACA_HISTORY_RECENT_TURNS": "2"}):
+        with mock.patch.dict(os.environ, {"SWAINITI_HISTORY_RECENT_TURNS": "2"}):
             self.assertEqual(get_recent_turns_limit(), 2)
             compacted, summary = compact_conversation_history(history)
             self.assertEqual(len(compacted), 3)
             self.assertEqual(compacted[1:], history[-2:])
             self.assertNotEqual(summary, "")
 
-        with mock.patch.dict(os.environ, {"MACA_HISTORY_RECENT_TURNS": "invalid"}):
+        with mock.patch.dict(os.environ, {"SWAINITI_HISTORY_RECENT_TURNS": "invalid"}):
             self.assertEqual(get_recent_turns_limit(), DEFAULT_RECENT_TURNS)
 
-        with mock.patch.dict(os.environ, {"MACA_HISTORY_RECENT_TURNS": "-3"}):
+        with mock.patch.dict(os.environ, {"SWAINITI_HISTORY_RECENT_TURNS": "-3"}):
             self.assertEqual(get_recent_turns_limit(), DEFAULT_RECENT_TURNS)
 
     def test_max_recent_zero_compacts_all_turns(self):

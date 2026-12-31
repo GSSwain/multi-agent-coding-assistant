@@ -11,15 +11,15 @@ import urllib.error
 from typing import Any
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.base import BaseAgent
-from maca.context import TaskContext, bind_task_context
-from maca.evaluator import ComplexityEvaluator
-from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.schemas import (
+from swainiti import swainiti_config as config
+from swainiti.agents.base import BaseAgent
+from swainiti.context import TaskContext, bind_task_context
+from swainiti.evaluator import ComplexityEvaluator
+from swainiti.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.schemas import (
     QADiagnosisOutput,
     ReviewOutput,
     TaskClassificationInput,
@@ -89,14 +89,14 @@ class TestTemperatureConfig(unittest.TestCase):
 
     def test_env_var_configures_llm_temperature_on_module_reload(self):
         try:
-            with mock.patch.dict(os.environ, {"MACA_LLM_TEMPERATURE": "0.35"}, clear=False):
+            with mock.patch.dict(os.environ, {"SWAINITI_LLM_TEMPERATURE": "0.35"}, clear=False):
                 importlib.reload(config)
                 self.assertEqual(config.LLM_TEMPERATURE, 0.35)
-            with mock.patch.dict(os.environ, {"MACA_LLM_TEMPERATURE": "-2"}, clear=False):
+            with mock.patch.dict(os.environ, {"SWAINITI_LLM_TEMPERATURE": "-2"}, clear=False):
                 importlib.reload(config)
                 self.assertEqual(config.LLM_TEMPERATURE, 0.1)
         finally:
-            with mock.patch.dict(os.environ, {"MACA_LLM_TEMPERATURE": ""}, clear=False):
+            with mock.patch.dict(os.environ, {"SWAINITI_LLM_TEMPERATURE": ""}, clear=False):
                 importlib.reload(config)
 
 
@@ -121,7 +121,7 @@ class TestClientTemperatures(unittest.TestCase):
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
 
-        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", side_effect=fake_open):
             config.OLLAMA_NUM_CTX = 8192
             client.generate("Prompt 1", "Sys", think=False)
 
@@ -151,7 +151,7 @@ class TestClientTemperatures(unittest.TestCase):
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
 
-        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", side_effect=fake_open):
             client.generate("Verify", "Sys", think=False, response_schema=VerificationOutput)
 
         self.assertEqual(sent_bodies[0]["options"]["temperature"], 0.1)

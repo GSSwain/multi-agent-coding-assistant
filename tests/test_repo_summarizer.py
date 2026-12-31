@@ -2,17 +2,17 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.agents.planner import PlannerAgent
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.repo_summarizer import (
+from swainiti.agents.planner import PlannerAgent
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.repo_summarizer import (
     build_repo_map,
     classify_target_vs_reference_files,
     summarize_file_source,
     summarize_python_source,
 )
-from maca.stages.coding import CodingStage
-from maca.stages.planning import PlanningStage
+from swainiti.stages.coding import CodingStage
+from swainiti.stages.planning import PlanningStage
 
 
 class TestPythonSummarizer(unittest.TestCase):
@@ -227,7 +227,7 @@ class TestBuildRepoMap(unittest.TestCase):
             "b.py": "def beta(y: str) -> str:\n    return y.strip()\n",
             "c.py": "def gamma() -> None:\n    pass\n",
             "logo.png": "binary-data",
-            ".maca/task/plan.md": "# internal plan",
+            ".swainiti/task/plan.md": "# internal plan",
         }
         repo_map = build_repo_map(
             list(files.keys()),
@@ -239,7 +239,7 @@ class TestBuildRepoMap(unittest.TestCase):
         self.assertIn("### b.py", repo_map)
         self.assertNotIn("### c.py", repo_map)
         self.assertNotIn("logo.png", repo_map)
-        self.assertNotIn(".maca/task/plan.md", repo_map)
+        self.assertNotIn(".swainiti/task/plan.md", repo_map)
         self.assertIn("truncated", repo_map)
 
     def test_build_repo_map_strict_max_chars(self):
@@ -256,11 +256,11 @@ class TestBuildRepoMap(unittest.TestCase):
         self.assertLessEqual(len(repo_map), 180)
         self.assertIn("### mod1.py", repo_map)
 
-    def test_build_repo_map_skips_maca_and_binary_files(self):
+    def test_build_repo_map_skips_swainiti_and_binary_files(self):
         files = {
-            ".maca/task/plan.md": "# internal plan",
-            "./.maca/task/spec.md": "# internal spec",
-            "sub/.maca/meta.json": '{"status": "ok"}',
+            ".swainiti/task/plan.md": "# internal plan",
+            "./.swainiti/task/spec.md": "# internal spec",
+            "sub/.swainiti/meta.json": '{"status": "ok"}',
             "logo.png": "binary-data",
             "a.py": "def alpha(x: int) -> int:\n    return x + 1\n",
         }
