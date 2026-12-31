@@ -37,8 +37,12 @@ def resolve_task_artifact_path(
 
 
 def build_verify_task_description(task_context: TaskContext, fallback_task: str) -> str:
-    """Build the verification task prompt, attaching tech/version context when present."""
-    if task_context.tech_context or task_context.version_examples:
+    """Build the verification task prompt, attaching tech/version/requirement context when present."""
+    if (
+        task_context.tech_context
+        or task_context.version_examples
+        or task_context.clarified_requirements
+    ):
         return format_bootstrap_task_description(
             task_context.task,
             task_context.bootstrap_config,
@@ -46,6 +50,39 @@ def build_verify_task_description(task_context: TaskContext, fallback_task: str)
             role="verify",
         )
     return fallback_task
+
+
+def format_clarified_requirements_block(
+    clarified_requirements: Optional[Dict[str, Any]],
+) -> str:
+    """Render clarified functional requirements, assumptions, and preserved contracts."""
+    if not isinstance(clarified_requirements, dict) or not clarified_requirements:
+        return ""
+
+    lines: List[str] = []
+    for item in clarified_requirements.get("resolved_requirements") or []:
+        if not isinstance(item, dict):
+            continue
+        question = str(item.get("question") or item.get("key") or "Requirement").strip()
+        decision = str(item.get("decision") or "").strip()
+        if not decision:
+            continue
+        src = "confirmed by user" if item.get("source") == "user" else "default assumption"
+        lines.append(f"- {question} -> {decision} [{src}]")
+
+    for assumption in clarified_requirements.get("assumptions") or []:
+        text = str(assumption).strip()
+        if text:
+            lines.append(f"- Assumption: {text}")
+
+    for contract in clarified_requirements.get("preserved_contracts") or []:
+        text = str(contract).strip()
+        if text:
+            lines.append(f"- Preserve Existing Contract: {text}")
+
+    if not lines:
+        return ""
+    return "[Clarified Functional Requirements & Contracts]:\n" + "\n".join(lines)
 
 
 def build_missing_steps_nudge(feedback: str) -> str:
@@ -462,6 +499,15 @@ def format_bootstrap_task_description(
                 extra_lines.append(f"- Build Requirement: {req}")
             formatted += "\n\n[Technology & Build Context]:\n" + "\n".join(extra_lines)
         result = formatted
+
+    if (
+        task_context is not None
+        and task_context.clarified_requirements
+        and "[Clarified Functional Requirements & Contracts]:" not in result
+    ):
+        req_block = format_clarified_requirements_block(task_context.clarified_requirements)
+        if req_block:
+            result = f"{result}\n\n{req_block}"
 
     if (
         task_context is not None
