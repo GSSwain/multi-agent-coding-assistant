@@ -43,7 +43,12 @@ console = Console()
 class Orchestrator:
     """Central facade coordinating MACA's ADK 2 workflow, workspace, and model health."""
 
-    def __init__(self, repo_path: str = ".", allowed_directory: Optional[str] = None):
+    def __init__(
+        self,
+        repo_path: str = ".",
+        allowed_directory: Optional[str] = None,
+        progress_mode: Optional[str] = None,
+    ):
         self.repo_path = os.path.abspath(repo_path)
         self.allowed_directory = allowed_directory or "."
         self.workspace = WorkspaceManager(self.repo_path, allowed_directory=self.allowed_directory)
@@ -51,7 +56,7 @@ class Orchestrator:
         self.classifier = TaskClassifierAgent()
         self.evaluator = self.classifier  # Backward compatibility alias
         self.conversation_history: List[str] = []
-        self.display = OrchestratorDisplay(console)
+        self.display = OrchestratorDisplay(console, progress_mode=progress_mode)
         self.pipeline = WorkflowPipeline(self)
 
     def _is_coder_done(
