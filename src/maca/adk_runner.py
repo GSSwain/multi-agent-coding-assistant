@@ -1047,6 +1047,14 @@ class MacaAdkRunner:
                 plan_rel=plan_rel,
                 spec_rel=spec_rel,
             )
+            display = getattr(self.orch, "display", None)
+            if display is not None and hasattr(display, "show_progress_event"):
+                display.show_progress_event(
+                    "plan_change",
+                    "Refinement Applied",
+                    str(getattr(analysis, "change_summary", "") or "Plan/spec refined"),
+                    impact=f"Restarting from '{getattr(analysis, 'restart_from', 'coder')}'.",
+                )
             return next_task, next_extra, None
 
     async def run_async(
@@ -1254,6 +1262,19 @@ class MacaAdkRunner:
                             timeout_seconds=bumped_timeout,
                         )
                         auto_recoveries.append(rec_event)
+                        display = getattr(self.orch, "display", None)
+                        if display is not None and hasattr(display, "show_progress_event"):
+                            display.show_progress_event(
+                                "retry",
+                                "Transient Model Timeout Recovery",
+                                str(exc)[:200],
+                                impact=(
+                                    f"Retrying with backoff {backoff_s:.1f}s "
+                                    f"(timeout bumped to {bumped_timeout:.0f}s)."
+                                ),
+                                attempt=auto_recovery_attempts,
+                                max_attempts=max_retries,
+                            )
                         if backoff_s > 0:
                             await asyncio.sleep(backoff_s)
                         if cp_err is not None and (

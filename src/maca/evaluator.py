@@ -51,8 +51,10 @@ FRAMEWORK_KEYWORDS = [
 class ComplexityEvaluator:
     def __init__(self):
         self.gemma_client = LocalOllamaClient()
+        self.last_reason: str = ""
 
     def evaluate(self, prompt):
+        self.last_reason = ""
         active_tc = get_active_task_context()
         if active_tc is not None:
             active_tc.record_agent_run("ComplexityEvaluator")
@@ -140,8 +142,11 @@ class ComplexityEvaluator:
 
             if parsed_out is not None:
                 parsed_val = str(parsed_out.complexity)
+                llm_reason = str(getattr(parsed_out, "reason", "") or "").strip()
                 if parsed_val == "SIMPLE" and is_framework_task:
+                    self.last_reason = "Promoted from SIMPLE to COMPLEX due to application framework/build scaffolding."
                     return "COMPLEX"
+                self.last_reason = llm_reason or f"Classified as {parsed_val} by TaskClassifier."
                 return parsed_val
 
             # Backwards-compatible fallback when a mock/legacy client returns plain text
@@ -149,7 +154,9 @@ class ComplexityEvaluator:
             for candidate in ("VERY_COMPLEX", "COMPLEX", "MEDIUM", "SIMPLE"):
                 if candidate in response:
                     if candidate == "SIMPLE" and is_framework_task:
+                        self.last_reason = "Promoted from SIMPLE to COMPLEX due to application framework/build scaffolding."
                         return "COMPLEX"
+                    self.last_reason = f"Classified as {candidate} by TaskClassifier."
                     return candidate
         except Exception:
             pass
@@ -182,10 +189,14 @@ class ComplexityEvaluator:
             "from scratch",
         ]
         if any(kw in prompt_lower for kw in very_complex_keywords):
+            self.last_reason = (
+                "Matched VERY_COMPLEX heuristic (concurrency/compiler/distributed/crypto)."
+            )
             return "VERY_COMPLEX"
 
         # Framework and application scaffolding are always at least COMPLEX
         if any(kw in prompt_lower for kw in FRAMEWORK_KEYWORDS):
+            self.last_reason = "Matched application framework/build scaffolding heuristic."
             return "COMPLEX"
 
         # Complex Indicators
@@ -214,9 +225,12 @@ class ComplexityEvaluator:
             "crud",
         ]
         if any(kw in prompt_lower for kw in complex_keywords) or len(prompt.split()) > 40:
+            self.last_reason = "Matched COMPLEX heuristic (multi-file/API/DB/scope size)."
             return "COMPLEX"
 
         # Default to SIMPLE or MEDIUM
         if len(prompt.split()) > 15:
+            self.last_reason = "Matched MEDIUM heuristic (moderate prompt scope)."
             return "MEDIUM"
+        self.last_reason = "Matched SIMPLE heuristic (concise single-unit task)."
         return "SIMPLE"

@@ -17,6 +17,7 @@ from maca import maca_config as config
 from maca.context import TaskContext, bind_task_context
 from maca.models.router import ModelRouter
 from maca.permissions import grant_workspace_permission, has_workspace_permission
+from maca.progress import TaskProgressTracker
 from maca.review_rebuttal import (
     DisputeResolution,
     apply_user_dispute_decision,
@@ -71,7 +72,71 @@ class _WorkflowRuntime:
     client: Any = None
     model_name: str = ""
     checkpoint: WorkflowCheckpoint = field(default_factory=WorkflowCheckpoint)
+    progress: TaskProgressTracker = field(default_factory=TaskProgressTracker)
     extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def _emit_stage_progress(
+    rt: _WorkflowRuntime,
+    stage_key: str,
+    status: str,
+    summary: str,
+    *,
+    rationale: Optional[str] = None,
+) -> None:
+    """Record a stage transition and emit a deduplicated progress update to the user."""
+    if not rt.progress.mark_stage(stage_key, status, summary):
+        return
+    display = getattr(rt.orchestrator, "display", None)
+    if display is None or not hasattr(display, "show_progress_update"):
+        return
+    step_idx, total_steps = rt.progress.stage_step(stage_key)
+    display.show_progress_update(
+        rt.progress.stage_label(stage_key),
+        status,
+        summary,
+        step_index=step_idx,
+        total_steps=total_steps,
+        completed_steps=rt.progress.completed_stage_labels(),
+        next_steps=rt.progress.next_stage_labels(stage_key),
+        rationale=rationale,
+    )
+
+
+def _emit_decision(
+    rt: _WorkflowRuntime,
+    title: str,
+    decision: str,
+    rationale: str,
+    *,
+    constraints: Optional[List[str]] = None,
+) -> None:
+    """Record and display an observable decision rationale (never private chain-of-thought)."""
+    rt.progress.record_decision(title, decision, rationale, constraints=constraints)
+    display = getattr(rt.orchestrator, "display", None)
+    if display is not None and hasattr(display, "show_decision_rationale"):
+        display.show_decision_rationale(title, decision, rationale, constraints=constraints)
+
+
+def _emit_event(
+    rt: _WorkflowRuntime,
+    kind: str,
+    title: str,
+    detail: str,
+    *,
+    impact: Optional[str] = None,
+    attempt: Optional[int] = None,
+    max_attempts: Optional[int] = None,
+) -> None:
+    """Record and surface a blocker, retry, or material plan-change event."""
+    rt.progress.record_event(
+        kind, title, detail, impact=impact, attempt=attempt, max_attempts=max_attempts
+    )
+    display = getattr(rt.orchestrator, "display", None)
+    if display is not None and hasattr(display, "show_progress_event"):
+        display.show_progress_event(
+            kind, title, detail, impact=impact, attempt=attempt, max_attempts=max_attempts
+        )
 
 
 _RUNTIME_REGISTRY: Dict[str, _WorkflowRuntime] = {}
@@ -377,6 +442,14 @@ def classify_and_route_node(ctx: Context):
         rt.orchestrator.display.show_task_header(
             header_title, rt.orchestrator.repo_path, rt.orchestrator.allowed_directory
         )
+        _emit_stage_progress(
+            rt,
+            "intake",
+            "in_progress",
+            "Resuming task context"
+            if is_resume
+            else "Classifying task complexity and routing model",
+        )
 
         safe_task_name = str(
             (resuming_record.get("task_name") if resuming_record else None)
@@ -452,6 +525,26 @@ def classify_and_route_node(ctx: Context):
         rt.model_name = ""
         model_name, _ = _ensure_model_client(ctx, rt)
         rt.orchestrator.display.show_model_selection(model_name, model_override)
+        eval_reason = str(
+            getattr(getattr(rt.orchestrator, "evaluator", None), "last_reason", "") or ""
+        ).strip()
+        routing_rationale = (
+            f"Explicit model override '{model_override}' requested by user."
+            if model_override
+            else (eval_reason or f"Routed based on evaluated {complexity} complexity.")
+        )
+        _emit_decision(
+            rt,
+            "Complexity & Model Routing",
+            f"{complexity} -> {model_name}",
+            routing_rationale,
+        )
+        _emit_stage_progress(
+            rt,
+            "intake",
+            "completed",
+            f"Complexity={complexity}, model={model_name}",
+        )
         _sync_checkpoint(ctx, rt, stage="classified", tc=tc)
 
         return {
@@ -475,8 +568,20 @@ def clarify_node(ctx: Context):
 
     with trace_node_span("maca.node.clarify", {"maca.task_name": tc.task_name}):
         if is_resume and (os.path.exists(abs_plan_path) or tc.bootstrap_config or tc.tech_context):
+            _emit_stage_progress(
+                rt,
+                "clarify",
+                "skipped",
+                "Reusing saved discovery and clarification state from resumed task",
+            )
             return {"stage": "clarify_skipped_resume"}
 
+        _emit_stage_progress(
+            rt,
+            "clarify",
+            "in_progress",
+            "Checking tech stack, ambiguities, and repository contracts",
+        )
         model_name, client = _ensure_model_client(ctx, rt)
         with (
             tc.track_stage("stage_1_planning"),
@@ -545,6 +650,25 @@ def clarify_node(ctx: Context):
                 version_examples=tc.version_examples,
             )
         _save_task_context(ctx, tc)
+        clarify_bits: List[str] = []
+        if bootstrap_config:
+            clarify_bits.append(f"bootstrap={bootstrap_config.get('framework', 'framework')}")
+        if brownfield_loc:
+            clarify_bits.append(
+                f"{len(brownfield_loc.get('target_files') or [])} target file(s) localized"
+            )
+        if tc.clarified_requirements:
+            req_n = len(tc.clarified_requirements.get("resolved_requirements") or [])
+            contract_n = len(tc.clarified_requirements.get("preserved_contracts") or [])
+            clarify_bits.append(
+                f"{req_n} requirement decision(s), {contract_n} preserved contract(s)"
+            )
+        _emit_stage_progress(
+            rt,
+            "clarify",
+            "completed",
+            "; ".join(clarify_bits) if clarify_bits else "No additional clarification required",
+        )
         _sync_checkpoint(
             ctx,
             rt,
@@ -581,6 +705,12 @@ def plan_node(ctx: Context):
     ):
         force_replan = bool(ctx.state.get("force_replan", False))
         refinement_ctx = str(ctx.state.get("refinement_planning_context") or "").strip()
+        _emit_stage_progress(
+            rt,
+            "plan",
+            "in_progress",
+            "Re-planning after refinement" if force_replan else "Drafting implementation plan",
+        )
         with tc.track_stage("stage_1_planning"), bind_task_context(tc):
             if is_resume and not force_replan and os.path.exists(abs_plan_path):
                 rt.orchestrator.display.show_step_header(
@@ -615,6 +745,12 @@ def plan_node(ctx: Context):
             if complexity == "SIMPLE":
                 rt.orchestrator.display.show_step_header(
                     "Step 1.5: Spec Agent skipped for SIMPLE task..."
+                )
+                _emit_decision(
+                    rt,
+                    "Specification Step",
+                    "Skipped SpecAgent",
+                    "SIMPLE complexity uses direct plan-to-code execution to minimize latency.",
                 )
                 tc.spec = plan
                 ctx.state["spec"] = plan
@@ -680,6 +816,14 @@ def plan_approval_hitl_node(ctx: Context):
         if resume_ans is not None:
             if _is_cancel_response(resume_ans):
                 console.print("[bold red]Task cancelled by user.[/bold red]")
+                _emit_event(
+                    rt,
+                    "blocker",
+                    "Brownfield Plan Approval Cancelled",
+                    f"User paused/cancelled during review of {plan_rel_path}.",
+                    impact="No repository files were modified; task can be resumed later.",
+                )
+                _emit_stage_progress(rt, "plan", "blocked", "Paused during plan approval")
                 _update_store(
                     rt,
                     task_id,
@@ -711,6 +855,13 @@ def plan_approval_hitl_node(ctx: Context):
             )
             extra_note = resume_ans.strip()
             if extra_note and not _is_approval_response(extra_note):
+                _emit_event(
+                    rt,
+                    "plan_change",
+                    "Plan Updated During Approval",
+                    extra_note,
+                    impact="Appended user refinement to plan.md before coding begins.",
+                )
                 updated_plan = (
                     f"{updated_plan.rstrip()}\n\n## User Plan Refinement\n- {extra_note}\n"
                 )
@@ -844,6 +995,14 @@ def spec_approval_hitl_node(ctx: Context):
         if resume_ans is not None:
             if _is_cancel_response(resume_ans):
                 console.print("[bold red]Task cancelled by user.[/bold red]")
+                _emit_event(
+                    rt,
+                    "blocker",
+                    "Specification Approval Cancelled",
+                    f"User paused/cancelled during review of {spec_rel_path}.",
+                    impact="No repository files were modified; task can be resumed later.",
+                )
+                _emit_stage_progress(rt, "plan", "blocked", "Paused during specification approval")
                 record_step_progress(
                     rt.orchestrator,
                     tc,
@@ -879,8 +1038,17 @@ def spec_approval_hitl_node(ctx: Context):
                 spec_rel_path, tc, client=rt.client
             )
             if updated_spec is not None:
+                if tc.spec and updated_spec != tc.spec:
+                    _emit_event(
+                        rt,
+                        "plan_change",
+                        "Specification Modified by User",
+                        f"Reloaded updated {spec_rel_path} from disk.",
+                        impact="Coder and QA will execute against the revised specification.",
+                    )
                 ctx.state["spec"] = updated_spec
                 tc.spec = updated_spec
+            _emit_stage_progress(rt, "plan", "completed", f"Approved {spec_rel_path}")
             record_step_progress(
                 rt.orchestrator,
                 tc,
@@ -1332,6 +1500,16 @@ def verify_completion_node(ctx: Context):
                 **store_updates,
             )
             _sync_checkpoint(ctx, rt, stage="verified", tc=tc)
+            _emit_stage_progress(
+                rt,
+                "code",
+                "completed" if is_done else "blocked",
+                (
+                    f"Generated and verified {len(generated_files)} file(s)"
+                    if is_done
+                    else f"Max verification attempts reached ({len(generated_files)} file(s))"
+                ),
+            )
             yield Event(
                 actions=EventActions(route="done"),
                 output={
@@ -1344,6 +1522,15 @@ def verify_completion_node(ctx: Context):
 
         console.print(
             f"[bold red]Coder has NOT completed all steps. Feedback:[/bold red]\n{feedback}"
+        )
+        _emit_event(
+            rt,
+            "retry",
+            "Coding Completion Retry",
+            feedback[:240],
+            impact="Re-running Coder with missing-step feedback.",
+            attempt=attempt + 1,
+            max_attempts=max_attempts,
         )
         ctx.state["verify_attempt"] = attempt + 1
         ctx.state["verify_feedback"] = feedback
@@ -1614,6 +1801,12 @@ def qa_test_node(ctx: Context):
             console.print(
                 "[bold green]QA Gate PASSED: code compiles, builds, and all tests pass! Advancing to Reviewer.[/bold green]"
             )
+            _emit_stage_progress(
+                rt,
+                "qa",
+                "completed",
+                f"Passed ({test_result.tests_run if test_result else 0} test(s))",
+            )
             _update_store(
                 rt,
                 ctx.state.get("task_id"),
@@ -1635,6 +1828,16 @@ def qa_test_node(ctx: Context):
             console.print(
                 "[bold red]QA Gate FAILED after maximum attempts. Reviewer will NOT be engaged and changes remain in staging.[/bold red]"
             )
+            fail_summary = test_result.summary if test_result else "QA gate failed"
+            _emit_event(
+                rt,
+                "blocker",
+                "QA Gate Blocked Promotion",
+                fail_summary[:240],
+                impact="Reviewer skipped; changes remain safely in staging.",
+            )
+            _emit_stage_progress(rt, "qa", "failed", fail_summary[:180])
+            _emit_stage_progress(rt, "review", "skipped", "Skipped because QA gate failed")
             ctx.state["qa_failed"] = True
             ctx.state["is_approved"] = False
             ctx.state["qa_diagnosis"] = diagnosis or {}
@@ -1673,6 +1876,22 @@ def qa_test_node(ctx: Context):
         ctx.state["qa_attempt"] = qa_attempt + 1
         ctx.state["qa_diagnosis"] = diagnosis or {}
         ctx.state["qa_last_output"] = current_output
+        _emit_event(
+            rt,
+            "retry",
+            "QA Gate Retry",
+            str(
+                (diagnosis or {}).get("root_cause")
+                or (test_result.summary if test_result else "QA check failed")
+            )[:240],
+            impact=(
+                "Updating automated tests before re-running QA."
+                if verdict == "fix_tests"
+                else "Sending targeted fix instructions to Coder before re-running QA."
+            ),
+            attempt=qa_attempt + 1,
+            max_attempts=max_qa_attempts,
+        )
         prior_attempts.append(
             {
                 "attempt": qa_attempt + 1,
@@ -1885,6 +2104,14 @@ def reviewer_node(ctx: Context):
                 console.print(
                     "[bold red]Reached maximum review attempts. Proceeding with current code.[/bold red]"
                 )
+                _emit_event(
+                    rt,
+                    "blocker",
+                    "Code Review Did Not Approve",
+                    "Reached maximum review attempts without approval.",
+                    impact="Changes remain safely in staging and were not promoted.",
+                )
+                _emit_stage_progress(rt, "review", "failed", "Maximum review attempts reached")
             ctx.state["generated_files"] = generated_files
             ctx.state["is_approved"] = bool(is_approved)
             _update_store(
@@ -1907,6 +2134,15 @@ def reviewer_node(ctx: Context):
 
         ctx.state["review_attempt"] = r_attempt + 1
         ctx.state["review_feedback"] = reviewer_response
+        _emit_event(
+            rt,
+            "retry",
+            "Code Review Revision",
+            "Reviewer requested changes before promotion.",
+            impact="Applying fixes and re-running QA verification.",
+            attempt=r_attempt + 1,
+            max_attempts=max_attempts,
+        )
         _save_task_context(ctx, tc)
         yield Event(
             actions=EventActions(route="revise"),
@@ -2278,23 +2514,60 @@ def promote_and_finalize_node(ctx: Context):
         if hasattr(rt.orchestrator.display, "show_execution_summary"):
             rt.orchestrator.display.show_execution_summary(tc.execution_stats)
 
-        if is_approved:
-            rt.orchestrator.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)
-        elif hasattr(rt.orchestrator.display, "show_task_failed"):
-            fail_reason = (
-                "QA Build & Test Gate failed; files remain in staging and were not promoted."
-                if ctx.state.get("qa_failed")
-                else "Code review did not approve changes; files remain in staging."
-            )
-            rt.orchestrator.display.show_task_failed(fail_reason)
-        files_list = ", ".join(generated_files.keys()) if generated_files else "None"
-        _record_conversation_summary(rt.orchestrator, tc, plan, files_list, is_approved=is_approved)
-
         final_status = (
             "completed"
             if is_approved
             else ("qa_failed" if ctx.state.get("qa_failed") else "revision_failed")
         )
+        fail_reason = (
+            ""
+            if is_approved
+            else (
+                "QA Build & Test Gate failed; files remain in staging and were not promoted."
+                if ctx.state.get("qa_failed")
+                else "Code review did not approve changes; files remain in staging."
+            )
+        )
+        if is_approved:
+            _emit_stage_progress(
+                rt,
+                "review",
+                "completed",
+                (
+                    f"Approved ({len(generated_files)} file(s) staged; dry-run)"
+                    if config.SANDBOX_READ_ONLY
+                    else f"Approved and promoted {len(generated_files)} file(s)"
+                ),
+            )
+        if hasattr(rt.orchestrator.display, "show_completion_summary"):
+            artifacts: Dict[str, str] = {}
+            plan_art = str(ctx.state.get("plan_file") or "")
+            spec_art = str(ctx.state.get("spec_file") or "")
+            if plan_art:
+                artifacts["plan"] = plan_art
+            if spec_art and spec_art != plan_art:
+                artifacts["spec"] = spec_art
+            qa_rep = os.path.join(".maca", tc.task_name, "test_report.md")
+            if os.path.exists(os.path.join(rt.orchestrator.repo_path, qa_rep)):
+                artifacts["test_report"] = qa_rep
+            rt.orchestrator.display.show_completion_summary(
+                rt.progress.build_completion_summary(
+                    final_status=final_status,
+                    artifacts=artifacts,
+                    files=list(generated_files.keys()),
+                    execution_stats=tc.execution_stats,
+                    is_dry_run=config.SANDBOX_READ_ONLY,
+                    failure_reason=fail_reason,
+                )
+            )
+
+        if is_approved:
+            rt.orchestrator.display.show_task_completed(is_dry_run=config.SANDBOX_READ_ONLY)
+        elif hasattr(rt.orchestrator.display, "show_task_failed"):
+            rt.orchestrator.display.show_task_failed(fail_reason)
+        files_list = ", ".join(generated_files.keys()) if generated_files else "None"
+        _record_conversation_summary(rt.orchestrator, tc, plan, files_list, is_approved=is_approved)
+
         _update_store(
             rt,
             task_id,

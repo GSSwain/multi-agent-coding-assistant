@@ -20,6 +20,7 @@ from maca.permissions import (  # noqa: E402
     grant_workspace_permission,
     has_workspace_permission,
 )
+from maca.progress import parse_progress_mode  # noqa: E402
 from maca.rich_compat import Console, Panel, Prompt, Table  # noqa: E402
 from maca.task_refiner import TaskTerminatedInterrupt, format_resume_command  # noqa: E402
 from maca.tech_discovery import is_workspace_empty  # noqa: E402
@@ -40,6 +41,7 @@ def display_welcome(orch=None):
         " - [bold magenta]/exit[/bold magenta] or [bold magenta]/quit[/bold magenta]: Exit the assistant\n"
         " - [bold magenta]/status[/bold magenta]: Run live connection checks on all models\n"
         " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: local, gemma, qwen, phi, gemini, claude, auto, or any Ollama <model>:<tag> e.g. qwen4:35b-a3b)\n"
+        " - [bold magenta]/progress <summarized|verbose>[/bold magenta]: Switch task progress reporting mode\n"
         " - [bold magenta]/clean[/bold magenta]: Clean up staging directories under .maca/\n"
         " - [bold magenta]/help[/bold magenta]: Show this help message"
     )
@@ -146,7 +148,11 @@ def _apply_target_input(orch, task_description: str, target_input: str):
             new_repo_path = os.path.abspath(os.path.join(orch.repo_path, target_norm))
         os.makedirs(new_repo_path, exist_ok=True)
         return (
-            Orchestrator(new_repo_path, allowed_directory=orch.allowed_directory),
+            Orchestrator(
+                new_repo_path,
+                allowed_directory=orch.allowed_directory,
+                progress_mode=getattr(getattr(orch, "display", None), "progress_mode", None),
+            ),
             task_description,
         )
 
@@ -476,6 +482,29 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=8000,
         help="Port for the ADK 2 local Web UI when --ui is specified (default: 8000)",
     )
+    parser.add_argument(
+        "--progress",
+        choices=["summarized", "summary", "verbose"],
+        default=None,
+        help=(
+            "Progress update mode: 'summarized' (concise stage summaries + key decisions/blockers) "
+            "or 'verbose' (full plans, specs, reports, and tables). Defaults to MACA_PROGRESS_MODE or 'verbose'."
+        ),
+    )
+    parser.add_argument(
+        "--summarized",
+        action="store_const",
+        const="summarized",
+        dest="progress",
+        help="Shorthand for --progress summarized",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_const",
+        const="verbose",
+        dest="progress",
+        help="Shorthand for --progress verbose",
+    )
     return parser
 
 
@@ -600,6 +629,26 @@ def _handle_slash_command(
         count, _ = orch.workspace.cleanup_tasks(staging_only=True)
         console.print(f"[bold green]✓ Cleaned {count} staging directories from .maca/[/bold green]")
         return False, model_override
+    if cmd == "/progress":
+        display = getattr(orch, "display", None)
+        if len(parts) <= 1:
+            curr = getattr(display, "progress_mode", config.PROGRESS_MODE)
+            console.print(
+                f"[bold cyan]Current progress mode:[/bold cyan] [bold green]{curr}[/bold green] "
+                "(usage: /progress <summarized|verbose>)"
+            )
+            return False, model_override
+        try:
+            updated = parse_progress_mode(parts[1], strict=True)
+        except ValueError:
+            console.print(
+                "[bold red]Invalid progress mode. Choose 'summarized' or 'verbose'.[/bold red]"
+            )
+            return False, model_override
+        if display is not None and hasattr(display, "set_progress_mode"):
+            display.set_progress_mode(updated)
+        console.print(f"[bold green]Progress mode set to {updated}[/bold green]")
+        return False, model_override
     if cmd == "/model":
         if len(parts) <= 1:
             console.print(
@@ -695,7 +744,14 @@ def main():
 
     _verify_sandbox_access(repo_path)
 
-    orch = Orchestrator(args.repo, allowed_directory=args.allowed_dir)
+    effective_progress_mode = (
+        parse_progress_mode(args.progress) if args.progress else config.PROGRESS_MODE
+    )
+    orch = Orchestrator(
+        args.repo,
+        allowed_directory=args.allowed_dir,
+        progress_mode=effective_progress_mode,
+    )
     intent_classifier = IntentClassifier()
 
     raw_task_arg = args.task

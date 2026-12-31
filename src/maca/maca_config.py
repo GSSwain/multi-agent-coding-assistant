@@ -388,3 +388,10 @@ def validate_config(complexity, selected_agent=None):
 
 
 SANDBOX_READ_ONLY = False
+
+from maca.progress import DEFAULT_PROGRESS_MODE, parse_progress_mode  # noqa: E402
+
+PROGRESS_MODE: str = parse_progress_mode(
+    os.environ.get("MACA_PROGRESS_MODE"),
+    default=DEFAULT_PROGRESS_MODE,
+)
