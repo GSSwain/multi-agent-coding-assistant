@@ -16,7 +16,7 @@ Thank you for helping keep **Swainiti** (formerly MACA / `multi-agent-coding-ass
 
 Please **do not** disclose security vulnerabilities in public GitHub issues, discussions, or pull requests.
 
-Instead, report vulnerabilities privately through **[GitHub Private Vulnerability Reporting](https://github.com/GSSwain/multi-agent-coding-assistant/security/advisories/new)**.
+Instead, report vulnerabilities privately through **[GitHub Private Vulnerability Reporting](https://github.com/GSSwain/swainiti/security/advisories/new)**.
 
 When submitting a report, please include:
 - A clear description of the vulnerability and potential impact.

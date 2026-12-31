@@ -1,14 +1,14 @@
 # Swainiti
 
-[![CI - Linux](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-linux.yml)
-[![CI - Windows](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-windows.yml)
-[![CI - macOS](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/GSSwain/multi-agent-coding-assistant/actions/workflows/ci-macos.yml)
+[![CI - Linux](https://github.com/GSSwain/swainiti/actions/workflows/ci-linux.yml/badge.svg?branch=main)](https://github.com/GSSwain/swainiti/actions/workflows/ci-linux.yml)
+[![CI - Windows](https://github.com/GSSwain/swainiti/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/GSSwain/swainiti/actions/workflows/ci-windows.yml)
+[![CI - macOS](https://github.com/GSSwain/swainiti/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/GSSwain/swainiti/actions/workflows/ci-macos.yml)
 
 > [!WARNING]
 > **Swainiti is in active ALPHA development.** Expect breaking changes and unfinished features.
 
 > [!NOTE]
-> **Formerly MACA:** This project has been renamed from **MACA** (`maca-ai`) to **Swainiti** (`swainiti`, CLI command `swainiti`). Full user documentation lives at **[gsswain.com/swainiti-docs](https://gsswain.com/swainiti-docs/)**. The GitHub repository (`GSSwain/multi-agent-coding-assistant`) will also be renamed to `swainiti` in a future step.
+> **Formerly MACA:** This project has been renamed from **MACA** (`maca-ai`, `multi-agent-coding-assistant`) to **Swainiti** (`swainiti`, CLI command `swainiti`). Full user documentation lives at **[gsswain.com/swainiti-docs](https://gsswain.com/swainiti-docs/)**.
 
 Swainiti is a **local-first, hybrid AI coding assistant** that routes work by complexity and orchestrates planning, coding, verification, and review agents directly in your workspace. Routine tasks run locally on **Gemma 4** via Ollama, while harder tasks escalate to **Google Gemini** or **Anthropic Claude**.
 

@@ -57,7 +57,7 @@ class TestPyprojectMetadata(unittest.TestCase):
         self.assertIn("License :: OSI Approved :: MIT License", project["classifiers"])
 
         urls = project.get("urls", {})
-        repo_url = "https://github.com/GSSwain/multi-agent-coding-assistant"
+        repo_url = "https://github.com/GSSwain/swainiti"
         docs_url = "https://gsswain.com/swainiti-docs/"
         self.assertEqual(urls.get("Homepage"), docs_url)
         self.assertEqual(urls.get("Documentation"), docs_url)

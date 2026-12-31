@@ -43,4 +43,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OWASP Top 10 for LLM Applications (2026) Guardrails**:
   - Implemented defense-in-depth LLM security guardrails and adversarial tests covering prompt injection resistance, sandboxed workspace read/write boundaries, pre-review staging (`.swainiti/<task>/staging/`) with atomic workspace promotion, and SSRF/third-party URL filtering in `ResearcherAgent` web access.
 
-[Unreleased]: https://github.com/GSSwain/multi-agent-coding-assistant/commits/main
+[Unreleased]: https://github.com/GSSwain/swainiti/commits/main

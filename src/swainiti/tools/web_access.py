@@ -142,9 +142,7 @@ AUTHORITATIVE_DOMAINS: FrozenSet[str] = frozenset(
 
 _MAX_REDIRECTS = 5
 _DEFAULT_MAX_BYTES = 512 * 1024
-_USER_AGENT = (
-    "Swainiti-WebAccessTool/1.0 (+https://github.com/GSSwain/multi-agent-coding-assistant)"
-)
+_USER_AGENT = "Swainiti-WebAccessTool/1.0 (+https://github.com/GSSwain/swainiti)"
 _GOOGLE_CUSTOM_SEARCH_ENDPOINT = "https://www.googleapis.com/customsearch/v1"
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 _GOOGLE_GROUNDING_REDIRECT_HOSTS: FrozenSet[str] = frozenset(

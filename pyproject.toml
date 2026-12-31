@@ -49,9 +49,9 @@ dependencies = [
 [project.urls]
 Homepage = "https://gsswain.com/swainiti-docs/"
 Documentation = "https://gsswain.com/swainiti-docs/"
-Repository = "https://github.com/GSSwain/multi-agent-coding-assistant"
-Issues = "https://github.com/GSSwain/multi-agent-coding-assistant/issues"
-Changelog = "https://github.com/GSSwain/multi-agent-coding-assistant/blob/main/CHANGELOG.md"
+Repository = "https://github.com/GSSwain/swainiti"
+Issues = "https://github.com/GSSwain/swainiti/issues"
+Changelog = "https://github.com/GSSwain/swainiti/blob/main/CHANGELOG.md"
 
 [project.scripts]
 swainiti = "swainiti.main:main"

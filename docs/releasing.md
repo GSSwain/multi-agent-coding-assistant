@@ -71,7 +71,7 @@ Before running Stage 3 with `dry_run_only: false` for the first time, a reposito
    - Fill in the exact fields:
      - **PyPI Project Name:** `swainiti`
      - **Owner:** `GSSwain`
-     - **Repository name:** `multi-agent-coding-assistant`
+     - **Repository name:** `swainiti`
      - **Workflow name:** `publish-testpypi.yml`
      - **Environment name:** `testpypi`
    - Save the publisher. No API token needs to be copied into GitHub Secrets.
