@@ -617,6 +617,28 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         self.assertEqual(len(out_tasks), 2)
         self.assertEqual(out_tasks[1].depends_on, ("T1",))
 
+    def test_replace_implementation_tasks_section_handles_h3_heading(self):
+        from swainiti.task_dag import replace_implementation_tasks_section
+
+        spec = (
+            "## Spec Title\n\n"
+            "### Implementation Tasks\n"
+            "- **T1**: First [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: billing/calculator.py]\n"
+            "- **T2**: Second [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: tests/test_billing.py]\n"
+            "- **T3**: Third [COMPLEXITY: SIMPLE] [DEPENDS: T2] [FILES: tests/test_billing.py]\n\n"
+            "### File Changes Specification\n"
+            "Keep this section untouched.\n"
+        )
+        new_md = (
+            "- **T1**: First [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: billing/calculator.py]\n"
+            "- **T2**: Combined tests [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: tests/test_billing.py]"
+        )
+        updated = replace_implementation_tasks_section(spec, new_md)
+        self.assertEqual(updated.count("Implementation Tasks"), 1)
+        self.assertIn("### File Changes Specification", updated)
+        self.assertIn("Keep this section untouched.", updated)
+        self.assertEqual(len(parse_spec_subtasks(updated)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

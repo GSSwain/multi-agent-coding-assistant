@@ -171,16 +171,21 @@ def render_subtasks_markdown(tasks: Sequence[SubTaskSchema]) -> str:
 
 
 def replace_implementation_tasks_section(spec_text: str, new_tasks_md: str) -> str:
-    """Replace the ``## Implementation Tasks`` section in ``spec_text`` while preserving surrounding markdown."""
+    """Replace the ``Implementation Tasks`` section in ``spec_text`` while preserving surrounding markdown."""
     if not new_tasks_md.strip():
         return spec_text
-    pattern = re.compile(
-        r"(^##\s+Implementation Tasks[^\n]*\n)(.*?)(?=^##\s+|\Z)", re.MULTILINE | re.DOTALL
+    header_match = re.search(
+        r"^(#{1,6})\s+Implementation Tasks[^\n]*\n",
+        spec_text,
+        re.MULTILINE | re.IGNORECASE,
     )
-    match = pattern.search(spec_text)
-    if match:
-        replacement = f"{match.group(1)}{new_tasks_md.strip()}\n\n"
-        return spec_text[: match.start()] + replacement + spec_text[match.end() :]
+    if header_match:
+        level = len(header_match.group(1))
+        rest = spec_text[header_match.end() :]
+        next_hdr = re.search(rf"^#{{1,{level}}}\s+", rest, re.MULTILINE)
+        end_pos = header_match.end() + next_hdr.start() if next_hdr else len(spec_text)
+        replacement = f"{header_match.group(0)}{new_tasks_md.strip()}\n\n"
+        return spec_text[: header_match.start()] + replacement + spec_text[end_pos:]
     return f"{spec_text.rstrip()}\n\n## Implementation Tasks\n{new_tasks_md.strip()}\n"
 
 

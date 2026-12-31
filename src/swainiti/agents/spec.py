@@ -234,7 +234,7 @@ class SpecAgent(BaseAgent):
         rendered_md = render_subtasks_markdown(schemas)
         candidate_spec = replace_implementation_tasks_section(spec, rendered_md)
         re_parsed = parse_spec_subtasks(candidate_spec)
-        if not re_parsed:
+        if not re_parsed or len(re_parsed) > len(coalesced):
             return spec
         try:
             build_execution_order(re_parsed, allow_cycle_break=False)

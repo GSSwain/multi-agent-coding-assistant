@@ -186,6 +186,60 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(events[0].output["stage"], "verify_max_reached")
             self.assertEqual(ctx.state["verify_stagnant_count"], 3)
 
+    def test_failure_output_signature_ignores_ephemeral_sandbox_paths(self):
+        from swainiti.adk_workflow import _failure_output_signature
+
+        trace_a = (
+            'File "/tmp/swainiti-qa-sandbox-abc123/tests/test_billing.py", line 18, in test_x\n'
+            "AssertionError: 55.0 != 63.0\n"
+            "Ran 4 tests in 0.001s\n"
+        )
+        trace_b = (
+            'File "/tmp/swainiti-qa-sandbox-xyz987/tests/test_billing.py", line 18, in test_x\n'
+            "AssertionError: 55.0 != 63.0\n"
+            "Ran 4 tests in 0.004s\n"
+        )
+        self.assertEqual(_failure_output_signature(trace_a), _failure_output_signature(trace_b))
+
+    def test_verify_completion_exits_early_on_consecutive_noop_nudges(self):
+        from types import SimpleNamespace
+
+        from swainiti.adk_workflow import _generated_files_digest, verify_completion_node
+
+        files = {"calc.py": "def multiply(a, b):\n    return a * b\n"}
+        with tempfile.TemporaryDirectory(prefix="swainiti-noop-verify-") as tmpdir:
+            orch = Orchestrator(repo_path=tmpdir)
+            ctx = SimpleNamespace(state={})
+            ctx.state["task"] = "Implement multiply"
+            ctx.state["task_name"] = "implement-multiply"
+            ctx.state["spec"] = "Implement multiply"
+            ctx.state["generated_files"] = files
+            ctx.state["max_nudge_attempts"] = 10
+            ctx.state["verify_attempt"] = 2
+            ctx.state["verify_last_files_hash"] = _generated_files_digest(files)
+            ctx.state["verify_unchanged_files_count"] = 1
+
+            with (
+                mock.patch("swainiti.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "swainiti.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("swainiti.adk_workflow._save_task_context"),
+                mock.patch("swainiti.adk_workflow._sync_checkpoint"),
+                mock.patch("swainiti.adk_workflow._update_store"),
+                mock.patch("swainiti.adk_workflow._emit_stage_progress"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, "NO - slightly rephrased feedback")
+                ):
+                    events = list(verify_completion_node._unwrapped_func(ctx))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].actions.route, "done")
+            self.assertEqual(events[0].output["stage"], "verify_max_reached")
+            self.assertEqual(ctx.state["verify_unchanged_files_count"], 2)
+
     def test_timeout_kills_hung_test_process_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="swainiti-runner-timeout-") as tmpdir:
             files = {
