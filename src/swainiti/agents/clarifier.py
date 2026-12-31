@@ -839,8 +839,11 @@ class ClarifierAgent(BaseAgent):
                         else:
                             decision = self._clean_choice_value(ans_str)
                         source = "user"
-                except (KeyboardInterrupt, EOFError):
+                except KeyboardInterrupt:
                     raise
+                except EOFError:
+                    decision = clean_default
+                    source = "default"
                 except Exception:
                     decision = clean_default
                     source = "default"

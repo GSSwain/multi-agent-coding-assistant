@@ -46,8 +46,9 @@ class ReviewerAgent(BaseAgent):
             "official documentation, Researcher tie-breaker, or User decision.\n\n"
             "OUTPUT FORMAT (JSON ONLY):\n"
             'Return ONLY valid JSON matching `{"approved": true|false, "summary": "...", "findings": [{"severity": "CRITICAL|MAJOR|MINOR|SUGGESTION", "file": "...", "summary": "...", "suggestion": "..."}]}`.\n'
-            "- Set `approved: true` and `findings: []` if the code and tests are clean, correct, and complete.\n"
-            "- Set `approved: false` and list specific actionable findings (file path, issue, and exact fix instruction for the Coder) when revisions are required.\n"
+            "- Set `approved: true` when there are NO `CRITICAL` or `MAJOR` defects (you may leave `findings: []` or include non-blocking `MINOR`/`SUGGESTION` notes).\n"
+            "- Set `approved: false` ONLY when at least one `CRITICAL` or `MAJOR` defect requires Coder revisions, and list specific actionable findings (file path, issue, and exact fix instruction).\n"
+            "- Do NOT block approval (`approved: false`) solely for `MINOR` or `SUGGESTION` style nits when automated tests pass and requirements are met.\n"
             "- Do NOT embed entire rewritten source files inside JSON strings; describe exact fixes cleanly in `findings`."
         )
         gen_files = kwargs.get("generated_files")
@@ -216,6 +217,8 @@ class ReviewerAgent(BaseAgent):
             rendered_prompt=prompt,
             phase="review",
         )
+        if parsed_review is not None:
+            parsed_review = self._normalize_review_approval(parsed_review)
         self.last_review_output = parsed_review
         response = (
             self.format_review_output(parsed_review) if parsed_review is not None else raw_response
@@ -253,6 +256,19 @@ class ReviewerAgent(BaseAgent):
         for filepath, content in files.items():
             formatted_files += f"--- FILE: {filepath} ---\n{content}\n\n"
         return formatted_files
+
+    @staticmethod
+    def _normalize_review_approval(review: ReviewOutput) -> ReviewOutput:
+        """Approve reviews whose only reported findings are non-blocking MINOR/SUGGESTION nits."""
+        if review.approved or not review.findings:
+            return review
+        blocking = {"CRITICAL", "MAJOR"}
+        has_blocking = any(
+            str(f.severity or "").strip().upper() in blocking for f in review.findings
+        )
+        if not has_blocking:
+            return review.model_copy(update={"approved": True})
+        return review
 
     @staticmethod
     def format_review_output(review: ReviewOutput) -> str:

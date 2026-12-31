@@ -412,6 +412,104 @@ def parse_spec_subtasks(
     return _build_subtasks_from_entries(raw_entries, default_complexity)
 
 
+_COMPLEXITY_RANK: Dict[str, int] = {
+    "SIMPLE": 0,
+    "MEDIUM": 1,
+    "COMPLEX": 2,
+    "VERY_COMPLEX": 3,
+}
+
+
+def coalesce_same_file_subtasks(subtasks: Sequence[SubTask]) -> List[SubTask]:
+    """Merge consecutive topological sub-tasks targeting the exact same single file.
+
+    Prevents over-fragmented specs (e.g. T1–T3 all editing ``billing/calculator.py``
+    and T4–T6 all editing ``tests/test_billing.py``) from burning redundant sequential
+    Coder LLM calls while preserving all descriptions, max complexity, and acyclicity.
+    """
+    if len(subtasks) < 2:
+        return list(subtasks)
+
+    ordered = build_execution_order(subtasks, allow_cycle_break=True)
+
+    def _norm_single_file(task: SubTask) -> Optional[str]:
+        if len(task.target_files) != 1:
+            return None
+        cleaned = task.target_files[0].strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        return cleaned.lstrip("/") or None
+
+    merged_groups: List[List[SubTask]] = []
+    for task in ordered:
+        single_file = _norm_single_file(task)
+        if (
+            single_file is not None
+            and merged_groups
+            and _norm_single_file(merged_groups[-1][-1]) == single_file
+            and merged_groups[-1][-1].complexity == task.complexity
+        ):
+            merged_groups[-1].append(task)
+        else:
+            merged_groups.append([task])
+
+    if len(merged_groups) == len(ordered):
+        return list(subtasks)
+
+    id_map: Dict[str, str] = {}
+    for group in merged_groups:
+        primary_id = group[0].id
+        for member in group:
+            id_map[member.id] = primary_id
+
+    result: List[SubTask] = []
+    for group in merged_groups:
+        primary = group[0]
+        if len(group) == 1:
+            deps: List[str] = []
+            for dep in primary.depends_on:
+                mapped = id_map.get(dep, dep)
+                if mapped != primary.id and mapped not in deps:
+                    deps.append(mapped)
+            result.append(
+                SubTask(
+                    id=primary.id,
+                    title=primary.title,
+                    description=primary.description,
+                    complexity=primary.complexity,
+                    depends_on=tuple(deps),
+                    target_files=primary.target_files,
+                )
+            )
+            continue
+
+        max_comp = max(group, key=lambda t: _COMPLEXITY_RANK.get(t.complexity, 0)).complexity
+        deps = []
+        for member in group:
+            for dep in member.depends_on:
+                mapped = id_map.get(dep, dep)
+                if mapped != primary.id and mapped not in deps:
+                    deps.append(mapped)
+        combined_lines: List[str] = []
+        for member in group:
+            detail = (member.description or "").strip()
+            if detail and detail != member.title:
+                combined_lines.append(f"{member.title}: {detail}")
+            else:
+                combined_lines.append(member.title)
+        result.append(
+            SubTask(
+                id=primary.id,
+                title=primary.title,
+                description=" ".join(combined_lines),
+                complexity=max_comp,
+                depends_on=tuple(deps),
+                target_files=primary.target_files,
+            )
+        )
+    return result
+
+
 def build_execution_order(
     subtasks: Sequence[SubTask],
     *,

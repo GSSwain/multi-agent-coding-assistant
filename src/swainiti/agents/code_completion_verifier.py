@@ -43,6 +43,7 @@ class CodeCompletionVerifierAgent(BaseAgent):
             "(including build config, entrypoints, and planned unit test files) "
             "are present and properly implemented, adhering to any [Version-Specific Reference Examples]. "
             "Always consult the Generated Files Manifest first — NEVER claim a file listed in the manifest is missing. "
+            "Treat leading `/` or `./` path prefixes (e.g. `/src/app.py` vs `src/app.py`) as the same workspace-relative file. "
             "When files are shown as Structural Summaries, method bodies, annotations, and record fields are intentionally omitted for compactness — NEVER claim a summarized file is empty or stubbed (check its line count in the manifest and the automated build/test status instead). "
             'Return ONLY valid JSON matching {"done": true|false, "missing": ["..."]}. '
             'Use `"done": true` and `"missing": []` if everything is completely implemented; '
