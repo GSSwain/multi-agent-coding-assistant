@@ -56,6 +56,7 @@ Changelog = "https://github.com/GSSwain/swainiti/blob/main/CHANGELOG.md"
 [project.scripts]
 swainiti = "swainiti.main:main"
 swainiti-eval = "swainiti.eval_runner:main"
+swainiti-host-exec = "swainiti.host_exec_bridge:main"
 
 [dependency-groups]
 dev = [

@@ -35,6 +35,7 @@ VALID_PERMISSION_LEVELS = frozenset({"read", "write", "none"})
 ALLOWED_OFFICIAL_ACTION_OWNERS = frozenset(
     {
         "actions",
+        "docker",
         "github",
         "astral-sh",
         "pypa",

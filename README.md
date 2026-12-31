@@ -109,6 +109,29 @@ Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run ch
 - **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Local LLM only: `.\local\scripts\setup_local_llm.ps1`, or family wrappers `setup_gemma.ps1` / `setup_qwen.ps1` / `setup_phi.ps1`)
 - **Manual `uv` (any OS):** `uv sync --locked` (or `--no-dev`) then `uv run swainiti --help`
 
+### 2b. Run with Docker — Choose Dev Container or Host-Bridge (`amd64` & `arm64`)
+
+Run Swainiti in a multi-arch container (`ghcr.io/gsswain/swainiti:latest`, supporting `linux/amd64` and `linux/arm64`) with your current working directory mapped to `/workspace`. Choose the launcher script that fits your workflow:
+
+- **1. Dev Container mode (recommended — zero host code execution):**
+  - **Linux / macOS:** `./local/scripts/swainiti-docker-devcontainer.sh --workspace "$(pwd)"` (supports `--stack java|maven|node|python|go|rust`, `--devcontainer <container>`, `--compose-ollama`, `--build`)
+  - **Windows (PowerShell):** `.\local\scripts\swainiti-docker-devcontainer.ps1 -Workspace (Get-Location).Path` (supports `-Stack java`, `-DevContainer <container>`, `-ComposeOllama`, `-Build`)
+  - Resolution order: (1) explicit `--devcontainer <container>`, (2) an already-running Dev Container for the workspace (`devcontainer.local_folder` label), (3) the project's `.devcontainer/devcontainer.json` or `.devcontainer.json` (via `devcontainer up` when `@devcontainers/cli` is installed, or by directly honoring its declared `"image"` / `"build.dockerfile"` when not), and (4) only if the workspace has no Dev Container config yet, an ephemeral locked-down Dev Container (`--cap-drop=ALL`, `no-new-privileges`, `--pids-limit=512`, isolated named tool-cache volumes) selected via [devcontainer_selector.py](src/swainiti/devcontainer_selector.py) (local Ollama LLM constrained to an official multi-arch image allowlist, with deterministic heuristic fallback and `--no-llm-detect` option). Allowlisted build/test calls are mediated via a per-session authenticated loopback bridge (mounted read-only secret token file) without mounting `/var/run/docker.sock` into Swainiti.
+- **2. Hardened Host-Bridge mode (run your host-installed toolchains):**
+  - **Linux / macOS:** `./local/scripts/swainiti-docker-host.sh --workspace "$(pwd)"` (supports `--compose-ollama`, `--build`, `--no-host-sandbox`)
+  - **Windows (PowerShell):** `.\local\scripts\swainiti-docker-host.ps1 -Workspace (Get-Location).Path` (supports `-ComposeOllama`, `-Build`)
+  - Runs allowlisted host toolchains (`java`, `gradle`, `mvn`, `node`, `npm`, `go`, `cargo`, `python`, `uv`, etc.) with defense-in-depth guardrails: subcommand validation (blocks `python -c`, `node -e`, `npm -g`), isolated per-workspace tool caches, Gradle `--no-daemon`, `npm --ignore-scripts`, mounted read-only token file, and macOS `sandbox-exec` filesystem write-jail + sensitive directory read deny (`~/.ssh`, `~/.aws`, `~/.gnupg`, Keychains).
+- **Docker Compose quickstart (Swainiti + containerized Ollama + automatic model pull):**
+  ```sh
+  SWAINITI_WORKSPACE="$(pwd)" docker compose run --rm swainiti
+  # macOS Apple Silicon (reuse native Metal GPU Ollama on host):
+  SWAINITI_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.host-ollama.yml run --rm --no-deps swainiti
+  # Linux / WSL2 with NVIDIA GPU:
+  SWAINITI_WORKSPACE="$(pwd)" docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm swainiti
+  ```
+- **VS Code / Dev Containers:** Open the repo directly with [.devcontainer/devcontainer.json](.devcontainer/devcontainer.json).
+- **Host RAM forwarding:** Both launchers detect true host RAM (`SWAINITI_HOST_MEMORY_GB`) when connecting to host Ollama (`host.docker.internal`) so Docker Desktop's Linux VM memory limit does not downgrade `--model local` selection.
+
 ### 3. Memory-Aware Local Gemma 4 Selection
 
 `setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/swainiti/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.swainiti/local_model.env` (`SWAINITI_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:
