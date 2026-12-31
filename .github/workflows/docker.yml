@@ -85,7 +85,7 @@ jobs:
           set -euo pipefail
           docker run --rm swainiti:ci-smoke --help | grep -q "Swainiti"
           # Verify host_exec_bridge.py is readable inside image for zero-checkout launcher usage
-          docker run --rm --entrypoint cat swainiti:ci-smoke /app/src/swainiti/host_exec_bridge.py | head -n 5
+          docker run --rm --entrypoint head swainiti:ci-smoke -n 5 /app/src/swainiti/host_exec_bridge.py
           # Verify Dev Container launcher script end-to-end
           ./local/scripts/swainiti-docker-devcontainer.sh --image swainiti:ci-smoke --stack python --workspace "$(pwd)" -- --help | grep -q "Swainiti"
           # Verify hardened Host-Bridge launcher script end-to-end
