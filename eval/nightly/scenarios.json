@@ -6,7 +6,7 @@
       "prompt": "Create a simple Python script `greeting.py` with `greet(name)` returning `f'Hello, {name}'` and `farewell(name)` returning `f'Goodbye, {name}'`."
     },
     "modify_brownfield": {
-      "description": "Scoped brownfield change in an existing multi-module Python repo with no prior .maca/ or spec.md.",
+      "description": "Scoped brownfield change in an existing multi-module Python repo with no prior .swainiti/ or spec.md.",
       "fixture_dir": "fixtures/brownfield_commerce",
       "prompt": "Make a simple change to invoice calculation: apply a 10% bulk discount before tax when total item quantity is 10 or more (keep orders under 10 unchanged).",
       "forbidden_touch_prefixes": [

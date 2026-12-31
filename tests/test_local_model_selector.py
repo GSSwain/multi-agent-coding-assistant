@@ -8,8 +8,8 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
-from maca.local_model_selector import (
+from swainiti import swainiti_config as config
+from swainiti.local_model_selector import (
     MODEL_12B,
     MODEL_26B,
     MODEL_31B,
@@ -24,7 +24,7 @@ from maca.local_model_selector import (
     select_gemma_model,
     write_local_model_config,
 )
-from maca.models.local_llm import LocalOllamaClient
+from swainiti.models.local_llm import LocalOllamaClient
 
 
 class TestLocalModelSelectionTiers(unittest.TestCase):
@@ -67,7 +67,7 @@ class TestLocalModelSelectionTiers(unittest.TestCase):
                     self.assertIn("at least 8 GB RAM", sel.reason)
 
     def test_none_memory_falls_back_to_e2b(self):
-        with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=None):
+        with mock.patch("swainiti.local_model_selector.detect_total_memory_gb", return_value=None):
             sel = select_gemma_model(total_memory_gb=None)
         self.assertIsNone(sel.total_memory_gb)
         self.assertEqual(sel.os_headroom_gb, OS_HEADROOM_GB)
@@ -100,7 +100,7 @@ class TestLocalModelSelectionTiers(unittest.TestCase):
         self.assertTrue(sel_low.supported)
         self.assertEqual(sel_low.num_ctx, 16384)
 
-        with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=None):
+        with mock.patch("swainiti.local_model_selector.detect_total_memory_gb", return_value=None):
             sel_unknown = select_gemma_model(total_memory_gb=None, override_model="gemma4:custom")
         self.assertTrue(sel_unknown.overridden)
         self.assertEqual(sel_unknown.model, "gemma4:custom")
@@ -120,17 +120,17 @@ class TestMemoryDetectionProbes(unittest.TestCase):
 
     def test_detect_total_memory_gb_sysconf_and_sysctl_fallbacks(self):
         with ExitStack() as stack:
-            stack.enter_context(mock.patch("maca.local_model_selector.os.name", "posix"))
-            stack.enter_context(mock.patch("maca.local_model_selector.sys.platform", "linux"))
+            stack.enter_context(mock.patch("swainiti.local_model_selector.os.name", "posix"))
+            stack.enter_context(mock.patch("swainiti.local_model_selector.sys.platform", "linux"))
             stack.enter_context(
                 mock.patch(
-                    "maca.local_model_selector._detect_proc_meminfo_bytes",
+                    "swainiti.local_model_selector._detect_proc_meminfo_bytes",
                     return_value=None,
                 )
             )
             stack.enter_context(
                 mock.patch(
-                    "maca.local_model_selector._detect_sysconf_memory_bytes",
+                    "swainiti.local_model_selector._detect_sysconf_memory_bytes",
                     return_value=16 * (1024**3),
                 )
             )
@@ -143,17 +143,17 @@ class TestMemoryDetectionProbes(unittest.TestCase):
             stderr="",
         )
         with ExitStack() as stack:
-            stack.enter_context(mock.patch("maca.local_model_selector.os.name", "posix"))
-            stack.enter_context(mock.patch("maca.local_model_selector.sys.platform", "unix"))
+            stack.enter_context(mock.patch("swainiti.local_model_selector.os.name", "posix"))
+            stack.enter_context(mock.patch("swainiti.local_model_selector.sys.platform", "unix"))
             stack.enter_context(
                 mock.patch(
-                    "maca.local_model_selector._detect_proc_meminfo_bytes",
+                    "swainiti.local_model_selector._detect_proc_meminfo_bytes",
                     return_value=None,
                 )
             )
             stack.enter_context(
                 mock.patch(
-                    "maca.local_model_selector._detect_sysconf_memory_bytes",
+                    "swainiti.local_model_selector._detect_sysconf_memory_bytes",
                     return_value=None,
                 )
             )
@@ -163,10 +163,10 @@ class TestMemoryDetectionProbes(unittest.TestCase):
 
     def test_detect_total_memory_gb_windows_branch(self):
         with ExitStack() as stack:
-            stack.enter_context(mock.patch("maca.local_model_selector.os.name", "nt"))
+            stack.enter_context(mock.patch("swainiti.local_model_selector.os.name", "nt"))
             stack.enter_context(
                 mock.patch(
-                    "maca.local_model_selector._detect_windows_memory_bytes",
+                    "swainiti.local_model_selector._detect_windows_memory_bytes",
                     return_value=24 * (1024**3),
                 )
             )
@@ -188,7 +188,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertEqual(loaded["OLLAMA_KV_CACHE_TYPE"], "q8_0")
             self.assertEqual(loaded["OLLAMA_FLASH_ATTENTION"], "1")
 
-            with mock.patch.dict(os.environ, {"MACA_LOCAL_MODEL_CONFIG": str(cfg_path)}):
+            with mock.patch.dict(os.environ, {"SWAINITI_LOCAL_MODEL_CONFIG": str(cfg_path)}):
                 self.assertEqual(default_local_model_config_path(), cfg_path)
                 self.assertEqual(load_local_model_config()["OLLAMA_MODEL"], MODEL_26B)
 
@@ -271,14 +271,14 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
             self.assertIn("10.0 GB", human_out)
             self.assertIn("6.0 GB", human_out)
 
-    def test_maca_config_precedence_and_local_gemma_num_ctx_option(self):
+    def test_swainiti_config_precedence_and_local_gemma_num_ctx_option(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = Path(tmpdir) / "local_model.env"
             write_local_model_config(select_gemma_model(total_memory_gb=28.0), path=cfg_path)
 
             # 1. Env var beats persisted config
             env_override = {
-                "MACA_LOCAL_MODEL_CONFIG": str(cfg_path),
+                "SWAINITI_LOCAL_MODEL_CONFIG": str(cfg_path),
                 "OLLAMA_MODEL": "gemma4:env-override",
                 "OLLAMA_NUM_CTX": "24576",
             }
@@ -293,10 +293,10 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
                 "OLLAMA_NUM_CTX",
                 "OLLAMA_KV_CACHE_TYPE",
                 "OLLAMA_FLASH_ATTENTION",
-                "MACA_OS_HEADROOM_GB",
+                "SWAINITI_OS_HEADROOM_GB",
             }
             clean_env = {k: v for k, v in os.environ.items() if k not in excluded_env}
-            clean_env["MACA_LOCAL_MODEL_CONFIG"] = str(cfg_path)
+            clean_env["SWAINITI_LOCAL_MODEL_CONFIG"] = str(cfg_path)
             with mock.patch.dict(os.environ, clean_env, clear=True):
                 model, num_ctx, kv, flash = config._resolve_ollama_settings()
                 self.assertEqual(model, MODEL_26B)
@@ -305,12 +305,12 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
                 self.assertTrue(flash)
 
             # 3. Auto-selection when neither env nor persisted config exists
-            clean_env["MACA_LOCAL_MODEL_CONFIG"] = str(Path(tmpdir) / "missing.env")
+            clean_env["SWAINITI_LOCAL_MODEL_CONFIG"] = str(Path(tmpdir) / "missing.env")
             with ExitStack() as stack:
                 stack.enter_context(mock.patch.dict(os.environ, clean_env, clear=True))
                 stack.enter_context(
                     mock.patch(
-                        "maca.local_model_selector.detect_total_memory_gb",
+                        "swainiti.local_model_selector.detect_total_memory_gb",
                         return_value=12.0,
                     )
                 )
@@ -360,7 +360,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
     def test_open_ollama_url_skips_proxy_only_for_loopback_hosts(self):
         import urllib.request
 
-        from maca.models.local_llm import open_ollama_url
+        from swainiti.models.local_llm import open_ollama_url
 
         fake_opener = mock.MagicMock()
         fake_opener.open.return_value = "direct_response"
@@ -389,7 +389,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
 
 class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
     def test_select_local_model_across_gemma_qwen_and_phi_families(self):
-        from maca.local_model_selector import (
+        from swainiti.local_model_selector import (
             MODEL_PHI_14B,
             MODEL_PHI_MINI,
             MODEL_PHI_MINI_REASONING,
@@ -433,7 +433,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(phi_6.model, MODEL_PHI_MINI)
 
     def test_select_local_model_prefers_best_fitting_installed_open_model(self):
-        from maca.local_model_selector import select_local_model
+        from swainiti.local_model_selector import select_local_model
 
         # On 48 GB with qwen3-coder:30b installed (and no Gemma), auto picks installed Qwen 3 Coder
         sel_48 = select_local_model(
@@ -454,9 +454,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(sel_16.family, "phi")
 
     def test_profile_driven_thinking_flag_and_cutoffs(self):
-        from maca.local_model_selector import resolve_local_model_profile
-        from maca.model_knowledge import resolve_model_knowledge_cutoff
-        from maca.models.local_llm import LocalOllamaClient
+        from swainiti.local_model_selector import resolve_local_model_profile
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+        from swainiti.models.local_llm import LocalOllamaClient
 
         self.assertTrue(resolve_local_model_profile("gemma4:26b-a4b-it-q8_0").supports_think)
         self.assertTrue(resolve_local_model_profile("qwen4:35b-a3b").supports_think)
@@ -506,7 +506,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(captured[-1].get("think"), "medium")
 
     def test_cli_and_slash_command_accept_local_and_open_model_families(self):
-        from maca.main import _build_arg_parser, _handle_slash_command
+        from swainiti.main import _build_arg_parser, _handle_slash_command
 
         parser = _build_arg_parser()
         for choice in (
@@ -553,9 +553,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(data["model"], "qwen4:35b-a3b")
 
     def test_qwen_installed_variants_and_inline_think_extraction(self):
-        from maca.local_model_selector import resolve_local_model_profile, select_local_model
-        from maca.model_knowledge import resolve_model_knowledge_cutoff
-        from maca.models.local_llm import LocalOllamaClient, _extract_inline_think_blocks
+        from swainiti.local_model_selector import resolve_local_model_profile, select_local_model
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+        from swainiti.models.local_llm import LocalOllamaClient, _extract_inline_think_blocks
 
         # Latest Qwen 3.8 / 3.5 / 3-coder tags are recognized and matched against installed models
         self.assertTrue(resolve_local_model_profile("qwen3.8:27b-q8_0").supports_think)
@@ -610,9 +610,9 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertGreater(qwen_client.last_usage.thinking_tokens, 0)
 
     def test_microsoft_phi_profiles_cutoffs_and_reasoning_behavior(self):
-        from maca.local_model_selector import resolve_local_model_profile, select_local_model
-        from maca.model_knowledge import resolve_model_knowledge_cutoff
-        from maca.models.local_llm import LocalOllamaClient
+        from swainiti.local_model_selector import resolve_local_model_profile, select_local_model
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+        from swainiti.models.local_llm import LocalOllamaClient
 
         self.assertTrue(
             resolve_local_model_profile("phi4-reasoning:14b-plus-q4_K_M").supports_think
@@ -688,7 +688,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertGreater(phi_reason.last_usage.thinking_tokens, 0)
 
     def test_local_llm_canonical_module_and_backwards_compat_aliases(self):
-        from maca.models.local_llm import (
+        from swainiti.models.local_llm import (
             LocalGemmaClient,
             LocalLLMClient,
             LocalOllamaClient,
@@ -697,7 +697,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertIs(LocalGemmaClient, LocalOllamaClient)
         self.assertIs(LocalLLMClient, LocalOllamaClient)
         legacy_path = (
-            Path(__file__).resolve().parents[1] / "src" / "maca" / "models" / "local_gemma.py"
+            Path(__file__).resolve().parents[1] / "src" / "swainiti" / "models" / "local_gemma.py"
         )
         self.assertFalse(legacy_path.exists())
 

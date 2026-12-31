@@ -9,17 +9,17 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.coder import SimpleCoderAgent
-from maca.context import TaskContext
-from maca.health import BackendHealthService
-from maca.main import _apply_target_input, parse_interactive_command
-from maca.models.local_llm import LocalOllamaClient
-from maca.orchestrator import Orchestrator
-from maca.stages.coding import CodingStage
-from maca.task_store import TaskStore
-from maca.todo import init_todo_file, update_todo_progress
-from maca.workspace import WorkspaceManager
+from swainiti import swainiti_config as config
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.context import TaskContext
+from swainiti.health import BackendHealthService
+from swainiti.main import _apply_target_input, parse_interactive_command
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.coding import CodingStage
+from swainiti.task_store import TaskStore
+from swainiti.todo import init_todo_file, update_todo_progress
+from swainiti.workspace import WorkspaceManager
 
 
 class TestCrossOsWorkspacePaths(unittest.TestCase):
@@ -256,7 +256,7 @@ class TestCrossOsSubprocessAndHealth(unittest.TestCase):
                 mock.patch("urllib.request.urlopen", side_effect=OSError("offline"))
             )
             mock_run = stack.enter_context(mock.patch("subprocess.run"))
-            logs = stack.enter_context(self.assertLogs("maca.models.local_llm", level="ERROR"))
+            logs = stack.enter_context(self.assertLogs("swainiti.models.local_llm", level="ERROR"))
             with self.assertRaises(RuntimeError) as ctx:
                 client.generate("Say ✓ hello")
 
@@ -284,7 +284,9 @@ class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
                 )
                 self.assertEqual(res.status, "completed")
                 self.assertIn(res.complexity, ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"))
-                self.assertTrue(os.path.exists(os.path.join(tmpdir, ".maca", "adk_sessions.db")))
+                self.assertTrue(
+                    os.path.exists(os.path.join(tmpdir, ".swainiti", "adk_sessions.db"))
+                )
         finally:
             config.RESEARCHER_MODE = old_researcher
 
@@ -308,22 +310,22 @@ class TestCrossOsAdkWorkflowAndCli(unittest.TestCase):
         parser.add_argument("--model", default=None)
 
         task, model, is_cmd = parse_interactive_command(
-            'python3 -m maca.main --model gemma "Create app.py"', parser
+            'python3 -m swainiti.main --model gemma "Create app.py"', parser
         )
         self.assertTrue(is_cmd)
         self.assertEqual(task, "Create app.py")
         self.assertEqual(model, "gemma")
 
-        with mock.patch("maca.main.os.name", "nt"):
+        with mock.patch("swainiti.main.os.name", "nt"):
             win_task, win_model, win_is_cmd = parse_interactive_command(
-                'py -3 src\\maca\\main.py --model gemini "Fix path\\to\\file.py"', parser
+                'py -3 src\\swainiti\\main.py --model gemini "Fix path\\to\\file.py"', parser
             )
             self.assertTrue(win_is_cmd)
             self.assertEqual(win_task, "Fix path\\to\\file.py")
             self.assertEqual(win_model, "gemini")
 
             exe_task, _, exe_is_cmd = parse_interactive_command(
-                '.\\maca.exe "Build widget.py"', parser
+                '.\\swainiti.exe "Build widget.py"', parser
             )
             self.assertTrue(exe_is_cmd)
             self.assertEqual(exe_task, "Build widget.py")

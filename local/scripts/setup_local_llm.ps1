@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$SelectorScript = Join-Path $RootDir "src\maca\local_model_selector.py"
+$SelectorScript = Join-Path $RootDir "src\swainiti\local_model_selector.py"
 $OllamaVersion = if ($env:OLLAMA_VERSION) {
     $env:OLLAMA_VERSION
 } else {
@@ -27,16 +27,16 @@ if (-not $PSBoundParameters.ContainsKey("Model") -and $env:OLLAMA_MODEL) {
     $Model = $env:OLLAMA_MODEL
 }
 
-if (-not $PSBoundParameters.ContainsKey("Family") -and $env:MACA_LOCAL_MODEL_FAMILY) {
-    $Family = $env:MACA_LOCAL_MODEL_FAMILY
+if (-not $PSBoundParameters.ContainsKey("Family") -and $env:SWAINITI_LOCAL_MODEL_FAMILY) {
+    $Family = $env:SWAINITI_LOCAL_MODEL_FAMILY
 }
 
-if (-not $PSBoundParameters.ContainsKey("HeadroomGb") -and $env:MACA_OS_HEADROOM_GB) {
+if (-not $PSBoundParameters.ContainsKey("HeadroomGb") -and $env:SWAINITI_OS_HEADROOM_GB) {
     $parsedHeadroom = 0.0
-    if ([double]::TryParse($env:MACA_OS_HEADROOM_GB, [System.Globalization.NumberStyles]::Float, $InvariantCulture, [ref]$parsedHeadroom) -and $parsedHeadroom -ge 0) {
+    if ([double]::TryParse($env:SWAINITI_OS_HEADROOM_GB, [System.Globalization.NumberStyles]::Float, $InvariantCulture, [ref]$parsedHeadroom) -and $parsedHeadroom -ge 0) {
         $HeadroomGb = $parsedHeadroom
     } else {
-        [Console]::Error.WriteLine("Error: MACA_OS_HEADROOM_GB must be a non-negative number (got: $env:MACA_OS_HEADROOM_GB).")
+        [Console]::Error.WriteLine("Error: SWAINITI_OS_HEADROOM_GB must be a non-negative number (got: $env:SWAINITI_OS_HEADROOM_GB).")
         exit 1
     }
 }
@@ -230,7 +230,7 @@ if (-not $SelectionUsed) {
         $SelectedModel = $Model
         $SelectedNumCtx = 16384
     } else {
-        [Console]::Error.WriteLine("Error: Python 3 and src\maca\local_model_selector.py are required for automatic hardware-aware local model selection.")
+        [Console]::Error.WriteLine("Error: Python 3 and src\swainiti\local_model_selector.py are required for automatic hardware-aware local model selection.")
         [Console]::Error.WriteLine("Install Python 3 / run 'uv sync --locked', or pass an explicit Ollama model tag via '-Model <model>:<tag>'.")
         exit 1
     }
@@ -239,7 +239,7 @@ if (-not $SelectionUsed) {
     $SelectedFlashAttention = "1"
     $EffectiveHeadroomGb = $HeadroomGb
 
-    $configPath = if ($env:MACA_LOCAL_MODEL_CONFIG) { $env:MACA_LOCAL_MODEL_CONFIG } else { Join-Path $HOME ".maca\local_model.env" }
+    $configPath = if ($env:SWAINITI_LOCAL_MODEL_CONFIG) { $env:SWAINITI_LOCAL_MODEL_CONFIG } else { Join-Path $HOME ".swainiti\local_model.env" }
     if (-not [System.IO.Path]::IsPathRooted($configPath)) {
         $configPath = Join-Path $PWD.Path $configPath
     }
@@ -249,7 +249,7 @@ if (-not $SelectionUsed) {
     }
     $configLines = @(
         "OLLAMA_MODEL=$SelectedModel"
-        "MACA_LOCAL_MODEL_FAMILY=$SelectedFamily"
+        "SWAINITI_LOCAL_MODEL_FAMILY=$SelectedFamily"
         "OLLAMA_NUM_CTX=$SelectedNumCtx"
         "OLLAMA_KV_CACHE_TYPE=$SelectedKvCacheType"
         "OLLAMA_FLASH_ATTENTION=$SelectedFlashAttention"
@@ -268,7 +268,7 @@ Write-Host "Available model budget : $(Format-GbDisplay $ModelBudgetGb)"
 Write-Host "Model family           : $SelectedFamily"
 Write-Host "Selected local model   : $SelectedModel"
 Write-Host "Ollama tuning          : KV_CACHE_TYPE=$SelectedKvCacheType, FLASH_ATTENTION=$SelectedFlashAttention, CONTEXT_LENGTH=$SelectedNumCtx"
-Write-Host "MACA CI Ollama version : $OllamaVersion"
+Write-Host "Swainiti CI Ollama version : $OllamaVersion"
 
 $OllamaExe = Resolve-OllamaCommand
 if ($OllamaExe) {

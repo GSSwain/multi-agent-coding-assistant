@@ -10,15 +10,15 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-from maca.agents.coder import SpecCoderAgent
-from maca.agents.planner import PlannerAgent
-from maca.agents.qa import QAEngineerAgent
-from maca.agents.reviewer import ReviewerAgent
-from maca.agents.spec import SpecAgent
-from maca.context import TaskContext, bind_task_context
-from maca.delta_context import build_delta_file_context
-from maca.test_runner import (
+from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from swainiti.agents.coder import SpecCoderAgent
+from swainiti.agents.planner import PlannerAgent
+from swainiti.agents.qa import QAEngineerAgent
+from swainiti.agents.reviewer import ReviewerAgent
+from swainiti.agents.spec import SpecAgent
+from swainiti.context import TaskContext, bind_task_context
+from swainiti.delta_context import build_delta_file_context
+from swainiti.test_runner import (
     BuildTestResult,
     _parse_test_counts,
     extract_concise_failure_output,
@@ -32,7 +32,9 @@ class TestGoTestRunnerAndFeedback(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "go.mod").write_text("module example.com/tasks\n\ngo 1.27\n", encoding="utf-8")
-            with mock.patch("maca.test_runner.shutil.which", return_value="/usr/local/go/bin/go"):
+            with mock.patch(
+                "swainiti.test_runner.shutil.which", return_value="/usr/local/go/bin/go"
+            ):
                 cmd_auto = resolve_test_command(root)
                 cmd_spec = resolve_test_command(root, spec_text="Test command: `go test ./...`")
                 cmd_already_v = resolve_test_command(
@@ -213,7 +215,7 @@ class TestQADiagnosisHistoryAndStagnationGuard(unittest.TestCase):
         self.assertIn('r.PathValue("id")', prompt)
 
     def test_stagnant_repeated_coder_failures_auto_handoff_to_qa(self):
-        from maca.adk_workflow import _apply_qa_regression_guard
+        from swainiti.adk_workflow import _apply_qa_regression_guard
 
         class FakeCtx:
             def __init__(self) -> None:
@@ -276,7 +278,7 @@ class TestQADiagnosisHistoryAndStagnationGuard(unittest.TestCase):
 
 class TestModularTechSkills(unittest.TestCase):
     def test_detect_and_render_skills_loads_only_matching_stack(self):
-        from maca.tech_skills import detect_tech_skills, render_skill_instructions
+        from swainiti.tech_skills import detect_tech_skills, render_skill_instructions
 
         go_skills = detect_tech_skills(
             tech_context={"language": "Go", "framework": "net/http", "build_tool": "go"}
@@ -363,7 +365,7 @@ class TestModularTechSkills(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from maca.test_runner import (
+        from swainiti.test_runner import (
             _parse_test_counts,
             _run_isolated_command,
             _run_language_build_gate,
@@ -400,7 +402,7 @@ class TestModularTechSkills(unittest.TestCase):
 
             with (
                 mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(ca_file)}, clear=False),
-                mock.patch("maca.test_runner.subprocess.Popen", side_effect=_fake_popen),
+                mock.patch("swainiti.test_runner.subprocess.Popen", side_effect=_fake_popen),
             ):
                 os.environ.pop("CARGO_HTTP_CAINFO", None)
                 os.environ.pop("RUSTUP_USE_CURL", None)
@@ -409,9 +411,9 @@ class TestModularTechSkills(unittest.TestCase):
             self.assertEqual(captured_env.get("RUSTUP_USE_CURL"), "1")
 
             with (
-                mock.patch("maca.test_runner.shutil.which", return_value="/usr/bin/cargo"),
+                mock.patch("swainiti.test_runner.shutil.which", return_value="/usr/bin/cargo"),
                 mock.patch(
-                    "maca.test_runner._run_isolated_command",
+                    "swainiti.test_runner._run_isolated_command",
                     return_value=(1, "", "info: syncing channel updates for 1.100.1", False),
                 ),
             ):
@@ -421,7 +423,7 @@ class TestModularTechSkills(unittest.TestCase):
             self.assertIn("[Rustup Toolchain Hint]", failure.stderr)
 
     def test_extract_concise_failure_output_preserves_rust_test_panics_over_cargo_noise(self):
-        from maca.test_runner import extract_concise_failure_output
+        from swainiti.test_runner import extract_concise_failure_output
 
         rust_stdout = (
             "running 2 tests\n"
@@ -449,11 +451,11 @@ class TestModularTechSkills(unittest.TestCase):
         self.assertIn("right: 201", concise)
 
     def test_all_agents_inject_anti_hallucination_and_ask_for_help_policy(self):
-        from maca.agents.base import ANTI_HALLUCINATION_DIRECTIVE, apply_grounding_policy
-        from maca.agents.clarifier import ClarifierAgent
-        from maca.agents.coder import SimpleCoderAgent
-        from maca.agents.researcher import ResearcherAgent
-        from maca.tech_discovery import TechDiscoveryAgent
+        from swainiti.agents.base import ANTI_HALLUCINATION_DIRECTIVE, apply_grounding_policy
+        from swainiti.agents.clarifier import ClarifierAgent
+        from swainiti.agents.coder import SimpleCoderAgent
+        from swainiti.agents.researcher import ResearcherAgent
+        from swainiti.tech_discovery import TechDiscoveryAgent
 
         mock_client = mock.MagicMock()
         agents = [
@@ -505,7 +507,7 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
     def test_node_sandbox_runs_npm_install_and_tsc_noemit(self):
         import os
 
-        from maca.test_runner import _run_node_build_gate
+        from swainiti.test_runner import _run_node_build_gate
 
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp)
@@ -532,10 +534,10 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "maca.test_runner.shutil.which",
+                    "swainiti.test_runner.shutil.which",
                     side_effect=lambda name: f"/usr/bin/{name}" if name == "npm" else None,
                 ),
-                mock.patch("maca.test_runner._run_isolated_command", side_effect=fake_run),
+                mock.patch("swainiti.test_runner._run_isolated_command", side_effect=fake_run),
             ):
                 compile_cmd, build_cmd, failure = _run_node_build_gate(sandbox, "", 60.0, 0.0)
 
@@ -549,7 +551,7 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
             self.assertEqual(seen_cmds[1][1], "--noEmit")
 
     def test_node_sandbox_symlinks_unchanged_brownfield_node_modules(self):
-        from maca.test_runner import _run_node_build_gate
+        from swainiti.test_runner import _run_node_build_gate
 
         with tempfile.TemporaryDirectory() as repo_tmp, tempfile.TemporaryDirectory() as sb_tmp:
             repo_root = Path(repo_tmp)
@@ -559,7 +561,7 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
             (repo_root / "node_modules" / "express").mkdir(parents=True)
             (sandbox / "package.json").write_text(pkg, encoding="utf-8")
 
-            with mock.patch("maca.test_runner._run_isolated_command") as mock_run:
+            with mock.patch("swainiti.test_runner._run_isolated_command") as mock_run:
                 _, build_cmd, failure = _run_node_build_gate(
                     sandbox, "", 60.0, 0.0, repo_path=str(repo_root)
                 )
@@ -570,7 +572,7 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
             mock_run.assert_not_called()
 
     def test_node_sandbox_surfaces_npm_install_and_tsc_failures(self):
-        from maca.test_runner import _run_node_build_gate
+        from swainiti.test_runner import _run_node_build_gate
 
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp)
@@ -579,9 +581,9 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
                 encoding="utf-8",
             )
             with (
-                mock.patch("maca.test_runner.shutil.which", return_value="/usr/bin/npm"),
+                mock.patch("swainiti.test_runner.shutil.which", return_value="/usr/bin/npm"),
                 mock.patch(
-                    "maca.test_runner._run_isolated_command",
+                    "swainiti.test_runner._run_isolated_command",
                     return_value=(
                         1,
                         "",
@@ -598,7 +600,7 @@ class TestNodeSandboxAndMultiModuleJUnit(unittest.TestCase):
             self.assertIn("ETARGET", failure.stderr)
 
     def test_multi_module_junit_xml_reports_and_failures(self):
-        from maca.test_runner import _extract_junit_xml_failures, _parse_junit_xml_reports
+        from swainiti.test_runner import _extract_junit_xml_failures, _parse_junit_xml_reports
 
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp)

@@ -55,8 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          wheels=(dist/maca_ai-*.whl)
-          sdists=(dist/maca_ai-*.tar.gz)
+          wheels=(dist/swainiti-*.whl)
+          sdists=(dist/swainiti-*.tar.gz)
           if [ "${#wheels[@]}" -ne 1 ]; then
             echo "::error::Expected exactly 1 built wheel under dist/, found ${#wheels[@]}."
             ls -la dist/
@@ -70,7 +70,7 @@ jobs:
 
           abs_wheel="$(realpath "${wheels[0]}")"
           repo_root="$(realpath .)"
-          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-wheel-verify.XXXXXX")"
+          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/swainiti-wheel-verify.XXXXXX")"
           trap 'rm -rf "$venv_root"' EXIT
 
           uv venv "$venv_root/venv" --python 3.11
@@ -78,19 +78,19 @@ jobs:
 
           (
             cd "$venv_root"
-            "$venv_root/venv/bin/maca" --help >/dev/null
+            "$venv_root/venv/bin/swainiti" --help >/dev/null
             REPO_ROOT="$repo_root" VENV_DIR="$venv_root/venv" "$venv_root/venv/bin/python" -c '
           import importlib.metadata as metadata
           import os
           from pathlib import Path
-          import maca
+          import swainiti
 
-          maca_path = Path(maca.__file__).resolve()
+          swainiti_path = Path(swainiti.__file__).resolve()
           venv_dir = Path(os.environ["VENV_DIR"]).resolve()
           repo_root = Path(os.environ["REPO_ROOT"]).resolve()
-          assert venv_dir in maca_path.parents, f"Expected import from {venv_dir}, got {maca_path}"
-          assert repo_root not in maca_path.parents, f"Unexpected import from repo checkout: {maca_path}"
-          print("Verified local wheel:", metadata.version("maca-ai"), maca_path)
+          assert venv_dir in swainiti_path.parents, f"Expected import from {venv_dir}, got {swainiti_path}"
+          assert repo_root not in swainiti_path.parents, f"Unexpected import from repo checkout: {swainiti_path}"
+          print("Verified local wheel:", metadata.version("swainiti"), swainiti_path)
           '
           )
 
@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/maca-ai
+      url: https://test.pypi.org/p/swainiti
     permissions:
       id-token: write
       contents: read
@@ -173,7 +173,7 @@ jobs:
           echo "Package version: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Install and smoke-test maca-ai from TestPyPI
+      - name: Install and smoke-test swainiti from TestPyPI
         shell: bash
         env:
           PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
@@ -182,21 +182,21 @@ jobs:
         run: |
           set -euo pipefail
           repo_root="$(realpath .)"
-          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-testpypi-smoke.XXXXXX")"
+          venv_root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/swainiti-testpypi-smoke.XXXXXX")"
           trap 'rm -rf "$venv_root"' EXIT
 
           uv venv "$venv_root/venv" --python 3.11
 
           installed=false
           for attempt in 1 2 3 4 5; do
-            echo "Attempt ${attempt}/5: installing maca-ai==${PACKAGE_VERSION} from ${TESTPYPI_INDEX_URL}"
+            echo "Attempt ${attempt}/5: installing swainiti==${PACKAGE_VERSION} from ${TESTPYPI_INDEX_URL}"
             if uv pip install \
               --python "$venv_root/venv/bin/python" \
               --index-url "$TESTPYPI_INDEX_URL" \
               --extra-index-url "$PYPI_EXTRA_INDEX_URL" \
               --index-strategy unsafe-best-match \
-              --refresh-package maca-ai \
-              "maca-ai==${PACKAGE_VERSION}"; then
+              --refresh-package swainiti \
+              "swainiti==${PACKAGE_VERSION}"; then
               installed=true
               break
             fi
@@ -207,27 +207,27 @@ jobs:
           done
 
           if [ "$installed" != "true" ]; then
-            echo "::error::Failed to install maca-ai==${PACKAGE_VERSION} from TestPyPI after 5 attempts."
+            echo "::error::Failed to install swainiti==${PACKAGE_VERSION} from TestPyPI after 5 attempts."
             exit 1
           fi
 
           (
             cd "$venv_root"
-            "$venv_root/venv/bin/maca" --help >/dev/null
+            "$venv_root/venv/bin/swainiti" --help >/dev/null
             REPO_ROOT="$repo_root" VENV_DIR="$venv_root/venv" "$venv_root/venv/bin/python" -c '
           import importlib.metadata as metadata
           import os
           from pathlib import Path
-          import maca
+          import swainiti
 
-          maca_path = Path(maca.__file__).resolve()
+          swainiti_path = Path(swainiti.__file__).resolve()
           venv_dir = Path(os.environ["VENV_DIR"]).resolve()
           repo_root = Path(os.environ["REPO_ROOT"]).resolve()
-          installed_version = metadata.version("maca-ai")
+          installed_version = metadata.version("swainiti")
           expected_version = os.environ["PACKAGE_VERSION"]
-          assert venv_dir in maca_path.parents, f"Expected import from {venv_dir}, got {maca_path}"
-          assert repo_root not in maca_path.parents, f"Unexpected import from repo checkout: {maca_path}"
+          assert venv_dir in swainiti_path.parents, f"Expected import from {venv_dir}, got {swainiti_path}"
+          assert repo_root not in swainiti_path.parents, f"Unexpected import from repo checkout: {swainiti_path}"
           assert installed_version == expected_version, f"Expected {expected_version}, got {installed_version}"
-          print("Verified TestPyPI install:", installed_version, maca_path)
+          print("Verified TestPyPI install:", installed_version, swainiti_path)
           '
           )

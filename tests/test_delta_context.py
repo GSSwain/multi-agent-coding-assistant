@@ -2,16 +2,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.delta_context import (
+from swainiti.context import TaskContext
+from swainiti.delta_context import (
     build_delta_file_context,
     build_targeted_diff_context,
     extract_mentioned_files,
     summarize_unchanged_file,
 )
-from maca.orchestrator import Orchestrator
-from maca.stages.coding import CodingStage
-from maca.stages.review import ReviewStage
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.coding import CodingStage
+from swainiti.stages.review import ReviewStage
 
 
 class TestExtractMentionedFiles(unittest.TestCase):

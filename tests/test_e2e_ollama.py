@@ -61,12 +61,12 @@ class TestOllamaE2EValidator(unittest.TestCase):
             e2e.resolve_target_model(installed, cli_model="qwen2.5-coder:1.5b", env={}),
             "qwen2.5-coder:1.5b",
         )
-        # MACA_E2E_OLLAMA_MODEL wins over OLLAMA_MODEL
+        # SWAINITI_E2E_OLLAMA_MODEL wins over OLLAMA_MODEL
         self.assertEqual(
             e2e.resolve_target_model(
                 installed,
                 cli_model=None,
-                env={"MACA_E2E_OLLAMA_MODEL": "gemma4:31b", "OLLAMA_MODEL": "gemma4:26b"},
+                env={"SWAINITI_E2E_OLLAMA_MODEL": "gemma4:31b", "OLLAMA_MODEL": "gemma4:26b"},
             ),
             "gemma4:31b",
         )
@@ -100,7 +100,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
         self.assertIn("[timing] Ollama model check/pull:", output.getvalue())
         self.assertIn("[timing] Ollama model warmup ping:", output.getvalue())
 
-    def test_main_reports_maca_e2e_timing(self):
+    def test_main_reports_swainiti_e2e_timing(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = SimpleNamespace(
                 workspace=tmp,
@@ -121,11 +121,11 @@ class TestOllamaE2EValidator(unittest.TestCase):
                 redirect_stdout(output),
                 mock.patch.object(e2e, "parse_args", return_value=args),
                 mock.patch.object(e2e, "ensure_ollama_model_ready", return_value="gemma4:e2b"),
-                mock.patch.object(e2e, "run_maca_ollama_e2e"),
+                mock.patch.object(e2e, "run_swainiti_ollama_e2e"),
             ):
                 self.assertEqual(e2e.main([]), 0)
 
-        self.assertIn("[timing] MACA E2E run:", output.getvalue())
+        self.assertIn("[timing] Swainiti E2E run:", output.getvalue())
 
     def test_ensure_ollama_model_ready_fails_when_missing_without_pull(self):
         with mock.patch.object(e2e, "wait_for_ollama_ready", return_value=["gemma4:e2b"]):
@@ -137,12 +137,12 @@ class TestOllamaE2EValidator(unittest.TestCase):
                 )
         self.assertIn("not installed", str(ctx.exception))
 
-    def test_verify_maca_artifacts_and_generated_greet_module(self):
+    def test_verify_swainiti_artifacts_and_generated_greet_module(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
-            task_dir = ws / ".maca" / "create-greet"
+            task_dir = ws / ".swainiti" / "create-greet"
             task_dir.mkdir(parents=True)
-            (ws / ".maca" / "tasks.json").write_text(
+            (ws / ".swainiti" / "tasks.json").write_text(
                 json.dumps([{"task_id": "1", "task_name": "create-greet", "status": "completed"}]),
                 encoding="utf-8",
             )
@@ -155,7 +155,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            found_task_dir = e2e.verify_maca_artifacts(ws)
+            found_task_dir = e2e.verify_swainiti_artifacts(ws)
             self.assertEqual(found_task_dir, task_dir)
             greet_path = e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
             self.assertEqual(greet_path, ws / "greet.py")
@@ -181,7 +181,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
             )
             with self.assertRaises(AssertionError) as ctx:
                 e2e.verify_generated_greet_module(ws, python_exe=sys.executable)
-            self.assertIn('Expected exact greeting "Hello, MACA"', str(ctx.exception))
+            self.assertIn('Expected exact greeting "Hello, Swainiti"', str(ctx.exception))
 
     def test_cross_os_local_build_scripts_exist(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -200,8 +200,8 @@ class TestOllamaE2EValidator(unittest.TestCase):
         import io
         import urllib.error
 
-        from maca import maca_config as config
-        from maca.models.local_llm import LocalOllamaClient
+        from swainiti import swainiti_config as config
+        from swainiti.models.local_llm import LocalOllamaClient
 
         captured_payloads = []
 

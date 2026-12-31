@@ -1,6 +1,6 @@
 # Commerce Core
 
-Small multi-module Python library used as the baseline fixture for MACA nightly brownfield E2E tests.
+Small multi-module Python library used as the baseline fixture for Swainiti nightly brownfield E2E tests.
 
 Run tests:
 ```sh

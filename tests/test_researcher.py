@@ -5,17 +5,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.coder import SimpleCoderAgent
-from maca.agents.researcher import (
+from swainiti import swainiti_config as config
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.agents.researcher import (
     detect_repo_tech_stack,
     is_authoritative_url,
     search_authoritative_sources,
 )
-from maca.agents.reviewer import ReviewerAgent
-from maca.agents.spec import SpecAgent
-from maca.models.local_llm import LocalOllamaClient
-from maca.permissions import (
+from swainiti.agents.reviewer import ReviewerAgent
+from swainiti.agents.spec import SpecAgent
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.permissions import (
     APPROVED_WEBSITES_ENV,
     PERMISSIONS_FILE_ENV,
     approve_website,
@@ -25,7 +25,7 @@ from maca.permissions import (
     has_workspace_permission,
     revoke_website_permission,
 )
-from maca.research_trace import load_research_traces
+from swainiti.research_trace import load_research_traces
 
 
 class _FakeCloudClient:
@@ -273,7 +273,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 assert trace is not None
                 self.assertEqual(trace.model_backend, "cloud")
 
-            # MACA_RESEARCHER_MODE=always consults on cloud LLM automatically
+            # SWAINITI_RESEARCHER_MODE=always consults on cloud LLM automatically
             with (
                 mock.patch.object(config, "RESEARCHER_MODE", "always"),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
@@ -307,7 +307,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
     def test_search_authoritative_sources_fetches_official_docs_without_prompt(self):
         import httpx
 
-        from maca.tools.web_access import WebAccessTool
+        from swainiti.tools.web_access import WebAccessTool
 
         with tempfile.TemporaryDirectory() as tmp:
             perm_file = Path(tmp) / "permissions.json"
@@ -346,7 +346,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 mock_client.close()
 
     def test_researcher_direct_consultation_records_trace(self):
-        from maca.agents.researcher import ResearcherAgent
+        from swainiti.agents.researcher import ResearcherAgent
         from tests.fake_llm import patch_fake_llm
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -365,7 +365,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
             self.assertEqual(len(load_research_traces(tmp, "adk-research")), 1)
 
     def test_fruitfulness_outcome_tracking_distinguishes_fruitful_vs_unfruitful(self):
-        from maca.research_trace import A2AResearchTrace, evaluate_research_fruitfulness
+        from swainiti.research_trace import A2AResearchTrace, evaluate_research_fruitfulness
 
         trace = A2AResearchTrace.create(
             caller_agent="SpecWriter",
@@ -448,9 +448,9 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         self.assertIn("def greet(name):", parsed["greet.py"])
 
     def test_model_backend_and_model_split_across_local_and_cloud_traces(self):
-        from maca.context import TaskContext
-        from maca.model_knowledge import resolve_model_backend_and_name
-        from maca.telemetry import record_usage_on_current_span
+        from swainiti.context import TaskContext
+        from swainiti.model_knowledge import resolve_model_backend_and_name
+        from swainiti.telemetry import record_usage_on_current_span
 
         class _NamedGeminiClient:
             model = "gemini-2.5-pro"
@@ -511,7 +511,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
 
         fake_span = mock.MagicMock()
         fake_span.is_recording.return_value = True
-        with mock.patch("maca.telemetry.trace.get_current_span", return_value=fake_span):
+        with mock.patch("swainiti.telemetry.trace.get_current_span", return_value=fake_span):
             record_usage_on_current_span(
                 agent="SpecCoder",
                 model="gemma4:26b-a4b-it-q8_0",
@@ -519,7 +519,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 input_tokens=100,
                 output_tokens=50,
             )
-        fake_span.set_attribute.assert_any_call("maca.model_backend", "local")
+        fake_span.set_attribute.assert_any_call("swainiti.model_backend", "local")
         fake_span.set_attribute.assert_any_call("gen_ai.request.model", "gemma4:26b-a4b-it-q8_0")
 
 

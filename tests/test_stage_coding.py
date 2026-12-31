@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.stages.coding import CodingStage
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.coding import CodingStage
 
 
 class TestStageCoding(unittest.TestCase):
@@ -38,7 +38,7 @@ class TestStageCoding(unittest.TestCase):
         self.assertNotIn("other.py", content)
 
     def test_run_coder_step_mock(self):
-        with mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls:
+        with mock.patch("swainiti.orchestrator.SpecCoderAgent") as mock_coder_cls:
             mock_coder = mock_coder_cls.return_value
             mock_coder.run.return_value = "FILE: auth.py\n```python\nprint(1)\n```"
             mock_coder.parse_files.return_value = {"auth.py": "print(1)"}

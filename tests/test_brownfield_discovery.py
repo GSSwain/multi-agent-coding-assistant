@@ -6,16 +6,16 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.clarifier import ClarifierAgent, classify_brownfield_prompt_intent
-from maca.agents.researcher import ResearcherAgent
-from maca.context import TaskContext
-from maca.knowledge_store import KnowledgeEntry, save_knowledge
-from maca.orchestrator import Orchestrator
-from maca.research_trace import load_research_traces
-from maca.stages.common import build_agent_payload, format_tech_context_block
-from maca.stages.planning import PlanningStage
-from maca.tech_discovery import (
+from swainiti import swainiti_config as config
+from swainiti.agents.clarifier import ClarifierAgent, classify_brownfield_prompt_intent
+from swainiti.agents.researcher import ResearcherAgent
+from swainiti.context import TaskContext
+from swainiti.knowledge_store import KnowledgeEntry, save_knowledge
+from swainiti.orchestrator import Orchestrator
+from swainiti.research_trace import load_research_traces
+from swainiti.stages.common import build_agent_payload, format_tech_context_block
+from swainiti.stages.planning import PlanningStage
+from swainiti.tech_discovery import (
     TechDiscoveryAgent,
     collect_repo_snapshot,
     discover_brownfield_tech_stack,
@@ -25,7 +25,7 @@ from maca.tech_discovery import (
     load_or_discover_repo_tech_stack,
     to_flat_tech_stack,
 )
-from maca.token_budget import enforce_token_budget, estimate_tokens
+from swainiti.token_budget import enforce_token_budget, estimate_tokens
 
 
 class _StaticClient:
@@ -455,8 +455,8 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
         )
 
     def test_cli_execute_task_prompt_is_cwd_aware_for_empty_vs_brownfield(self):
-        from maca import main as maca_main
-        from maca.intent import IntentClassifier
+        from swainiti import main as swainiti_main
+        from swainiti.intent import IntentClassifier
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -474,9 +474,9 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             orch_bf = Orchestrator(str(brownfield_repo))
             with (
                 mock.patch.object(orch_bf, "run_task") as run_mock,
-                mock.patch.object(maca_main.Prompt, "ask") as ask_mock,
+                mock.patch.object(swainiti_main.Prompt, "ask") as ask_mock,
             ):
-                maca_main._execute_task_prompt(
+                swainiti_main._execute_task_prompt(
                     orch_bf, IntentClassifier(), "Create a new UserService class", None
                 )
                 ask_mock.assert_not_called()
@@ -495,11 +495,11 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    maca_main.Prompt, "ask", return_value=str(brownfield_repo)
+                    swainiti_main.Prompt, "ask", return_value=str(brownfield_repo)
                 ) as ask_empty,
                 mock.patch.object(Orchestrator, "run_task", fake_run_task),
             ):
-                maca_main._execute_task_prompt(
+                swainiti_main._execute_task_prompt(
                     orch_empty, IntentClassifier(), "Create a new UserService class", None
                 )
                 ask_empty.assert_called_once()
@@ -517,11 +517,11 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
     def test_repo_tech_md_caches_and_invalidates_on_manifest_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Empty dir -> greenfield, does not write .maca/repo-tech.md
+            # Empty dir -> greenfield, does not write .swainiti/repo-tech.md
             self.assertEqual(load_or_discover_repo_tech_stack(str(root)), {})
             self.assertFalse(get_repo_tech_path(str(root)).exists())
 
-            # Add manifests -> first call discovers & writes .maca/repo-tech.md
+            # Add manifests -> first call discovers & writes .swainiti/repo-tech.md
             pyproject = root / "pyproject.toml"
             pyproject.write_text(
                 '[project]\nname = "cached-svc"\nrequires-python = ">=3.11"\n'
@@ -538,10 +538,10 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertIn("# Repository Tech Stack", md_text)
             self.assertIn("FastAPI", md_text)
 
-            # Second call reuses .maca/repo-tech.md without re-running full discovery
+            # Second call reuses .swainiti/repo-tech.md without re-running full discovery
             with mock.patch(
-                "maca.tech_discovery.discover_brownfield_tech_stack",
-                side_effect=AssertionError("Should have served from .maca/repo-tech.md cache"),
+                "swainiti.tech_discovery.discover_brownfield_tech_stack",
+                side_effect=AssertionError("Should have served from .swainiti/repo-tech.md cache"),
             ):
                 cached = load_or_discover_repo_tech_stack(str(root))
             self.assertEqual(cached["framework"], "FastAPI")
@@ -667,7 +667,7 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertIn("--- FILE: uv.lock ---", turn2_prompt)
             self.assertIn('version = "2.14.2"', turn2_prompt)
 
-            # Normalized result persisted in .maca/repo-tech.md
+            # Normalized result persisted in .swainiti/repo-tech.md
             self.assertIs(discovered["is_greenfield"], False)
             self.assertEqual(discovered["discovered_by"], "agent")
             self.assertEqual(discovered["language"], "Python")
@@ -676,7 +676,7 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertIn("uv run poe check", discovered["run_commands"])
             self.assertTrue(get_repo_tech_path(str(root)).is_file())
 
-            # Subsequent prompt hits .maca/repo-tech.md with ZERO LLM calls
+            # Subsequent prompt hits .swainiti/repo-tech.md with ZERO LLM calls
             cached = load_or_discover_repo_tech_stack(str(root), client=client)
             self.assertEqual(len(client.prompts), 2)
             self.assertEqual(cached["framework"], "Litestar")
@@ -938,7 +938,8 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
                 mock.patch.object(config, "RESEARCHER_MODE", "off"),
                 mock.patch(
-                    "maca.models.router.ModelRouter.select_model", return_value=("GEMMA", client)
+                    "swainiti.models.router.ModelRouter.select_model",
+                    return_value=("GEMMA", client),
                 ),
             ):
                 orch = Orchestrator(str(repo))

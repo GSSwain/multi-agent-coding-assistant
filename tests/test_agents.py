@@ -1,11 +1,11 @@
 import unittest
 from unittest.mock import MagicMock
 
-from maca.agents.clarifier import ClarifierAgent
-from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
-from maca.agents.planner import PlannerAgent
-from maca.agents.reviewer import ReviewerAgent
-from maca.agents.spec import SpecAgent
+from swainiti.agents.clarifier import ClarifierAgent
+from swainiti.agents.coder import SimpleCoderAgent, SpecCoderAgent
+from swainiti.agents.planner import PlannerAgent
+from swainiti.agents.reviewer import ReviewerAgent
+from swainiti.agents.spec import SpecAgent
 
 
 class TestAgentsPrompts(unittest.TestCase):

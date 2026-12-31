@@ -15,17 +15,17 @@ from unittest import mock
 
 from pydantic import ValidationError
 
-from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-from maca.agents.qa import QAEngineerAgent
-from maca.agents.reviewer import ReviewerAgent
-from maca.agents.spec import SpecAgent
-from maca.evaluator import ComplexityEvaluator
-from maca.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
-from maca.models.adk_bridge import run_adk_structured_agent
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.schemas import (
+from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from swainiti.agents.qa import QAEngineerAgent
+from swainiti.agents.reviewer import ReviewerAgent
+from swainiti.agents.spec import SpecAgent
+from swainiti.evaluator import ComplexityEvaluator
+from swainiti.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
+from swainiti.models.adk_bridge import run_adk_structured_agent
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.schemas import (
     QADiagnosisOutput,
     ReviewFinding,
     ReviewOutput,
@@ -40,8 +40,8 @@ from maca.schemas import (
     to_gemini_response_schema,
     to_ollama_format_schema,
 )
-from maca.task_dag import parse_spec_subtasks, render_subtasks_markdown
-from maca.test_runner import BuildTestResult
+from swainiti.task_dag import parse_spec_subtasks, render_subtasks_markdown
+from swainiti.test_runner import BuildTestResult
 
 
 class _FakeHttpResponse:
@@ -130,7 +130,7 @@ class TestProviderNativeSchemaForwarding(unittest.TestCase):
         client = LocalOllamaClient()
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
-        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", side_effect=fake_open):
             out = client.generate(
                 "Verify",
                 "Sys",
@@ -316,7 +316,7 @@ class TestAdkBridgeAndMigratedAgents(unittest.TestCase):
         self.assertEqual(evaluator.evaluate("Build a Spring Boot Gradle hello API"), "COMPLEX")
         self.assertEqual(evaluator.evaluate("Write greet.py"), "SIMPLE")
 
-        with tempfile.TemporaryDirectory(prefix="maca-struct-agents-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-struct-agents-") as tmpdir:
             # 3. CodeCompletionVerifier structured output
             v_client = mock.MagicMock()
             v_client.api_key = "k"

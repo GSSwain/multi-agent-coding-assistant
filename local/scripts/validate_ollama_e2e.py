@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of MACA's code generation pipeline against a live Ollama instance.
+"""Real end-to-end validation of Swainiti's code generation pipeline against a live Ollama instance.
 
-This script enforces a two-step readiness gate BEFORE running MACA:
+This script enforces a two-step readiness gate BEFORE running Swainiti:
 1. Ollama Daemon Readiness Gate: polls ``GET <OLLAMA_API_URL>/api/tags`` until healthy.
 2. Model Availability & Warmup Gate: resolves (or optionally pulls) the target model and sends
    a live ``POST /api/generate`` ping to verify the model is fully loaded and responsive.
 
-Once Ollama passes both gates, it runs the real MACA CLI (with ``--model local``) in an isolated
+Once Ollama passes both gates, it runs the real Swainiti CLI (with ``--model local``) in an isolated
 workspace and verifies:
 - Zero exit code.
-- Real ``.maca/`` task metadata artifacts (``tasks.json``, ``plan.md``, ``progress.md``,
+- Real ``.swainiti/`` task metadata artifacts (``tasks.json``, ``plan.md``, ``progress.md``,
   ``task.json``, and agent ``.todo`` files).
 - Real generated code promoted to the workspace root (``greet.py``) with valid Python syntax
-  (``ast.parse``) and verified runtime behavior (``greet("MACA")``).
+  (``ast.parse``) and verified runtime behavior (``greet("Swainiti")``).
 """
 
 import argparse
@@ -39,9 +39,9 @@ DEFAULT_TASK_PROMPT = (
 
 
 def _open_ollama_url(req: urllib.request.Request, timeout: float):
-    """Open an Ollama HTTP request using MACA's loopback-safe opener when available."""
+    """Open an Ollama HTTP request using Swainiti's loopback-safe opener when available."""
     try:
-        from maca.models.local_llm import open_ollama_url
+        from swainiti.models.local_llm import open_ollama_url
     except ImportError:
         return urllib.request.urlopen(req, timeout=timeout)
     return open_ollama_url(req, timeout=timeout)
@@ -108,13 +108,13 @@ def resolve_target_model(
 
     Precedence:
     1. Explicit ``--model`` CLI flag
-    2. ``MACA_E2E_OLLAMA_MODEL`` environment variable
+    2. ``SWAINITI_E2E_OLLAMA_MODEL`` environment variable
     3. ``OLLAMA_MODEL`` environment variable (if installed, or returned as requested)
     4. First already-installed ``gemma4*`` model (smallest tag sorted or order returned)
     5. First already-installed model in Ollama
     """
     env_map = env if env is not None else os.environ
-    explicit = (cli_model or env_map.get("MACA_E2E_OLLAMA_MODEL", "")).strip()
+    explicit = (cli_model or env_map.get("SWAINITI_E2E_OLLAMA_MODEL", "")).strip()
     if explicit:
         return _model_is_installed(explicit, installed_models) or explicit
 
@@ -323,13 +323,13 @@ def ensure_ollama_model_ready(
     return matched
 
 
-def verify_maca_artifacts(workspace: Path, diagnostic_output: str = "") -> Path:
-    """Verify `.maca/` metadata files were created and return the task directory."""
+def verify_swainiti_artifacts(workspace: Path, diagnostic_output: str = "") -> Path:
+    """Verify `.swainiti/` metadata files were created and return the task directory."""
     diag_tail = diagnostic_output[-2500:] if diagnostic_output else ""
-    diag_section = f"\n--- MACA Output Tail ---\n{diag_tail}" if diag_tail else ""
+    diag_section = f"\n--- Swainiti Output Tail ---\n{diag_tail}" if diag_tail else ""
 
-    maca_dir = workspace / ".maca"
-    tasks_json = maca_dir / "tasks.json"
+    swainiti_dir = workspace / ".swainiti"
+    tasks_json = swainiti_dir / "tasks.json"
     if not tasks_json.is_file():
         raise AssertionError(f"Missing task registry file: {tasks_json}{diag_section}")
 
@@ -337,15 +337,15 @@ def verify_maca_artifacts(workspace: Path, diagnostic_output: str = "") -> Path:
     if not isinstance(tasks_data, list) or not tasks_data:
         raise AssertionError(f"Expected non-empty task registry list in {tasks_json}{diag_section}")
 
-    task_dirs = [p for p in maca_dir.iterdir() if p.is_dir()]
+    task_dirs = [p for p in swainiti_dir.iterdir() if p.is_dir()]
     if not task_dirs:
-        raise AssertionError(f"No task artifact directory found under {maca_dir}{diag_section}")
+        raise AssertionError(f"No task artifact directory found under {swainiti_dir}{diag_section}")
 
     task_dir = task_dirs[0]
     for required_file in ("plan.md", "progress.md", "task.json"):
         target = task_dir / required_file
         if not target.is_file() or not target.read_text(encoding="utf-8").strip():
-            raise AssertionError(f"Missing or empty MACA artifact: {target}{diag_section}")
+            raise AssertionError(f"Missing or empty Swainiti artifact: {target}{diag_section}")
 
     todo_files = list(task_dir.glob("*.todo"))
     if not todo_files:
@@ -361,15 +361,17 @@ def verify_generated_greet_module(
     greet_path = workspace / "greet.py"
     if not greet_path.is_file():
         promoted_matches = sorted(
-            p for p in workspace.rglob("greet.py") if ".maca" not in p.relative_to(workspace).parts
+            p
+            for p in workspace.rglob("greet.py")
+            if ".swainiti" not in p.relative_to(workspace).parts
         )
         if promoted_matches:
             greet_path = promoted_matches[0]
         else:
-            staged = sorted(p for p in workspace.glob(".maca/*/staging/**/*") if p.is_file())
+            staged = sorted(p for p in workspace.glob(".swainiti/*/staging/**/*") if p.is_file())
             staged_names = [str(p.relative_to(workspace)) for p in staged]
             diag_tail = diagnostic_output[-2500:] if diagnostic_output else ""
-            diag_section = f"\n--- MACA Output Tail ---\n{diag_tail}" if diag_tail else ""
+            diag_section = f"\n--- Swainiti Output Tail ---\n{diag_tail}" if diag_tail else ""
             raise AssertionError(
                 f"Expected promoted file {workspace / 'greet.py'} was not found in workspace. "
                 f"Staged files: {staged_names or 'none'}{diag_section}"
@@ -391,9 +393,9 @@ def verify_generated_greet_module(
         "spec.loader.exec_module(mod)\n"
         "fn = getattr(mod, 'greet', None)\n"
         "assert callable(fn), 'greet.py must define a callable greet(name)'\n"
-        "result = fn('MACA')\n"
+        "result = fn('Swainiti')\n"
         "assert isinstance(result, str) and result.strip(), f'Expected non-empty string, got {result!r}'\n"
-        "assert result == 'Hello, MACA', f'Expected exact greeting \"Hello, MACA\", got {result!r}'\n"
+        "assert result == 'Hello, Swainiti', f'Expected exact greeting \"Hello, Swainiti\", got {result!r}'\n"
         "print(result)\n"
     )
     proc = subprocess.run(
@@ -413,7 +415,7 @@ def verify_generated_greet_module(
     return greet_path
 
 
-def run_maca_ollama_e2e(
+def run_swainiti_ollama_e2e(
     repo_root: Path,
     ollama_url: str,
     model: str,
@@ -424,7 +426,7 @@ def run_maca_ollama_e2e(
     task_prompt: str = DEFAULT_TASK_PROMPT,
     python_exe: Optional[str] = None,
 ) -> Tuple[Path, Path]:
-    """Run MACA CLI end-to-end against real Ollama and verify artifacts and generated code."""
+    """Run Swainiti CLI end-to-end against real Ollama and verify artifacts and generated code."""
     exe = python_exe or sys.executable
     src_dir = str(repo_root / "src")
 
@@ -440,23 +442,25 @@ def run_maca_ollama_e2e(
     # Isolate validation strictly to local Ollama (no accidental cloud API calls)
     env["GEMINI_API_KEY"] = ""
     env["CLAUDE_API_KEY"] = ""
-    # Isolate persisted workspace permissions & knowledge cache so E2E temp dirs don't pollute ~/.maca/
-    env.setdefault("MACA_PERMISSIONS_FILE", str(workspace / ".maca" / "e2e_permissions.json"))
-    env.setdefault("MACA_KNOWLEDGE_DIR", str(workspace / ".maca" / "e2e_knowledge"))
+    # Isolate persisted workspace permissions & knowledge cache so E2E temp dirs don't pollute ~/.swainiti/
+    env.setdefault(
+        "SWAINITI_PERMISSIONS_FILE", str(workspace / ".swainiti" / "e2e_permissions.json")
+    )
+    env.setdefault("SWAINITI_KNOWLEDGE_DIR", str(workspace / ".swainiti" / "e2e_knowledge"))
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
     cmd = [
         exe,
         "-m",
-        "maca.main",
+        "swainiti.main",
         "--repo",
         str(workspace),
         "--model",
         "local",
         task_prompt,
     ]
-    print(f"[e2e] Running real MACA pipeline with Ollama model '{model}' in {workspace}...")
+    print(f"[e2e] Running real Swainiti pipeline with Ollama model '{model}' in {workspace}...")
     proc = subprocess.run(
         cmd,
         cwd=str(repo_root),
@@ -472,11 +476,11 @@ def run_maca_ollama_e2e(
     combined_output = f"{proc.stdout}\n{proc.stderr}"
     if proc.returncode != 0:
         raise RuntimeError(
-            f"MACA CLI exited with code {proc.returncode}.\n"
+            f"Swainiti CLI exited with code {proc.returncode}.\n"
             f"--- STDOUT ---\n{proc.stdout}\n--- STDERR ---\n{proc.stderr}"
         )
 
-    task_dir = verify_maca_artifacts(workspace, diagnostic_output=combined_output)
+    task_dir = verify_swainiti_artifacts(workspace, diagnostic_output=combined_output)
     greet_path = verify_generated_greet_module(
         workspace, python_exe=exe, diagnostic_output=combined_output
     )
@@ -486,7 +490,7 @@ def run_maca_ollama_e2e(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Gate on live Ollama readiness and run real MACA E2E code generation validation."
+        description="Gate on live Ollama readiness and run real Swainiti E2E code generation validation."
     )
     parser.add_argument(
         "--ollama-url",
@@ -496,7 +500,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help="Ollama model tag to validate (defaults to $MACA_E2E_OLLAMA_MODEL, $OLLAMA_MODEL, or installed gemma4* model).",
+        help="Ollama model tag to validate (defaults to $SWAINITI_E2E_OLLAMA_MODEL, $OLLAMA_MODEL, or installed gemma4* model).",
     )
     parser.add_argument(
         "--pull",
@@ -506,7 +510,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--wait-timeout",
         type=float,
-        default=float(os.environ.get("MACA_OLLAMA_WAIT_TIMEOUT", "60")),
+        default=float(os.environ.get("SWAINITI_OLLAMA_WAIT_TIMEOUT", "60")),
         help="Seconds to wait for Ollama daemon readiness gate (default: 60).",
     )
     parser.add_argument(
@@ -518,13 +522,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--e2e-timeout",
         type=float,
-        default=float(os.environ.get("MACA_E2E_TIMEOUT_SECONDS", "600")),
-        help="Overall timeout in seconds for the full MACA E2E run (default: 600).",
+        default=float(os.environ.get("SWAINITI_E2E_TIMEOUT_SECONDS", "600")),
+        help="Overall timeout in seconds for the full Swainiti E2E run (default: 600).",
     )
     parser.add_argument(
         "--num-ctx",
         type=int,
-        default=int(os.environ.get("MACA_E2E_NUM_CTX", "8192")),
+        default=int(os.environ.get("SWAINITI_E2E_NUM_CTX", "8192")),
         help="Ollama context window (num_ctx) for validation (default: 8192).",
     )
     parser.add_argument(
@@ -556,7 +560,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--eval-cases",
         default="",
         help=(
-            "Optional comma-separated eval_id list to run via `maca.eval_runner --model local` "
+            "Optional comma-separated eval_id list to run via `swainiti.eval_runner --model local` "
             "against the active Ollama server after the E2E check passes."
         ),
     )
@@ -571,7 +575,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     workspace = (
         Path(args.workspace).resolve()
         if args.workspace
-        else Path(tempfile.mkdtemp(prefix="maca-e2e-"))
+        else Path(tempfile.mkdtemp(prefix="swainiti-e2e-"))
     )
     workspace.mkdir(parents=True, exist_ok=True)
 
@@ -604,7 +608,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         phase_started = time.monotonic()
         try:
-            run_maca_ollama_e2e(
+            run_swainiti_ollama_e2e(
                 repo_root=repo_root,
                 ollama_url=args.ollama_url,
                 model=model,
@@ -614,7 +618,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 e2e_timeout=args.e2e_timeout,
             )
         finally:
-            _report_timing("MACA E2E run", phase_started)
+            _report_timing("Swainiti E2E run", phase_started)
         print("[e2e] PASS: Real Ollama E2E code generation validation succeeded.")
 
         eval_cases = str(getattr(args, "eval_cases", "") or "").strip()
@@ -637,7 +641,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             eval_cmd = [
                 sys.executable,
                 "-m",
-                "maca.eval_runner",
+                "swainiti.eval_runner",
                 "--model",
                 "gemma",
                 "--cases",

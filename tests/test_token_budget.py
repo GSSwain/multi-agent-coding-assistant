@@ -6,13 +6,13 @@ from dataclasses import FrozenInstanceError
 from typing import Any
 from unittest import mock
 
-from maca import maca_config as config
-from maca.agents.base import BaseAgent
-from maca.agents.coder import SimpleCoderAgent
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.token_budget import (
+from swainiti import swainiti_config as config
+from swainiti.agents.base import BaseAgent
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.token_budget import (
     TokenBudgetResult,
     compute_input_budget,
     enforce_token_budget,
@@ -316,7 +316,7 @@ class TestTokenBudget(unittest.TestCase):
             with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET_OVERRIDE", None):
                 with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 300):
                     with mock.patch.object(config, "CONTEXT_OUTPUT_RESERVE_RATIO", 0.30):
-                        with self.assertLogs("maca.agents.base", level="WARNING") as log_ctx:
+                        with self.assertLogs("swainiti.agents.base", level="WARNING") as log_ctx:
                             output = agent.run(huge_prompt)
 
         self.assertEqual(output, "trimmed_ok")
@@ -343,7 +343,7 @@ class TestTokenBudget(unittest.TestCase):
                     with mock.patch.object(
                         local_client, "generate", return_value="local_ok"
                     ) as local_gen:
-                        with self.assertLogs("maca.agents.base", level="WARNING"):
+                        with self.assertLogs("swainiti.agents.base", level="WARNING"):
                             local_out = local_agent.run(medium_prompt)
 
         self.assertEqual(local_out, "local_ok")
@@ -383,7 +383,7 @@ class TestTokenBudget(unittest.TestCase):
                 with mock.patch.object(
                     gemini_client, "generate", return_value="capped_ok"
                 ) as mock_gen:
-                    with self.assertLogs("maca.agents.base", level="WARNING"):
+                    with self.assertLogs("swainiti.agents.base", level="WARNING"):
                         agent.run(medium_prompt)
 
         sent_prompt, _ = mock_gen.call_args[0]
@@ -427,7 +427,7 @@ class TestTokenBudget(unittest.TestCase):
         with mock.patch.object(config, "CONTEXT_BUDGET_ENABLED", True):
             with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET_OVERRIDE", None):
                 with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 800):
-                    with self.assertLogs("maca.agents.base", level="WARNING"):
+                    with self.assertLogs("swainiti.agents.base", level="WARNING"):
                         coder.run(
                             task_description="Add feature",
                             plan="1. Update big.py",

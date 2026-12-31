@@ -5,9 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OLLAMA_VERSION="${OLLAMA_VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/.github/ollama-version")}"
 
 CLI_MODEL="${OLLAMA_MODEL:-}"
-CLI_FAMILY="${MACA_LOCAL_MODEL_FAMILY:-}"
+CLI_FAMILY="${SWAINITI_LOCAL_MODEL_FAMILY:-}"
 PROBE_INSTALLED=0
-HEADROOM_GB="${MACA_OS_HEADROOM_GB:-10}"
+HEADROOM_GB="${SWAINITI_OS_HEADROOM_GB:-10}"
 
 if ! [[ "$OLLAMA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Error: OLLAMA_VERSION must be a semantic version (got: $OLLAMA_VERSION)." >&2
@@ -81,7 +81,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if ! LC_ALL=C awk -v v="$HEADROOM_GB" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/) }' >/dev/null 2>&1; then
-  echo "Error: --headroom-gb / MACA_OS_HEADROOM_GB must be a non-negative number (got: $HEADROOM_GB)." >&2
+  echo "Error: --headroom-gb / SWAINITI_OS_HEADROOM_GB must be a non-negative number (got: $HEADROOM_GB)." >&2
   exit 1
 fi
 
@@ -89,7 +89,7 @@ echo "=== Local LLM Setup Script (Ollama) ==="
 
 OLLAMA_TAGS_URL="http://127.0.0.1:11434/api/tags"
 OLLAMA_VERSION_URL="http://127.0.0.1:11434/api/version"
-SELECTOR_SCRIPT="$ROOT_DIR/src/maca/local_model_selector.py"
+SELECTOR_SCRIPT="$ROOT_DIR/src/swainiti/local_model_selector.py"
 
 is_ollama_ready() {
   if command -v curl >/dev/null 2>&1; then
@@ -255,16 +255,16 @@ if [ "$SELECTOR_USED" -ne 1 ]; then
     SELECTED_OLLAMA_MODEL="$CLI_MODEL"
     SELECTED_OLLAMA_NUM_CTX="16384"
   else
-    echo "Error: Python 3 and src/maca/local_model_selector.py are required for automatic hardware-aware local model selection." >&2
+    echo "Error: Python 3 and src/swainiti/local_model_selector.py are required for automatic hardware-aware local model selection." >&2
     echo "Install Python 3 / run 'uv sync --locked', or pass an explicit Ollama model tag via '--model <model>:<tag>'." >&2
     exit 1
   fi
 
-  CONFIG_PATH="${MACA_LOCAL_MODEL_CONFIG:-$HOME/.maca/local_model.env}"
+  CONFIG_PATH="${SWAINITI_LOCAL_MODEL_CONFIG:-$HOME/.swainiti/local_model.env}"
   mkdir -p "$(dirname "$CONFIG_PATH")"
   cat > "$CONFIG_PATH" <<EOF
 OLLAMA_MODEL=$SELECTED_OLLAMA_MODEL
-MACA_LOCAL_MODEL_FAMILY=${SELECTED_LOCAL_FAMILY:-auto}
+SWAINITI_LOCAL_MODEL_FAMILY=${SELECTED_LOCAL_FAMILY:-auto}
 OLLAMA_NUM_CTX=$SELECTED_OLLAMA_NUM_CTX
 OLLAMA_KV_CACHE_TYPE=$SELECTED_OLLAMA_KV_CACHE_TYPE
 OLLAMA_FLASH_ATTENTION=$SELECTED_OLLAMA_FLASH_ATTENTION
@@ -295,7 +295,7 @@ echo "Selected local model   : $SELECTED_OLLAMA_MODEL"
 echo "Ollama tuning          : KV_CACHE_TYPE=$OLLAMA_KV_CACHE_TYPE, FLASH_ATTENTION=$OLLAMA_FLASH_ATTENTION, CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH"
 
 # Reuse a working local installation instead of replacing it with the CI pin.
-echo "MACA CI Ollama version : $OLLAMA_VERSION"
+echo "Swainiti CI Ollama version : $OLLAMA_VERSION"
 OLLAMA_EXE="$(resolve_ollama_command || true)"
 if [ -n "$OLLAMA_EXE" ]; then
   OLLAMA_DIR="$(dirname "$OLLAMA_EXE")"

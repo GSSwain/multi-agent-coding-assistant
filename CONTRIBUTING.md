@@ -1,4 +1,4 @@
-# Contributing to MACA
+# Contributing to Swainiti
 
 ## Prerequisites
 - **[`uv`](https://docs.astral.sh/uv/getting-started/installation/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux; `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` on Windows)

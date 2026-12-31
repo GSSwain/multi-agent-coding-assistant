@@ -13,18 +13,18 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from maca import maca_config as config
-from maca.agents.base import BaseAgent
-from maca.context import TaskContext, bind_task_context
-from maca.display import OrchestratorDisplay
-from maca.evaluator import ComplexityEvaluator
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.models.usage import ModelUsage
-from maca.rich_compat import Console
-from maca.telemetry import record_usage_on_current_span
-from maca.workspace import WorkspaceManager
+from swainiti import swainiti_config as config
+from swainiti.agents.base import BaseAgent
+from swainiti.context import TaskContext, bind_task_context
+from swainiti.display import OrchestratorDisplay
+from swainiti.evaluator import ComplexityEvaluator
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.models.usage import ModelUsage
+from swainiti.rich_compat import Console
+from swainiti.telemetry import record_usage_on_current_span
+from swainiti.workspace import WorkspaceManager
 
 
 class _FakeStreamResponse:
@@ -97,7 +97,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
                 },
             ]
         )
-        with mock.patch("maca.models.local_llm.open_ollama_url", return_value=stream):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", return_value=stream):
             out = client.generate("Say hello", "System", think="medium")
 
         self.assertEqual(out, "Hello world")
@@ -122,7 +122,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
                 [{"response": "ok", "done": True, "prompt_eval_count": 80, "eval_count": 12}]
             )
 
-        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", side_effect=fake_open):
             out = client.generate("Solve task", think="high")
 
         self.assertEqual(out, "ok")
@@ -139,7 +139,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
         client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         stream = _FakeStreamResponse([{"response": "def greet(n): return n", "done": True}])
-        with mock.patch("maca.models.local_llm.open_ollama_url", return_value=stream):
+        with mock.patch("swainiti.models.local_llm.open_ollama_url", return_value=stream):
             out = client.generate("Create greet.py", "Be concise")
         self.assertTrue(out)
         assert client.last_usage is not None
@@ -164,7 +164,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
             },
         }
         with mock.patch(
-            "maca.models.gemini.urllib.request.urlopen",
+            "swainiti.models.gemini.urllib.request.urlopen",
             return_value=_FakeJsonResponse(payload),
         ):
             out = client.generate("Prompt", "Sys")
@@ -184,7 +184,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
             "usage": {"input_tokens": 500, "output_tokens": 140},
         }
         with mock.patch(
-            "maca.models.claude.urllib.request.urlopen",
+            "swainiti.models.claude.urllib.request.urlopen",
             return_value=_FakeJsonResponse(payload),
         ):
             out = client.generate("Prompt", "Sys")
@@ -370,8 +370,8 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
         exporter = InMemorySpanExporter()
         provider = TracerProvider()
         provider.add_span_processor(SimpleSpanProcessor(exporter))
-        tracer = provider.get_tracer("test.maca")
-        with tracer.start_as_current_span("maca.node.test"):
+        tracer = provider.get_tracer("test.swainiti")
+        with tracer.start_as_current_span("swainiti.node.test"):
             record_usage_on_current_span(
                 agent="SpecCoder",
                 model="gemma4:12b-it-q4_K_M",
@@ -387,12 +387,12 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
         attrs = dict(spans[0].attributes or {})
         self.assertEqual(attrs["gen_ai.usage.input_tokens"], 320)
         self.assertEqual(attrs["gen_ai.usage.output_tokens"], 95)
-        self.assertEqual(attrs["maca.usage.thinking_tokens"], 15)
-        self.assertEqual(attrs["maca.usage.total_tokens"], 430)
-        self.assertEqual(attrs["maca.usage.source"], "provider")
+        self.assertEqual(attrs["swainiti.usage.thinking_tokens"], 15)
+        self.assertEqual(attrs["swainiti.usage.total_tokens"], 430)
+        self.assertEqual(attrs["swainiti.usage.source"], "provider")
 
     def test_researcher_nested_attempt_deducts_from_parent_and_increments(self):
-        from maca.agents.researcher import ResearcherAgent
+        from swainiti.agents.researcher import ResearcherAgent
 
         class _StubClient:
             model = "gemma4:12b-it-q4_K_M"
@@ -418,7 +418,9 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
             with (
                 bind_task_context(tc),
                 tc.track_stage("stage_2_coding_qa"),
-                mock.patch("maca.agents.researcher.search_authoritative_sources", return_value=[]),
+                mock.patch(
+                    "swainiti.agents.researcher.search_authoritative_sources", return_value=[]
+                ),
             ):
                 with tc.track_attempt("coding", 1, agent="DummyCoder") as code_att:
                     researcher.research(
@@ -460,8 +462,8 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
         self.assertEqual(reloaded.attempt_history[0]["agents"], ["Researcher"])
 
     def test_verifier_deterministic_fast_fail_records_run_with_zero_llm_calls(self):
-        from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-        from maca.test_runner import BuildTestResult
+        from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+        from swainiti.test_runner import BuildTestResult
 
         class _FailThenPassClient:
             model = "gemma4:12b-it-q4_K_M"
@@ -546,7 +548,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
         from google.adk.models.llm_request import LlmRequest
         from google.genai import types
 
-        from maca.models.adk_bridge import MacaAdkLlm
+        from swainiti.models.adk_bridge import SwainitiAdkLlm
 
         class _UsageClient:
             model = "gemma4:12b-it-q4_K_M"
@@ -564,7 +566,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                 )
                 return '{"ok": true}'
 
-        llm = MacaAdkLlm(model="gemma4:12b-it-q4_K_M", client=_UsageClient())
+        llm = SwainitiAdkLlm(model="gemma4:12b-it-q4_K_M", client=_UsageClient())
         req = LlmRequest(
             model="gemma4:12b-it-q4_K_M",
             contents=[types.Content(role="user", parts=[types.Part(text="ping")])],

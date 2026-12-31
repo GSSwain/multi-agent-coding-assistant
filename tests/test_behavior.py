@@ -2,13 +2,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca import maca_config as config
-from maca.evaluator import ComplexityEvaluator
-from maca.models.claude import ClaudeClient
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalOllamaClient
-from maca.orchestrator import Orchestrator
-from maca.test_runner import BuildTestResult
+from swainiti import swainiti_config as config
+from swainiti.evaluator import ComplexityEvaluator
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalOllamaClient
+from swainiti.orchestrator import Orchestrator
+from swainiti.test_runner import BuildTestResult
 
 
 class BehaviorTests(unittest.TestCase):
@@ -73,7 +73,7 @@ class BehaviorTests(unittest.TestCase):
         with (
             mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
             mock.patch("subprocess.run") as run_mock,
-            self.assertLogs("maca.models.local_llm", level="ERROR") as logs,
+            self.assertLogs("swainiti.models.local_llm", level="ERROR") as logs,
             self.assertRaises(RuntimeError) as ctx,
         ):
             client.generate("hello", "You are a coder")
@@ -82,7 +82,7 @@ class BehaviorTests(unittest.TestCase):
         self.assertIn("Ollama is not running", str(ctx.exception))
         self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
 
-    def test_gemini_config_uses_maca_config(self):
+    def test_gemini_config_uses_swainiti_config(self):
         old_model = config.GEMINI_MODEL
         old_timeout = config.GEMINI_TIMEOUT_SECONDS
         try:
@@ -95,7 +95,7 @@ class BehaviorTests(unittest.TestCase):
             config.GEMINI_MODEL = old_model
             config.GEMINI_TIMEOUT_SECONDS = old_timeout
 
-    def test_claude_config_uses_maca_config(self):
+    def test_claude_config_uses_swainiti_config(self):
         old_model = config.CLAUDE_MODEL
         old_timeout = config.CLAUDE_TIMEOUT_SECONDS
         try:
@@ -116,7 +116,7 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="MEDIUM"),
             mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
             mock.patch.object(config, "get_claude_api_key", return_value="fake_key"),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner,
         ):
             mock_planner.side_effect = RuntimeError("abort_task")
             try:
@@ -138,7 +138,7 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="MEDIUM"),
             mock.patch.object(config, "get_gemini_api_key", return_value=""),
             mock.patch.object(config, "get_claude_api_key", return_value="fake_key"),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner,
         ):
             mock_planner.side_effect = RuntimeError("abort_task")
             try:
@@ -159,7 +159,7 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="COMPLEX"),
             mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
             mock.patch.object(config, "get_claude_api_key", return_value="fake_key"),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner,
         ):
             mock_planner.side_effect = RuntimeError("abort_task")
             try:
@@ -180,7 +180,7 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="COMPLEX"),
             mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
             mock.patch.object(config, "get_claude_api_key", return_value=""),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner,
         ):
             mock_planner.side_effect = RuntimeError("abort_task")
             try:
@@ -220,12 +220,12 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="MEDIUM"),
             mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
             mock.patch.object(config, "SANDBOX_READ_ONLY", True),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner_cls,
-            mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
-            mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
-            mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-            mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner_cls,
+            mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value=""),
+            mock.patch("swainiti.orchestrator.SpecCoderAgent") as mock_coder_cls,
+            mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+            mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             mock.patch.object(orch, "_is_coder_done", is_done_mock),
         ):
             qa_inst = mock_qa_cls.return_value
@@ -286,12 +286,12 @@ class BehaviorTests(unittest.TestCase):
             mock.patch.object(orch.evaluator, "evaluate", return_value="MEDIUM"),
             mock.patch.object(config, "get_gemini_api_key", return_value="fake_key"),
             mock.patch.object(config, "SANDBOX_READ_ONLY", True),
-            mock.patch("maca.orchestrator.PlannerAgent") as mock_planner_cls,
-            mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
-            mock.patch("maca.orchestrator.SpecCoderAgent") as mock_coder_cls,
-            mock.patch("maca.orchestrator.QAEngineerAgent") as mock_qa_cls,
-            mock.patch("maca.orchestrator.ReviewerAgent") as mock_reviewer_cls,
+            mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner_cls,
+            mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value=""),
+            mock.patch("swainiti.orchestrator.SpecCoderAgent") as mock_coder_cls,
+            mock.patch("swainiti.orchestrator.QAEngineerAgent") as mock_qa_cls,
+            mock.patch("swainiti.orchestrator.ReviewerAgent") as mock_reviewer_cls,
             mock.patch.object(orch, "_is_coder_done", return_value=(True, "Done")),
         ):
             qa_inst = mock_qa_cls.return_value
@@ -334,7 +334,7 @@ class BehaviorTests(unittest.TestCase):
     def test_interactive_command_line_parsing(self):
         import argparse
 
-        from maca.main import parse_interactive_command
+        from swainiti.main import parse_interactive_command
 
         parser = argparse.ArgumentParser()
         parser.add_argument("task", nargs="?", default=None)
@@ -342,14 +342,14 @@ class BehaviorTests(unittest.TestCase):
         parser.add_argument("--model", default=None)
 
         task, model, is_cmd = parse_interactive_command(
-            'maca --model claude "implement a custom tokenizer"', parser
+            'swainiti --model claude "implement a custom tokenizer"', parser
         )
         self.assertTrue(is_cmd)
         self.assertEqual(task, "implement a custom tokenizer")
         self.assertEqual(model, "claude")
 
         task, model, is_cmd = parse_interactive_command(
-            'python3 src/maca/main.py --model gemini "do something"', parser
+            'python3 src/swainiti/main.py --model gemini "do something"', parser
         )
         self.assertTrue(is_cmd)
         self.assertEqual(task, "do something")

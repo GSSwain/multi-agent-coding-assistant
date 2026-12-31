@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca import main as maca_main
-from maca.permissions import (
+from swainiti import main as swainiti_main
+from swainiti.permissions import (
     PERMISSIONS_FILE_ENV,
     grant_workspace_permission,
     has_workspace_permission,
@@ -89,13 +89,13 @@ class TestWorkspacePermissions(unittest.TestCase):
             workspace.mkdir()
 
             with mock.patch.dict(os.environ, {PERMISSIONS_FILE_ENV: str(perm_file)}):
-                with mock.patch.object(maca_main.Prompt, "ask", return_value="y") as ask_mock:
-                    self.assertTrue(maca_main._ensure_workspace_permission(str(workspace)))
+                with mock.patch.object(swainiti_main.Prompt, "ask", return_value="y") as ask_mock:
+                    self.assertTrue(swainiti_main._ensure_workspace_permission(str(workspace)))
                     ask_mock.assert_called_once()
 
                 # Second invocation in same directory must NOT prompt again
-                with mock.patch.object(maca_main.Prompt, "ask", return_value="n") as ask_mock_2:
-                    self.assertTrue(maca_main._ensure_workspace_permission(str(workspace)))
+                with mock.patch.object(swainiti_main.Prompt, "ask", return_value="n") as ask_mock_2:
+                    self.assertTrue(swainiti_main._ensure_workspace_permission(str(workspace)))
                     ask_mock_2.assert_not_called()
 
     def test_ensure_workspace_permission_denial_does_not_persist(self):
@@ -106,8 +106,8 @@ class TestWorkspacePermissions(unittest.TestCase):
             workspace.mkdir()
 
             with mock.patch.dict(os.environ, {PERMISSIONS_FILE_ENV: str(perm_file)}):
-                with mock.patch.object(maca_main.Prompt, "ask", return_value="n") as ask_mock:
-                    self.assertFalse(maca_main._ensure_workspace_permission(str(workspace)))
+                with mock.patch.object(swainiti_main.Prompt, "ask", return_value="n") as ask_mock:
+                    self.assertFalse(swainiti_main._ensure_workspace_permission(str(workspace)))
                     ask_mock.assert_called_once()
                 self.assertFalse(has_workspace_permission(str(workspace)))
 

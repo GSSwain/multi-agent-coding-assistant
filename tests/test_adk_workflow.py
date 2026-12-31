@@ -1,4 +1,4 @@
-"""Tests for MACA's Google ADK 2 Workflow, App discovery, HITL flows, and SQLite tracing."""
+"""Tests for Swainiti's Google ADK 2 Workflow, App discovery, HITL flows, and SQLite tracing."""
 
 import contextlib
 import os
@@ -11,10 +11,10 @@ from google.adk.apps import App
 from google.adk.cli.utils.agent_loader import AgentLoader
 from google.adk.workflow import Workflow
 
-from maca import maca_config as config
-from maca.adk_workflow import create_maca_workflow
-from maca.orchestrator import Orchestrator
-from maca.permissions import PERMISSIONS_FILE_ENV, has_workspace_permission
+from swainiti import swainiti_config as config
+from swainiti.adk_workflow import create_swainiti_workflow
+from swainiti.orchestrator import Orchestrator
+from swainiti.permissions import PERMISSIONS_FILE_ENV, has_workspace_permission
 from tests.fake_llm import patch_fake_llm
 
 
@@ -34,16 +34,16 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
         else:
             os.environ[PERMISSIONS_FILE_ENV] = self.old_perm_env
 
-    def test_adk_agent_loader_discovers_maca_app_and_workflow(self):
+    def test_adk_agent_loader_discovers_swainiti_app_and_workflow(self):
         loader = AgentLoader("src")
-        loaded = loader.load_agent("maca")
+        loaded = loader.load_agent("swainiti")
         self.assertIsInstance(loaded, App)
-        self.assertEqual(loaded.name, "maca")
+        self.assertEqual(loaded.name, "swainiti")
         self.assertIsInstance(loaded.root_agent, Workflow)
         self.assertTrue(loaded.resumability_config.is_resumable)
 
     def test_workflow_contains_expected_graph_edges(self):
-        wf = create_maca_workflow()
+        wf = create_swainiti_workflow()
         self.assertGreaterEqual(len(wf.edges), 15)
         edge_pairs = {(e.from_node.name, e.to_node.name, e.route) for e in wf.edges}
         self.assertIn(("verify_completion", "coder", "nudge"), edge_pairs)
@@ -53,7 +53,7 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
 
     def test_simple_workflow_creates_sqlite_sessions_and_otel_traces(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
             result = orch.run_task(
                 "Create a simple greeting function in greet.py",
@@ -64,9 +64,9 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
             self.assertEqual(result.status, "completed")
             self.assertEqual(result.complexity, "SIMPLE")
             self.assertTrue(result.is_approved)
-            self.assertTrue(os.path.exists(os.path.join(tmpdir, ".maca", "adk_sessions.db")))
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, ".swainiti", "adk_sessions.db")))
 
-            traces_db = os.path.join(tmpdir, ".maca", "traces.db")
+            traces_db = os.path.join(tmpdir, ".swainiti", "traces.db")
             self.assertTrue(os.path.exists(traces_db))
             with contextlib.closing(sqlite3.connect(traces_db)) as conn:
                 tables = [
@@ -76,7 +76,7 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
 
     def test_hitl_workspace_permission_grant_and_deny(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            perm_file = os.path.join(tmpdir, ".maca", "perms.json")
+            perm_file = os.path.join(tmpdir, ".swainiti", "perms.json")
             os.environ[PERMISSIONS_FILE_ENV] = perm_file
             orch = Orchestrator(repo_path=tmpdir)
 
@@ -106,7 +106,7 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
 
     def test_hitl_spec_approval_and_cancellation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             cancelled = orch.run_task(
@@ -135,7 +135,7 @@ class TestAdk2WorkflowAndHitl(unittest.TestCase):
 
     def test_cyclic_verify_and_review_edges_loop_until_approved(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".maca", "perms.json")
+            os.environ[PERMISSIONS_FILE_ENV] = os.path.join(tmpdir, ".swainiti", "perms.json")
             orch = Orchestrator(repo_path=tmpdir)
 
             verify_calls = {"count": 0}

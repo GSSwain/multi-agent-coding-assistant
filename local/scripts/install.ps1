@@ -41,7 +41,7 @@ Push-Location $RootDir
 try {
     $UvExe = Find-Uv
     if ($null -eq $UvExe) {
-        [Console]::Error.WriteLine("uv is required to install and run MACA.")
+        [Console]::Error.WriteLine("uv is required to install and run Swainiti.")
         [Console]::Error.WriteLine("Install uv first (PowerShell):")
         [Console]::Error.WriteLine('  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"')
         [Console]::Error.WriteLine("  # Or via WinGet:")
@@ -70,7 +70,7 @@ try {
         }
     }
 
-    Write-Host "Installation complete. Run: .\local\scripts\run.ps1 (or: uv run maca)"
+    Write-Host "Installation complete. Run: .\local\scripts\run.ps1 (or: uv run swainiti)"
 } finally {
     Pop-Location
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Nightly regression test suite harness for MACA on live Ollama models.
+"""Nightly regression test suite harness for Swainiti on live Ollama models.
 
 Exercises four real-world lifecycle scenarios across local open-weight model families
 (Google Gemma, Alibaba Qwen, Microsoft Phi):
 1. ``new_project``: Greenfield multi-file project creation, isolated build/test, and promotion.
 2. ``modify_brownfield``: Brownfield modification in an existing multi-module repo without
-   prior ``.maca/`` or ``spec.md``, verifying tech discovery, HITL confirmation, scoped diff,
+   prior ``.swainiti/`` or ``spec.md``, verifying tech discovery, HITL confirmation, scoped diff,
    and passing existing + new tests.
 3. ``continue_resume``: Clean mid-task interrupt with WIP preservation, paginated task listing,
    and resumption via task ID reusing completed stages/staged files.
@@ -13,7 +13,7 @@ Exercises four real-world lifecycle scenarios across local open-weight model fam
    refinement instructions, ``TaskRefinerAgent`` delta analysis, and completion reflecting edits.
 
 Publishes a Markdown pass/fail matrix table to ``$GITHUB_STEP_SUMMARY`` (or ``--summary-file``)
-and exports structured ``nightly_report.json`` + ``.maca/`` diagnostic artifacts.
+and exports structured ``nightly_report.json`` + ``.swainiti/`` diagnostic artifacts.
 """
 
 from __future__ import annotations
@@ -43,12 +43,12 @@ for _p in (str(SRC_DIR), str(SCRIPTS_DIR)):
 
 import validate_ollama_e2e as e2e_gate  # noqa: E402
 
-from maca import maca_config as config  # noqa: E402
-from maca.local_model_selector import detect_total_memory_gb  # noqa: E402
-from maca.main import resume_task_by_id  # noqa: E402
-from maca.orchestrator import Orchestrator  # noqa: E402
-from maca.permissions import PERMISSIONS_FILE_ENV  # noqa: E402
-from maca.task_refiner import InterruptDecision  # noqa: E402
+from swainiti import swainiti_config as config  # noqa: E402
+from swainiti.local_model_selector import detect_total_memory_gb  # noqa: E402
+from swainiti.main import resume_task_by_id  # noqa: E402
+from swainiti.orchestrator import Orchestrator  # noqa: E402
+from swainiti.permissions import PERMISSIONS_FILE_ENV  # noqa: E402
+from swainiti.task_refiner import InterruptDecision  # noqa: E402
 
 SCENARIO_IDS: Tuple[str, ...] = (
     "new_project",
@@ -200,22 +200,22 @@ def _run_cmd(
 def _init_git_repo(repo_dir: Path) -> None:
     """Initialize a clean local git repo and commit any existing baseline files."""
     _run_cmd(["git", "init", "-q"], cwd=repo_dir)
-    _run_cmd(["git", "config", "user.email", "nightly-e2e@maca.local"], cwd=repo_dir)
-    _run_cmd(["git", "config", "user.name", "MACA Nightly E2E"], cwd=repo_dir)
+    _run_cmd(["git", "config", "user.email", "nightly-e2e@swainiti.local"], cwd=repo_dir)
+    _run_cmd(["git", "config", "user.name", "Swainiti Nightly E2E"], cwd=repo_dir)
     if any(p.name != ".git" for p in repo_dir.iterdir()):
         _run_cmd(["git", "add", "."], cwd=repo_dir)
         _run_cmd(["git", "commit", "-q", "-m", "chore: initial baseline"], cwd=repo_dir)
 
 
 def _git_changed_files(repo_dir: Path) -> Tuple[List[str], str]:
-    """Return modified/untracked non-.maca files and ``git diff --stat`` summary."""
+    """Return modified/untracked non-.swainiti files and ``git diff --stat`` summary."""
     status = _run_cmd(["git", "status", "--porcelain"], cwd=repo_dir)
     changed: List[str] = []
     for line in status.stdout.splitlines():
         if len(line) < 4:
             continue
         rel = line[3:].strip().strip('"')
-        if not rel or rel.startswith(".maca/") or rel == ".maca":
+        if not rel or rel.startswith(".swainiti/") or rel == ".swainiti":
             continue
         changed.append(rel)
     diff_stat = _run_cmd(["git", "diff", "--stat"], cwd=repo_dir).stdout.strip()
@@ -227,7 +227,7 @@ def _compile_and_run_python_tests(workspace: Path) -> Tuple[int, bool, str]:
     py_files = [
         p
         for p in sorted(workspace.rglob("*.py"))
-        if ".maca" not in p.relative_to(workspace).parts
+        if ".swainiti" not in p.relative_to(workspace).parts
         and ".git" not in p.relative_to(workspace).parts
         and "__pycache__" not in p.relative_to(workspace).parts
     ]
@@ -258,12 +258,12 @@ def _compile_and_run_python_tests(workspace: Path) -> Tuple[int, bool, str]:
 
 
 def _extract_metrics_from_task_dir(workspace: Path) -> Tuple[Optional[Path], int, str]:
-    """Locate the latest ``.maca/<task>/`` dir and extract total tokens & reviewer verdict."""
-    maca_dir = workspace / ".maca"
-    if not maca_dir.is_dir():
+    """Locate the latest ``.swainiti/<task>/`` dir and extract total tokens & reviewer verdict."""
+    swainiti_dir = workspace / ".swainiti"
+    if not swainiti_dir.is_dir():
         return None, 0, "N/A"
     task_dirs = sorted(
-        (p for p in maca_dir.iterdir() if p.is_dir()),
+        (p for p in swainiti_dir.iterdir() if p.is_dir()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -302,11 +302,11 @@ def _extract_metrics_from_task_dir(workspace: Path) -> Tuple[Optional[Path], int
     return task_dir, total_tokens, verdict
 
 
-def _verify_core_maca_artifacts(
+def _verify_core_swainiti_artifacts(
     workspace: Path, *, require_test_report: bool = True
 ) -> Tuple[Path, int, str]:
-    """Assert core ``.maca/`` artifacts exist and are non-empty."""
-    tasks_json = workspace / ".maca" / "tasks.json"
+    """Assert core ``.swainiti/`` artifacts exist and are non-empty."""
+    tasks_json = workspace / ".swainiti" / "tasks.json"
     if not tasks_json.is_file():
         raise AssertionError(f"Missing {tasks_json}")
     tasks = json.loads(tasks_json.read_text(encoding="utf-8"))
@@ -315,7 +315,7 @@ def _verify_core_maca_artifacts(
 
     task_dir, total_tokens, verdict = _extract_metrics_from_task_dir(workspace)
     if task_dir is None:
-        raise AssertionError(f"No .maca/<task>/ directory found in {workspace}")
+        raise AssertionError(f"No .swainiti/<task>/ directory found in {workspace}")
 
     required = ["plan.md", "progress.md", "task.json"]
     if require_test_report:
@@ -323,7 +323,7 @@ def _verify_core_maca_artifacts(
     for fname in required:
         fpath = task_dir / fname
         if not fpath.is_file() or not fpath.read_text(encoding="utf-8").strip():
-            raise AssertionError(f"Missing or empty MACA artifact: {fpath}")
+            raise AssertionError(f"Missing or empty Swainiti artifact: {fpath}")
 
     if not list(task_dir.glob("*.todo")):
         raise AssertionError(f"No agent .todo files found under {task_dir}")
@@ -337,18 +337,18 @@ def _export_scenario_artifacts(
     scenario: str,
     diff_stat: str = "",
 ) -> str:
-    """Copy diagnostic ``.maca/`` artifacts and diff stats for CI upload."""
+    """Copy diagnostic ``.swainiti/`` artifacts and diff stats for CI upload."""
     if artifacts_root is None:
         return ""
     dest = artifacts_root / scenario
     dest.mkdir(parents=True, exist_ok=True)
-    maca_src = workspace / ".maca"
-    if maca_src.is_dir():
+    swainiti_src = workspace / ".swainiti"
+    if swainiti_src.is_dir():
         for name in ("tasks.json", "repo-tech.md"):
-            src_file = maca_src / name
+            src_file = swainiti_src / name
             if src_file.is_file():
                 shutil.copy2(src_file, dest / name)
-        for child in maca_src.iterdir():
+        for child in swainiti_src.iterdir():
             if not child.is_dir():
                 continue
             task_dest = dest / child.name
@@ -378,7 +378,7 @@ def _configure_isolated_runtime(
     num_ctx: int,
     ollama_timeout: float,
 ) -> Dict[str, Any]:
-    """Configure in-process MACA config & isolated env vars for a scenario run."""
+    """Configure in-process Swainiti config & isolated env vars for a scenario run."""
     saved_env: Dict[str, Optional[str]] = {}
     updates = {
         "OLLAMA_API_URL": ollama_url,
@@ -387,9 +387,9 @@ def _configure_isolated_runtime(
         "OLLAMA_TIMEOUT_SECONDS": str(ollama_timeout),
         "GEMINI_API_KEY": "",
         "CLAUDE_API_KEY": "",
-        PERMISSIONS_FILE_ENV: str(workspace / ".maca" / "nightly_permissions.json"),
-        "MACA_KNOWLEDGE_DIR": str(workspace / ".maca" / "nightly_knowledge"),
-        "MACA_TRACE_DB": str(workspace / ".maca" / "traces.db"),
+        PERMISSIONS_FILE_ENV: str(workspace / ".swainiti" / "nightly_permissions.json"),
+        "SWAINITI_KNOWLEDGE_DIR": str(workspace / ".swainiti" / "nightly_knowledge"),
+        "SWAINITI_TRACE_DB": str(workspace / ".swainiti" / "traces.db"),
     }
     for key, val in updates.items():
         saved_env[key] = os.environ.get(key)
@@ -422,14 +422,14 @@ def _restore_isolated_runtime(snapshot: Dict[str, Any]) -> None:
 
 
 def _materialize_fixture_repo(fixture_path: Path, repo_dir: Path) -> None:
-    """Copy a checked-in fixture repo into ``repo_dir`` (no .maca/ or .git) and commit baseline."""
+    """Copy a checked-in fixture repo into ``repo_dir`` (no .swainiti/ or .git) and commit baseline."""
     if not fixture_path.is_dir():
         raise FileNotFoundError(f"Nightly scenario fixture directory not found: {fixture_path}")
     shutil.copytree(
         fixture_path,
         repo_dir,
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".maca", ".git"),
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".swainiti", ".git"),
     )
     _init_git_repo(repo_dir)
 
@@ -464,7 +464,7 @@ def run_scenario_new_project(
             f"new_project did not complete with approval (status={result.status}, approved={result.is_approved})"
         )
 
-    task_dir, total_tokens, verdict = _verify_core_maca_artifacts(
+    task_dir, total_tokens, verdict = _verify_core_swainiti_artifacts(
         workspace, require_test_report=True
     )
     tests_run, tests_passed, test_out = _compile_and_run_python_tests(workspace)
@@ -474,7 +474,7 @@ def run_scenario_new_project(
     promoted_py = [
         str(p.relative_to(workspace))
         for p in sorted(workspace.rglob("*.py"))
-        if ".maca" not in p.relative_to(workspace).parts
+        if ".swainiti" not in p.relative_to(workspace).parts
     ]
     if len(promoted_py) < 2:
         raise AssertionError(f"Expected multi-file greenfield output, found: {promoted_py}")
@@ -504,13 +504,13 @@ def run_scenario_modify_brownfield(
     model: str,
     scenario_cfg: Dict[str, Any],
 ) -> ScenarioResult:
-    """Scenario 2: Brownfield modification without prior .maca/ or spec.md."""
+    """Scenario 2: Brownfield modification without prior .swainiti/ or spec.md."""
     started = time.monotonic()
     fixture_path_str = scenario_cfg.get("fixture_path")
     if not fixture_path_str:
         raise ValueError("modify_brownfield scenario requires 'fixture_dir' in scenarios.json")
     _materialize_fixture_repo(Path(str(fixture_path_str)), workspace)
-    assert not (workspace / ".maca").exists()
+    assert not (workspace / ".swainiti").exists()
 
     orch = Orchestrator(repo_path=str(workspace))
     hitl_events: List[str] = []
@@ -538,11 +538,11 @@ def run_scenario_modify_brownfield(
             f"Expected HITL plan/spec confirmation before brownfield edits, saw: {hitl_events}"
         )
 
-    repo_tech = workspace / ".maca" / "repo-tech.md"
+    repo_tech = workspace / ".swainiti" / "repo-tech.md"
     if not repo_tech.is_file():
         raise AssertionError(f"Expected TechDiscoveryAgent cache at {repo_tech}")
 
-    task_dir, total_tokens, verdict = _verify_core_maca_artifacts(
+    task_dir, total_tokens, verdict = _verify_core_swainiti_artifacts(
         workspace, require_test_report=True
     )
     changed_files, diff_stat = _git_changed_files(workspace)
@@ -645,7 +645,7 @@ def run_scenario_continue_resume(
     if rec.get("status") != "completed":
         raise AssertionError(f"Resumed task did not reach completed status: {rec.get('status')}")
 
-    task_dir, total_tokens, verdict = _verify_core_maca_artifacts(
+    task_dir, total_tokens, verdict = _verify_core_swainiti_artifacts(
         workspace, require_test_report=True
     )
     tests_run, tests_passed, test_out = _compile_and_run_python_tests(workspace)
@@ -736,7 +736,7 @@ def run_scenario_interrupt_refine_resume(
     if "menu" not in state["events"]:
         raise AssertionError(f"Expected interrupt menu event, saw: {state['events']}")
 
-    task_dir, total_tokens, verdict = _verify_core_maca_artifacts(
+    task_dir, total_tokens, verdict = _verify_core_swainiti_artifacts(
         workspace, require_test_report=True
     )
     tests_run, tests_passed, test_out = _compile_and_run_python_tests(workspace)
@@ -803,7 +803,7 @@ def execute_scenario_in_process(
     scenario_cfg = all_scenarios[scenario]
 
     created_temp = workspace is None
-    ws = workspace or Path(tempfile.mkdtemp(prefix=f"maca-nightly-{scenario}-"))
+    ws = workspace or Path(tempfile.mkdtemp(prefix=f"swainiti-nightly-{scenario}-"))
     ws.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     snapshot = _configure_isolated_runtime(ws, ollama_url, model, num_ctx, ollama_timeout)
@@ -852,7 +852,7 @@ def execute_scenario_subprocess(
     """Run one scenario in an isolated child process with a strict wall-clock timeout."""
     started = time.monotonic()
     with tempfile.NamedTemporaryFile(
-        prefix=f"maca-nightly-{scenario}-", suffix=".json", delete=False
+        prefix=f"swainiti-nightly-{scenario}-", suffix=".json", delete=False
     ) as tmp:
         result_file = Path(tmp.name)
 
@@ -986,7 +986,7 @@ def write_summary_and_report(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run MACA nightly full-stack E2E scenarios against live Ollama models."
+        description="Run Swainiti nightly full-stack E2E scenarios against live Ollama models."
     )
     parser.add_argument(
         "--scenarios",
@@ -1044,7 +1044,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--scenario-timeout",
         type=float,
-        default=float(os.environ.get("MACA_NIGHTLY_SCENARIO_TIMEOUT", "360")),
+        default=float(os.environ.get("SWAINITI_NIGHTLY_SCENARIO_TIMEOUT", "360")),
         help="Per-scenario wall-clock timeout in seconds (default: 360; 4 scenarios <= 24 min).",
     )
     parser.add_argument(
@@ -1056,7 +1056,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--artifacts-dir",
         default=None,
-        help="Directory where nightly_report.json and .maca/ diagnostics are exported.",
+        help="Directory where nightly_report.json and .swainiti/ diagnostics are exported.",
     )
     parser.add_argument(
         "--summary-file",
@@ -1126,7 +1126,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 server_log_path = (
                     (artifacts_dir / "ollama.log")
                     if artifacts_dir is not None
-                    else Path(tempfile.gettempdir()) / "maca-nightly-ollama.log"
+                    else Path(tempfile.gettempdir()) / "swainiti-nightly-ollama.log"
                 )
             host = args.ollama_url.replace("http://", "").replace("https://", "").rstrip("/")
             print(f"[nightly] Starting Ollama server ({host}) -> {server_log_path}...")

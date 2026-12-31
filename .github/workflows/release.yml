@@ -74,7 +74,7 @@ jobs:
           fi
 
           wheel_path="$(realpath "${wheels[0]}")"
-          smoke_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/maca-wheel-smoke.XXXXXX")"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/swainiti-wheel-smoke.XXXXXX")"
           trap 'rm -rf "$smoke_dir"' EXIT
 
           uv venv --python 3.11 "$smoke_dir/venv"
@@ -82,8 +82,8 @@ jobs:
 
           (
             cd "$smoke_dir"
-            env -u PYTHONPATH "$smoke_dir/venv/bin/maca" --help >/dev/null
-            env -u PYTHONPATH "$smoke_dir/venv/bin/python" -c "import maca, pathlib; p = pathlib.Path(maca.__file__).resolve(); assert 'site-packages' in str(p), p; print(f'Verified wheel import: {p}')"
+            env -u PYTHONPATH "$smoke_dir/venv/bin/swainiti" --help >/dev/null
+            env -u PYTHONPATH "$smoke_dir/venv/bin/python" -c "import swainiti, pathlib; p = pathlib.Path(swainiti.__file__).resolve(); assert 'site-packages' in str(p), p; print(f'Verified wheel import: {p}')"
           )
 
       - name: Generate SHA256 checksums

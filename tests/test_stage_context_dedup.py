@@ -3,11 +3,11 @@ import shutil
 import tempfile
 import unittest
 
-from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.stages.common import build_agent_payload
-from maca.todo import format_compact_todo, init_todo_file, update_todo_progress
+from swainiti.agents.coder import SimpleCoderAgent, SpecCoderAgent
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.common import build_agent_payload
+from swainiti.todo import format_compact_todo, init_todo_file, update_todo_progress
 
 
 class DummyModelClient:

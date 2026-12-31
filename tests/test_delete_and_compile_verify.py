@@ -9,13 +9,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
-from maca.agents.coder import SimpleCoderAgent
-from maca.agents.qa import QAEngineerAgent
-from maca.context import TaskContext
-from maca.model_knowledge import get_build_system_requirements
-from maca.orchestrator import Orchestrator
-from maca.test_runner import (
+from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
+from swainiti.agents.coder import SimpleCoderAgent
+from swainiti.agents.qa import QAEngineerAgent
+from swainiti.context import TaskContext
+from swainiti.model_knowledge import get_build_system_requirements
+from swainiti.orchestrator import Orchestrator
+from swainiti.test_runner import (
     BuildTestResult,
     _extract_junit_xml_failures,
     _is_jvm_compile_failure,
@@ -24,7 +24,7 @@ from maca.test_runner import (
     extract_concise_failure_output,
     run_build_and_tests,
 )
-from maca.workspace import WorkspaceManager
+from swainiti.workspace import WorkspaceManager
 
 
 class TestDeleteDirectiveAndSandbox(unittest.TestCase):
@@ -53,12 +53,12 @@ class TestDeleteDirectiveAndSandbox(unittest.TestCase):
         self.assertEqual(list(files.keys()), ["src/new_helper.py"])
 
     def test_workspace_blocks_unsafe_and_protected_deletions(self):
-        with tempfile.TemporaryDirectory(prefix="maca-del-safe-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-del-safe-") as tmpdir:
             repo = Path(tmpdir)
             (repo / ".git").mkdir()
             (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            (repo / ".maca").mkdir()
-            (repo / ".maca" / "tasks.json").write_text("[]", encoding="utf-8")
+            (repo / ".swainiti").mkdir()
+            (repo / ".swainiti" / "tasks.json").write_text("[]", encoding="utf-8")
             (repo / "src").mkdir()
             (repo / "src" / "ok.py").write_text("x = 1\n", encoding="utf-8")
             (repo / "other.py").write_text("y = 2\n", encoding="utf-8")
@@ -68,24 +68,24 @@ class TestDeleteDirectiveAndSandbox(unittest.TestCase):
             self.assertFalse(ws.is_path_deletable("other.py"))  # outside allowed_directory
             self.assertFalse(ws.is_path_deletable("../outside.py"))
             self.assertFalse(ws.is_path_deletable(".git/HEAD"))
-            self.assertFalse(ws.is_path_deletable(".maca/tasks.json"))
+            self.assertFalse(ws.is_path_deletable(".swainiti/tasks.json"))
             self.assertFalse(ws.is_path_deletable("/etc/passwd"))
             self.assertFalse(ws.is_path_deletable("\\\\server\\share\\x.py"))
 
             count, records = ws.apply_deletions(
-                ["src/ok.py", "other.py", ".git/HEAD", ".maca/tasks.json"],
+                ["src/ok.py", "other.py", ".git/HEAD", ".swainiti/tasks.json"],
                 sandbox_read_only=False,
             )
             self.assertEqual(count, 1)
             self.assertFalse((repo / "src" / "ok.py").exists())
             self.assertTrue((repo / "other.py").exists())
             self.assertTrue((repo / ".git" / "HEAD").exists())
-            self.assertTrue((repo / ".maca" / "tasks.json").exists())
+            self.assertTrue((repo / ".swainiti" / "tasks.json").exists())
             blocked = [r for r in records if not r["safe"]]
             self.assertEqual(len(blocked), 3)
 
     def test_apply_content_deletion_and_test_file_protection(self):
-        with tempfile.TemporaryDirectory(prefix="maca-del-stage-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-del-stage-") as tmpdir:
             orch = Orchestrator(repo_path=tmpdir)
             tc = TaskContext(task="Clean up service", task_name="clean-svc", repo_path=tmpdir)
             generated = {
@@ -160,7 +160,7 @@ class TestMavenGradleParsingAndSandboxDeletions(unittest.TestCase):
         self.assertNotIn("MojoExecutor", concise)
 
     def test_parse_junit_xml_reports_for_maven_and_gradle(self):
-        with tempfile.TemporaryDirectory(prefix="maca-junit-xml-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-junit-xml-") as tmpdir:
             root = Path(tmpdir)
             gradle_dir = root / "build" / "test-results" / "test"
             gradle_dir.mkdir(parents=True)
@@ -171,7 +171,7 @@ class TestMavenGradleParsingAndSandboxDeletions(unittest.TestCase):
             self.assertEqual(_parse_junit_xml_reports(root), (7, 0, 0, 1))
 
     def test_isolated_sandbox_honors_deleted_files(self):
-        with tempfile.TemporaryDirectory(prefix="maca-del-sbx-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-del-sbx-") as tmpdir:
             repo = Path(tmpdir)
             (repo / "broken_old.py").write_text("def broken(:\n", encoding="utf-8")
             files = {
@@ -192,7 +192,7 @@ class TestMavenGradleParsingAndSandboxDeletions(unittest.TestCase):
 
 class TestCodeCompletionVerifierBuildGate(unittest.TestCase):
     def test_verifier_rejects_uncompilable_code_before_llm(self):
-        with tempfile.TemporaryDirectory(prefix="maca-ver-compile-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-ver-compile-") as tmpdir:
             client = mock.MagicMock()
             client.api_key = "test"
             verifier = CodeCompletionVerifierAgent(client, repo_path=tmpdir)
@@ -206,7 +206,7 @@ class TestCodeCompletionVerifierBuildGate(unittest.TestCase):
             client.generate.assert_not_called()
 
     def test_verifier_rejects_failing_coder_unit_tests_before_llm(self):
-        with tempfile.TemporaryDirectory(prefix="maca-ver-tests-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-ver-tests-") as tmpdir:
             client = mock.MagicMock()
             client.api_key = "test"
             verifier = CodeCompletionVerifierAgent(client, repo_path=tmpdir)
@@ -224,7 +224,7 @@ class TestCodeCompletionVerifierBuildGate(unittest.TestCase):
             client.generate.assert_not_called()
 
     def test_verifier_passes_when_code_compiles_tests_pass_and_llm_confirms(self):
-        with tempfile.TemporaryDirectory(prefix="maca-ver-pass-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-ver-pass-") as tmpdir:
             client = mock.MagicMock()
             client.api_key = "test"
             client.generate.return_value = "YES - all steps complete."
@@ -267,7 +267,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
         )
 
     def test_qa_scope_audit_returns_complete_without_rewriting(self):
-        with tempfile.TemporaryDirectory(prefix="maca-qa-scope-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-qa-scope-") as tmpdir:
             client = mock.MagicMock()
             client.generate.return_value = "SCOPE_COMPLETE"
             qa = QAEngineerAgent(client, repo_path=tmpdir)
@@ -282,7 +282,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
             self.assertEqual(raw, "SCOPE_COMPLETE")
 
     def test_option1_error_driven_research_triggers_on_retry_attempt_2(self):
-        with tempfile.TemporaryDirectory(prefix="maca-retry-res-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-retry-res-") as tmpdir:
             client = mock.MagicMock()
             client.generate.return_value = "[FILE: app.py]\n```python\nx = 1\n```\n"
             coder = SimpleCoderAgent("SimpleCoder", client, repo_path=tmpdir)
@@ -332,9 +332,9 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
                 self.assertEqual(mock_qa_res.call_args.kwargs["stage"], "qa_diagnose_retry")
 
     def test_maven_test_command_includes_it_classes_when_present(self):
-        from maca.test_runner import resolve_test_command
+        from swainiti.test_runner import resolve_test_command
 
-        with tempfile.TemporaryDirectory(prefix="maca-mvn-it-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-mvn-it-") as tmpdir:
             root = Path(tmpdir)
             (root / "pom.xml").write_text("<project/>", encoding="utf-8")
             with mock.patch("shutil.which", return_value="/usr/bin/mvn"):
@@ -351,7 +351,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
                 )
 
     def test_detects_stripped_junit_test_annotations_and_preserves_sql_root_cause(self):
-        from maca.test_runner import extract_concise_failure_output, find_unannotated_test_files
+        from swainiti.test_runner import extract_concise_failure_output, find_unannotated_test_files
 
         stripped = find_unannotated_test_files(
             {
@@ -376,7 +376,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
         self.assertIn("Status expected:<201> but was:<500>", concise)
 
     def test_extracts_junit_xml_failures_and_preserves_them_over_verbose_stdout(self):
-        with tempfile.TemporaryDirectory(prefix="maca-junit-xml-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-junit-xml-") as tmpdir:
             root = Path(tmpdir)
             xml_dir = root / "build" / "test-results" / "test"
             xml_dir.mkdir(parents=True, exist_ok=True)
@@ -436,7 +436,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
         self.assertIn("junit-platform-launcher", joined_reqs)
 
     def test_flush_to_staging_prune_stale_prevents_promoting_old_run_files(self):
-        with tempfile.TemporaryDirectory(prefix="maca-prune-staging-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-prune-staging-") as tmpdir:
             wm = WorkspaceManager(tmpdir)
             wm.flush_to_staging(
                 "task-api",
@@ -457,7 +457,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
             self.assertFalse((Path(tmpdir) / "src/main/java/TrackerApplication.java").exists())
 
     def test_verifier_prompt_includes_passed_build_summary_and_summary_caveat(self):
-        with tempfile.TemporaryDirectory(prefix="maca-ver-summary-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-ver-summary-") as tmpdir:
             client = mock.MagicMock()
             client.api_key = "test"
             client.generate.return_value = "YES"
@@ -486,7 +486,7 @@ class TestQAScopeAuditAndRetryResearch(unittest.TestCase):
             self.assertIn("NEVER claim a summarized file is empty or stubbed", sys_sent)
 
     def test_qa_diagnoses_test_import_error_deterministically_with_exact_python_hints(self):
-        with tempfile.TemporaryDirectory(prefix="maca-qa-imp-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="swainiti-qa-imp-") as tmpdir:
             qa_client = mock.MagicMock()
             qa = QAEngineerAgent(qa_client, repo_path=tmpdir)
             fail_res = BuildTestResult(

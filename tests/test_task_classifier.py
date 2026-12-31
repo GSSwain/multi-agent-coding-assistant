@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import MagicMock
 
-from maca.agents.task_classifier import TaskClassifierAgent
+from swainiti.agents.task_classifier import TaskClassifierAgent
 
 
 class TestTaskClassifierAgent(unittest.TestCase):

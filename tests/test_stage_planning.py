@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from maca.context import TaskContext
-from maca.orchestrator import Orchestrator
-from maca.stages.planning import PlanningStage
+from swainiti.context import TaskContext
+from swainiti.orchestrator import Orchestrator
+from swainiti.stages.planning import PlanningStage
 
 
 class TestStagePlanning(unittest.TestCase):
@@ -31,7 +31,7 @@ class TestStagePlanning(unittest.TestCase):
             self.assertTrue(self.ctx.agent_updates["task_classifier"]["completed"])
 
     def test_plan_task(self):
-        with mock.patch("maca.orchestrator.PlannerAgent") as mock_planner_cls:
+        with mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner_cls:
             mock_planner = mock_planner_cls.return_value
             mock_planner.run.return_value = "1. Setup routes\n2. Add controller"
             mock_planner.list_files.return_value = ["app.py"]
@@ -47,7 +47,9 @@ class TestStagePlanning(unittest.TestCase):
             self.assertEqual(self.ctx.plan, plan)
             self.assertTrue(self.ctx.agent_updates["planner"]["completed"])
             self.assertTrue(
-                os.path.exists(os.path.join(self.temp_dir.name, ".maca", "add-login", "plan.md"))
+                os.path.exists(
+                    os.path.join(self.temp_dir.name, ".swainiti", "add-login", "plan.md")
+                )
             )
 
     def test_spec_task_skipped_for_simple(self):
@@ -64,8 +66,8 @@ class TestStagePlanning(unittest.TestCase):
 
     def test_spec_task_cancelled_by_user(self):
         with (
-            mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value="/cancel"),
+            mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value="/cancel"),
         ):
             mock_spec = mock_spec_cls.return_value
             mock_spec.run.return_value = "# Spec for login"
@@ -82,8 +84,8 @@ class TestStagePlanning(unittest.TestCase):
 
     def test_spec_task_approved_by_user(self):
         with (
-            mock.patch("maca.orchestrator.SpecAgent") as mock_spec_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
+            mock.patch("swainiti.orchestrator.SpecAgent") as mock_spec_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value=""),
         ):
             mock_spec = mock_spec_cls.return_value
             mock_spec.run.return_value = "# Spec for login"
@@ -100,7 +102,9 @@ class TestStagePlanning(unittest.TestCase):
             self.assertEqual(spec, "# Spec for login")
             self.assertTrue(self.ctx.agent_updates["spec"]["completed"])
             self.assertTrue(
-                os.path.exists(os.path.join(self.temp_dir.name, ".maca", "add-login", "spec.md"))
+                os.path.exists(
+                    os.path.join(self.temp_dir.name, ".swainiti", "add-login", "spec.md")
+                )
             )
 
     def test_clarify_task_spring_boot(self):
@@ -111,8 +115,8 @@ class TestStagePlanning(unittest.TestCase):
             allowed_directory=".",
         )
         with (
-            mock.patch("maca.orchestrator.ClarifierAgent") as mock_clarifier_cls,
-            mock.patch("maca.orchestrator.Prompt.ask", return_value=""),
+            mock.patch("swainiti.orchestrator.ClarifierAgent") as mock_clarifier_cls,
+            mock.patch("swainiti.orchestrator.Prompt.ask", return_value=""),
         ):
             mock_clarifier = mock_clarifier_cls.return_value
             mock_clarifier.clarify.return_value = {
@@ -143,7 +147,7 @@ class TestStagePlanning(unittest.TestCase):
                 "language": "Java",
             },
         )
-        with mock.patch("maca.orchestrator.PlannerAgent") as mock_planner_cls:
+        with mock.patch("swainiti.orchestrator.PlannerAgent") as mock_planner_cls:
             mock_planner = mock_planner_cls.return_value
             mock_planner.run.return_value = "1. Setup build.gradle.kts\n2. Add Application.java"
             mock_planner.list_files.return_value = []

@@ -53,9 +53,9 @@ jobs:
           INPUT_FAMILY: ${{ inputs.family || 'all' }}
           INPUT_MODEL: ${{ inputs.model || '' }}
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
-          VAR_GEMMA_MODEL: ${{ vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e2b-it-q4_K_M' }}
-          VAR_QWEN_MODEL: ${{ vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
-          VAR_PHI_MODEL: ${{ vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
+          VAR_GEMMA_MODEL: ${{ vars.SWAINITI_NIGHTLY_GEMMA_MODEL || vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e2b-it-q4_K_M' }}
+          VAR_QWEN_MODEL: ${{ vars.SWAINITI_NIGHTLY_QWEN_MODEL || vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
+          VAR_PHI_MODEL: ${{ vars.SWAINITI_NIGHTLY_PHI_MODEL || vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -102,13 +102,13 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
     env:
-      MACA_NIGHTLY_FAMILY: ${{ matrix.family }}
-      MACA_NIGHTLY_MODEL: ${{ matrix.model }}
-      MACA_NIGHTLY_SCENARIOS: ${{ needs.prepare-matrix.outputs.scenarios }}
+      SWAINITI_NIGHTLY_FAMILY: ${{ matrix.family }}
+      SWAINITI_NIGHTLY_MODEL: ${{ matrix.model }}
+      SWAINITI_NIGHTLY_SCENARIOS: ${{ needs.prepare-matrix.outputs.scenarios }}
       OLLAMA_API_URL: http://127.0.0.1:11434
-      OLLAMA_NUM_CTX: ${{ vars.MACA_NIGHTLY_NUM_CTX || '4096' }}
-      OLLAMA_TIMEOUT_SECONDS: ${{ vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '180' }}
-      MACA_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '360' }}
+      OLLAMA_NUM_CTX: ${{ vars.SWAINITI_NIGHTLY_NUM_CTX || vars.MACA_NIGHTLY_NUM_CTX || '4096' }}
+      OLLAMA_TIMEOUT_SECONDS: ${{ vars.SWAINITI_NIGHTLY_OLLAMA_TIMEOUT || vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '180' }}
+      SWAINITI_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.SWAINITI_NIGHTLY_SCENARIO_TIMEOUT || vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '360' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -120,7 +120,7 @@ jobs:
             echo "::error::Invalid Ollama version in .github/ollama-version: $version"
             exit 1
           fi
-          echo "MACA_CI_OLLAMA_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SWAINITI_CI_OLLAMA_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.ollama/models
-          key: ollama-models-${{ env.MACA_NIGHTLY_MODEL }}
+          key: ollama-models-${{ env.SWAINITI_NIGHTLY_MODEL }}
           enableCrossOsArchive: true
 
       - name: Restore Ollama binary cache
@@ -144,7 +144,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/ollama
-          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+          key: ollama-binary-${{ runner.os }}-${{ env.SWAINITI_CI_OLLAMA_VERSION }}
 
       - name: Add cached Ollama to PATH
         if: steps.ollama-binary-cache.outputs.cache-hit == 'true'
@@ -164,14 +164,14 @@ jobs:
         if: steps.ollama-binary-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          if command -v ollama >/dev/null 2>&1 && ollama --version 2>&1 | grep -Fq "$MACA_CI_OLLAMA_VERSION"; then
-            echo "Using preinstalled Ollama $MACA_CI_OLLAMA_VERSION."
+          if command -v ollama >/dev/null 2>&1 && ollama --version 2>&1 | grep -Fq "$SWAINITI_CI_OLLAMA_VERSION"; then
+            echo "Using preinstalled Ollama $SWAINITI_CI_OLLAMA_VERSION."
             exit 0
           fi
           ollama_dir="$RUNNER_TEMP/ollama"
           archive="$RUNNER_TEMP/ollama-linux-amd64.tar.zst"
           mkdir -p "$ollama_dir"
-          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${MACA_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          curl -fsSL -o "$archive" "https://github.com/ollama/ollama/releases/download/v${SWAINITI_CI_OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
           tar --zstd -xf "$archive" -C "$ollama_dir"
           rm -f "$archive"
           if [ -x "$ollama_dir/bin/ollama" ]; then
@@ -188,14 +188,14 @@ jobs:
         shell: bash
         run: |
           ollama --version
-          ollama --version 2>&1 | grep -F "$MACA_CI_OLLAMA_VERSION"
+          ollama --version 2>&1 | grep -F "$SWAINITI_CI_OLLAMA_VERSION"
 
       - name: Save Ollama binary cache
         if: success() && steps.ollama-binary-cache.outputs.cache-hit != 'true' && steps.install-ollama-linux.outputs.cacheable == 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/ollama
-          key: ollama-binary-${{ runner.os }}-${{ env.MACA_CI_OLLAMA_VERSION }}
+          key: ollama-binary-${{ runner.os }}-${{ env.SWAINITI_CI_OLLAMA_VERSION }}
 
       - name: Run nightly regression scenarios
         env:
@@ -206,22 +206,22 @@ jobs:
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_THINK: "false"
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
-          MACA_RESEARCHER_MODE: "off"
+          SWAINITI_RESEARCHER_MODE: "off"
         shell: bash
         run: |
           uv run --no-sync python local/scripts/run_nightly_e2e.py \
             --start-server \
-            --server-log "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}/ollama.log" \
+            --server-log "$RUNNER_TEMP/nightly-artifacts-${SWAINITI_NIGHTLY_FAMILY}/ollama.log" \
             --ollama-url "$OLLAMA_API_URL" \
-            --family "$MACA_NIGHTLY_FAMILY" \
-            --model "$MACA_NIGHTLY_MODEL" \
+            --family "$SWAINITI_NIGHTLY_FAMILY" \
+            --model "$SWAINITI_NIGHTLY_MODEL" \
             --pull \
             --wait-timeout 90 \
             --ollama-timeout "$OLLAMA_TIMEOUT_SECONDS" \
-            --scenario-timeout "$MACA_NIGHTLY_SCENARIO_TIMEOUT" \
+            --scenario-timeout "$SWAINITI_NIGHTLY_SCENARIO_TIMEOUT" \
             --num-ctx "$OLLAMA_NUM_CTX" \
-            --scenarios "$MACA_NIGHTLY_SCENARIOS" \
-            --artifacts-dir "$RUNNER_TEMP/nightly-artifacts-${MACA_NIGHTLY_FAMILY}" \
+            --scenarios "$SWAINITI_NIGHTLY_SCENARIOS" \
+            --artifacts-dir "$RUNNER_TEMP/nightly-artifacts-${SWAINITI_NIGHTLY_FAMILY}" \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Save Ollama model cache
@@ -229,7 +229,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.ollama/models
-          key: ollama-models-${{ env.MACA_NIGHTLY_MODEL }}
+          key: ollama-models-${{ env.SWAINITI_NIGHTLY_MODEL }}
           enableCrossOsArchive: true
 
       - name: Upload nightly regression diagnostic artifacts

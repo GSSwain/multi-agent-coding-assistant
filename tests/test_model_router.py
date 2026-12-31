@@ -1,12 +1,12 @@
 import unittest
 from unittest import mock
 
-from maca import maca_config as config
-from maca.models.claude import ClaudeClient
-from maca.models.factory import get_model_client
-from maca.models.gemini import GeminiClient
-from maca.models.local_llm import LocalLLMClient, LocalOllamaClient
-from maca.models.router import ModelRouter, format_local_model_label
+from swainiti import swainiti_config as config
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.factory import get_model_client
+from swainiti.models.gemini import GeminiClient
+from swainiti.models.local_llm import LocalLLMClient, LocalOllamaClient
+from swainiti.models.router import ModelRouter, format_local_model_label
 
 
 class TestModelRouter(unittest.TestCase):
@@ -57,7 +57,7 @@ class TestModelRouter(unittest.TestCase):
         self.assertEqual(gemma_client.family, "gemma")
 
         # Open-model family overrides (qwen, phi) select family-appropriate tags across all complexities
-        with mock.patch("maca.local_model_selector.detect_total_memory_gb", return_value=32.0):
+        with mock.patch("swainiti.local_model_selector.detect_total_memory_gb", return_value=32.0):
             for complexity in ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"):
                 qwen_name, qwen_client = ModelRouter.select_model(complexity, model_override="qwen")
                 self.assertIn("qwen", qwen_client.model.lower())

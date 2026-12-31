@@ -10,15 +10,15 @@ from unittest import mock
 
 import httpx
 
-from maca.agents.research_registry import lookup_manifest_artifacts
-from maca.agents.researcher import ResearcherAgent
-from maca.toolchain_probe import (
+from swainiti.agents.research_registry import lookup_manifest_artifacts
+from swainiti.agents.researcher import ResearcherAgent
+from swainiti.toolchain_probe import (
     clear_toolchain_cache,
     extract_declared_artifacts,
     extract_manifest_files,
     probe_local_toolchain,
 )
-from maca.tools.web_access import WebAccessTool, is_authoritative_url
+from swainiti.tools.web_access import WebAccessTool, is_authoritative_url
 
 
 class TestToolchainProbeAndManifestExtraction(unittest.TestCase):
@@ -75,8 +75,10 @@ class TestToolchainProbeAndManifestExtraction(unittest.TestCase):
     def test_probe_local_toolchain_caches_results(self):
         fake_proc = mock.MagicMock(stdout="Gradle 9.0.0\nBuild time: 2025\n", stderr="")
         with (
-            mock.patch("maca.toolchain_probe._find_binary", return_value="/usr/bin/gradle"),
-            mock.patch("maca.toolchain_probe.subprocess.run", return_value=fake_proc) as run_mock,
+            mock.patch("swainiti.toolchain_probe._find_binary", return_value="/usr/bin/gradle"),
+            mock.patch(
+                "swainiti.toolchain_probe.subprocess.run", return_value=fake_proc
+            ) as run_mock,
         ):
             res1 = probe_local_toolchain(["build.gradle.kts"])
             res2 = probe_local_toolchain(["gradle"])
@@ -167,7 +169,7 @@ class TestManifestRegistryLookupAndResearcherIntegration(unittest.TestCase):
                 return "- Upgrade declared plugins to match installed Gradle 9.0.0."
 
         with tempfile.TemporaryDirectory() as tmp:
-            staging = Path(tmp) / ".maca" / "demo-java" / "staging"
+            staging = Path(tmp) / ".swainiti" / "demo-java" / "staging"
             staging.mkdir(parents=True)
             (staging / "build.gradle.kts").write_text(
                 'plugins {\n    id("org.springframework.boot") version "3.2.4"\n'
@@ -177,11 +179,11 @@ class TestManifestRegistryLookupAndResearcherIntegration(unittest.TestCase):
             researcher = ResearcherAgent(CapturingClient(), repo_path=tmp)
             with (
                 mock.patch(
-                    "maca.agents.researcher.probe_local_toolchain",
+                    "swainiti.agents.researcher.probe_local_toolchain",
                     return_value={"gradle": "Gradle 9.0.0", "java": 'openjdk version "21.0.9"'},
                 ),
                 mock.patch(
-                    "maca.agents.researcher.lookup_manifest_artifacts",
+                    "swainiti.agents.researcher.lookup_manifest_artifacts",
                     return_value=[
                         {
                             "title": "io.spring.dependency-management (gradle_plugin registry — declared: 1.1.4, latest: 1.1.7)",

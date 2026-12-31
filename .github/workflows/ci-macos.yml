@@ -20,5 +20,5 @@ jobs:
       # GitHub-hosted Intel macOS runners provide 4 vCPU / 14 GiB RAM (vs. 7 GiB on macos-latest ARM64),
       # allowing all three OSes to run the same Gemma 4 E4B Q4_0 4-bit model (gemma4:e4b-it-qat, ~6.1 GB).
       os: macos-15-intel
-      e2e_os: ${{ vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-15-intel' }}
-      ollama_model: ${{ vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma4:e4b-it-qat' }}
+      e2e_os: ${{ vars.SWAINITI_CI_OLLAMA_RUNNER_MACOS || vars.MACA_CI_OLLAMA_RUNNER_MACOS || 'macos-15-intel' }}
+      ollama_model: ${{ vars.SWAINITI_CI_OLLAMA_MODEL_MACOS || vars.MACA_CI_OLLAMA_MODEL_MACOS || 'gemma4:e4b-it-qat' }}
