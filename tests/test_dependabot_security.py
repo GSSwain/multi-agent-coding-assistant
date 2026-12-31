@@ -97,6 +97,7 @@ class TestDependabotAndSecurityPolicy(unittest.TestCase):
         content = SECURITY_MD_PATH.read_text(encoding="utf-8")
         self.assertIn("security/advisories/new", content)
         self.assertIn("docs/security.md", content)
+        self.assertIn("alpha", content.lower())
 
 
 if __name__ == "__main__":

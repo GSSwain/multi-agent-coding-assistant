@@ -4,11 +4,12 @@ Thank you for helping keep **MACA (Multi-Agent Coding Assistant)** and its users
 
 ## Supported Versions
 
-Security fixes are provided for the latest release line on the `main` branch.
+> [!WARNING]
+> **MACA is still in active Alpha development (`1.0.0a*`).** Expect breaking changes and unfinished features. Security fixes are applied on a best-effort basis to the latest `main` branch.
 
 | Version | Supported |
 | :--- | :--- |
-| `main` / latest `1.0.x` | Yes |
+| `main` / latest `1.0.0a*` (Alpha) | Yes (best-effort) |
 | Older commits / tags | No |
 
 ## Reporting a Vulnerability
