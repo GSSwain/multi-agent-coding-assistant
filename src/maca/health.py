@@ -63,7 +63,7 @@ class BackendHealthService:
 
     @staticmethod
     def _detect_ollama(gemma_url: str, gemma_model: str) -> str:
-        from maca.models.local_gemma import open_ollama_url
+        from maca.models.local_llm import open_ollama_url
 
         try:
             req = urllib.request.Request(f"{gemma_url}/api/tags", method="GET")

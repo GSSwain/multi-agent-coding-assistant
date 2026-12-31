@@ -41,7 +41,7 @@ DEFAULT_TASK_PROMPT = (
 def _open_ollama_url(req: urllib.request.Request, timeout: float):
     """Open an Ollama HTTP request using MACA's loopback-safe opener when available."""
     try:
-        from maca.models.local_gemma import open_ollama_url
+        from maca.models.local_llm import open_ollama_url
     except ImportError:
         return urllib.request.urlopen(req, timeout=timeout)
     return open_ollama_url(req, timeout=timeout)

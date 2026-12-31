@@ -4,7 +4,7 @@ from maca import maca_config as config
 from maca.context import get_active_task_context
 from maca.model_knowledge import resolve_model_backend_and_name
 from maca.models.adk_bridge import run_adk_structured_agent
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.models.usage import extract_client_usage
 from maca.schemas import TaskClassificationInput, TaskClassificationOutput
 from maca.telemetry import record_usage_on_current_span
@@ -50,7 +50,7 @@ FRAMEWORK_KEYWORDS = [
 
 class ComplexityEvaluator:
     def __init__(self):
-        self.gemma_client = LocalGemmaClient()
+        self.gemma_client = LocalOllamaClient()
 
     def evaluate(self, prompt):
         active_tc = get_active_task_context()
@@ -124,7 +124,7 @@ class ComplexityEvaluator:
                     model_backend=backend_label,
                     duration_seconds=elapsed,
                     thinking_level=think_level
-                    if isinstance(self.gemma_client, LocalGemmaClient)
+                    if isinstance(self.gemma_client, LocalOllamaClient)
                     else None,
                     temperature=config.resolve_llm_temperature(),
                     phase="classify",

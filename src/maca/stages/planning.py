@@ -57,9 +57,9 @@ class PlanningStage:
         )
         if clarifier_client and hasattr(clarifier_client, "generate"):
             return clarifier_client
-        from maca.models.local_gemma import LocalGemmaClient
+        from maca.models.local_llm import LocalOllamaClient
 
-        return LocalGemmaClient()
+        return LocalOllamaClient()
 
     def _apply_compatibility_report(
         self,

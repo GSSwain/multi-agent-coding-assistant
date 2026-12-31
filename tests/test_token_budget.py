@@ -11,7 +11,7 @@ from maca.agents.base import BaseAgent
 from maca.agents.coder import SimpleCoderAgent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.token_budget import (
     TokenBudgetResult,
     compute_input_budget,
@@ -43,10 +43,10 @@ class _DummyAgent(BaseAgent):
 
 class TestTokenBudget(unittest.TestCase):
     def setUp(self):
-        LocalGemmaClient.clear_context_window_cache()
+        LocalOllamaClient.clear_context_window_cache()
 
     def tearDown(self):
-        LocalGemmaClient.clear_context_window_cache()
+        LocalOllamaClient.clear_context_window_cache()
 
     def test_estimate_tokens_empty_and_non_empty(self):
         self.assertEqual(estimate_tokens(""), 0)
@@ -222,7 +222,7 @@ class TestTokenBudget(unittest.TestCase):
             self.assertEqual(claude.get_context_window(), 128000)
 
     def test_local_gemma_discovers_context_length_and_caches(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         payload = {"model_info": {"gemma2.context_length": 8192}}
 
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -242,7 +242,7 @@ class TestTokenBudget(unittest.TestCase):
         self.assertEqual(mock_urlopen.call_args[1]["timeout"], 3)
 
     def test_local_gemma_takes_min_of_model_info_and_parameters_num_ctx(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         payload = {
             "model_info": {"gemma2.context_length": 8192},
             "parameters": "temperature 0.7\nnum_ctx 4096\n",
@@ -255,7 +255,7 @@ class TestTokenBudget(unittest.TestCase):
                 self.assertEqual(client.get_context_window(), 4096)
 
     def test_local_gemma_caps_discovered_window_with_ollama_num_ctx_env(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         payload = {"model_info": {"gemma2.context_length": 8192}}
         resp = _make_json_response(payload)
 
@@ -264,7 +264,7 @@ class TestTokenBudget(unittest.TestCase):
                 self.assertEqual(client.get_context_window(), 2048)
 
     def test_local_gemma_caps_large_model_window_with_config_ollama_num_ctx(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         payload = {"model_info": {"gemma4.context_length": 262144}}
         resp = _make_json_response(payload)
 
@@ -278,7 +278,7 @@ class TestTokenBudget(unittest.TestCase):
         mock_urlopen.assert_called_once()
 
     def test_local_gemma_offline_fallback_uses_ollama_num_ctx_or_config(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
 
         with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET", 16384):
             with mock.patch("urllib.request.urlopen", side_effect=RuntimeError("offline")):
@@ -286,7 +286,7 @@ class TestTokenBudget(unittest.TestCase):
                     os.environ.pop("OLLAMA_NUM_CTX", None)
                     self.assertEqual(client.get_context_window(), 16384)
 
-                LocalGemmaClient.clear_context_window_cache()
+                LocalOllamaClient.clear_context_window_cache()
                 with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "6144"}, clear=False):
                     self.assertEqual(client.get_context_window(), 6144)
 
@@ -335,7 +335,7 @@ class TestTokenBudget(unittest.TestCase):
         medium_prompt = f"HEAD: Task details\n{'A' * 3000}\nTAIL: Final step."
 
         # Small local model window (300 tokens) trims the prompt
-        local_client = LocalGemmaClient()
+        local_client = LocalOllamaClient()
         local_agent = _DummyAgent(local_client, system_text="Local rules.")
         with mock.patch.object(config, "CONTEXT_BUDGET_ENABLED", True):
             with mock.patch.object(config, "CONTEXT_TOKEN_BUDGET_OVERRIDE", None):

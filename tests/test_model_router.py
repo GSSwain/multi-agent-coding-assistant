@@ -5,7 +5,6 @@ from maca import maca_config as config
 from maca.models.claude import ClaudeClient
 from maca.models.factory import get_model_client
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
 from maca.models.local_llm import LocalLLMClient, LocalOllamaClient
 from maca.models.router import ModelRouter, format_local_model_label
 
@@ -49,7 +48,7 @@ class TestModelRouter(unittest.TestCase):
         self.assertTrue(name.startswith("LOCAL"))
         self.assertIsInstance(client, LocalOllamaClient)
         self.assertIsInstance(client, LocalLLMClient)
-        self.assertIsInstance(client, LocalGemmaClient)
+        self.assertIsInstance(client, LocalOllamaClient)
 
         # Backwards-compatible gemma alias
         gemma_name, gemma_client = ModelRouter.select_model("COMPLEX", model_override="gemma")

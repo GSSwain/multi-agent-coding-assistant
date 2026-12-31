@@ -24,7 +24,7 @@ from maca.intent import INTENT_CONTINUE, INTENT_NEW_TASK, IntentClassifier
 from maca.models.adk_bridge import run_adk_structured_agent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.schemas import (
     QADiagnosisOutput,
     ReviewFinding,
@@ -127,10 +127,10 @@ class TestProviderNativeSchemaForwarding(unittest.TestCase):
                 json.dumps({"response": '{"done": true, "missing": []}', "done": True}) + "\n"
             )
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
-        with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=fake_open):
+        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
             out = client.generate(
                 "Verify",
                 "Sys",

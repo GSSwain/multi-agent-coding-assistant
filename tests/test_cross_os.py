@@ -14,7 +14,7 @@ from maca.agents.coder import SimpleCoderAgent
 from maca.context import TaskContext
 from maca.health import BackendHealthService
 from maca.main import _apply_target_input, parse_interactive_command
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.orchestrator import Orchestrator
 from maca.stages.coding import CodingStage
 from maca.task_store import TaskStore
@@ -250,13 +250,13 @@ class TestCrossOsSubprocessAndHealth(unittest.TestCase):
         self.assertEqual(second_kwargs.get("encoding"), "utf-8")
 
     def test_local_gemma_unreachable_logs_error_without_cli_fallback(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         with ExitStack() as stack:
             stack.enter_context(
                 mock.patch("urllib.request.urlopen", side_effect=OSError("offline"))
             )
             mock_run = stack.enter_context(mock.patch("subprocess.run"))
-            logs = stack.enter_context(self.assertLogs("maca.models.local_gemma", level="ERROR"))
+            logs = stack.enter_context(self.assertLogs("maca.models.local_llm", level="ERROR"))
             with self.assertRaises(RuntimeError) as ctx:
                 client.generate("Say ✓ hello")
 

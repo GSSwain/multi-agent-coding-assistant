@@ -24,7 +24,7 @@ from maca.local_model_selector import (
     select_gemma_model,
     write_local_model_config,
 )
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 
 
 class TestLocalModelSelectionTiers(unittest.TestCase):
@@ -338,7 +338,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
         old_ctx = config.OLLAMA_NUM_CTX
         try:
             config.OLLAMA_NUM_CTX = 32768
-            client = LocalGemmaClient()
+            client = LocalOllamaClient()
             with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
                 res = client.generate("hello")
             self.assertEqual(res, "ok")
@@ -360,7 +360,7 @@ class TestConfigPersistenceAndCli(unittest.TestCase):
     def test_open_ollama_url_skips_proxy_only_for_loopback_hosts(self):
         import urllib.request
 
-        from maca.models.local_gemma import open_ollama_url
+        from maca.models.local_llm import open_ollama_url
 
         fake_opener = mock.MagicMock()
         fake_opener.open.return_value = "direct_response"
@@ -555,8 +555,7 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
     def test_qwen_installed_variants_and_inline_think_extraction(self):
         from maca.local_model_selector import resolve_local_model_profile, select_local_model
         from maca.model_knowledge import resolve_model_knowledge_cutoff
-        from maca.models.local_gemma import _extract_inline_think_blocks
-        from maca.models.local_llm import LocalOllamaClient
+        from maca.models.local_llm import LocalOllamaClient, _extract_inline_think_blocks
 
         # Latest Qwen 3.8 / 3.5 / 3-coder tags are recognized and matched against installed models
         self.assertTrue(resolve_local_model_profile("qwen3.8:27b-q8_0").supports_think)
@@ -687,6 +686,20 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         self.assertEqual(res, '{"approved": true}')
         assert phi_reason.last_usage is not None
         self.assertGreater(phi_reason.last_usage.thinking_tokens, 0)
+
+    def test_local_llm_canonical_module_and_backwards_compat_aliases(self):
+        from maca.models.local_llm import (
+            LocalGemmaClient,
+            LocalLLMClient,
+            LocalOllamaClient,
+        )
+
+        self.assertIs(LocalGemmaClient, LocalOllamaClient)
+        self.assertIs(LocalLLMClient, LocalOllamaClient)
+        legacy_path = (
+            Path(__file__).resolve().parents[1] / "src" / "maca" / "models" / "local_gemma.py"
+        )
+        self.assertFalse(legacy_path.exists())
 
 
 if __name__ == "__main__":
