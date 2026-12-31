@@ -70,8 +70,17 @@ jobs:
           uv run --no-sync poe typecheck
           uv run --no-sync poe audit
           uv run --no-sync poe dep-audit
-      - name: Run unit tests
-        run: uv run --no-sync poe test
+      - name: Run unit tests with coverage gate (> 80%)
+        run: |
+          uv run --no-sync poe coverage
+          uv run --no-sync coverage json -o coverage.json
+      - name: Upload coverage.json artifact
+        if: always() && hashFiles('coverage.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ inputs.os }}
+          path: coverage.json
+          retention-days: 14
 
   e2e-ollama:
     name: E2E Tests (${{ inputs.os }})
