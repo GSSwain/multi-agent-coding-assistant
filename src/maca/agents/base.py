@@ -13,7 +13,7 @@ from maca.model_knowledge import resolve_model_backend_and_name
 from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.models.usage import ModelUsage, extract_client_usage
 from maca.research_trace import (
     A2AResearchTrace,
@@ -376,7 +376,7 @@ class BaseAgent(abc.ABC):
             model_backend=backend_label,
             duration_seconds=duration_seconds,
             thinking_level=(
-                resolved_think if isinstance(self.model_client, LocalGemmaClient) else None
+                resolved_think if isinstance(self.model_client, LocalOllamaClient) else None
             ),
             temperature=temperature,
             complexity=complexity,
@@ -426,7 +426,7 @@ class BaseAgent(abc.ABC):
             prompt, system_instruction
         )
         # OWASP LLM02:2026 — scrub accidental secrets before sending prompts to remote cloud LLMs.
-        if not isinstance(self.model_client, LocalGemmaClient):
+        if not isinstance(self.model_client, LocalOllamaClient):
             final_prompt, _ = redact_secrets(final_prompt)
             final_system, _ = redact_secrets(final_system)
         resolved_think = resolve_thinking_level(
@@ -505,7 +505,7 @@ class BaseAgent(abc.ABC):
                 self.model_client,
                 final_prompt,
                 final_system,
-                think=resolved_think if isinstance(self.model_client, LocalGemmaClient) else None,
+                think=resolved_think if isinstance(self.model_client, LocalOllamaClient) else None,
                 temperature=temperature,
             )
 

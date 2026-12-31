@@ -18,7 +18,7 @@ from maca.evaluator import ComplexityEvaluator
 from maca.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.schemas import (
     QADiagnosisOutput,
     ReviewOutput,
@@ -117,11 +117,11 @@ class TestClientTemperatures(unittest.TestCase):
             sent_bodies.append(json.loads(req.data.decode("utf-8")))
             return _FakeHttpResponse(json.dumps({"response": "ok", "done": True}) + "\n")
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
 
-        with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=fake_open):
+        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
             config.OLLAMA_NUM_CTX = 8192
             client.generate("Prompt 1", "Sys", think=False)
 
@@ -147,11 +147,11 @@ class TestClientTemperatures(unittest.TestCase):
                 )
             return _FakeHttpResponse(json.dumps({"response": "ok", "done": True}) + "\n")
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:e4b-it-qat"
         client.url = "http://127.0.0.1:11434"
 
-        with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=fake_open):
+        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
             client.generate("Verify", "Sys", think=False, response_schema=VerificationOutput)
 
         self.assertEqual(sent_bodies[0]["options"]["temperature"], 0.1)

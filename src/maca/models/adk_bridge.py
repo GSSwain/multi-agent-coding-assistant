@@ -1,6 +1,6 @@
 """Google ADK 2 BaseLlm bridge for MACA structured input/output agents.
 
-Wraps MACA's model clients (``LocalGemmaClient``, ``GeminiClient``, ``ClaudeClient``,
+Wraps MACA's model clients (``LocalOllamaClient``, ``GeminiClient``, ``ClaudeClient``,
 and test mocks) behind ADK's ``BaseLlm`` so control and triage agents can use
 ADK ``Agent(input_schema=..., output_schema=...)`` backed by Pydantic v2 models
 while forwarding ``output_schema`` natively to:
@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.models.usage import extract_client_usage
 from maca.schemas import parse_json_model
 from maca.thinking_policy import ThinkingLevel
@@ -71,7 +71,7 @@ def invoke_client_generate(
 ) -> str:
     """Invoke a MACA model client, forwarding ``think``, ``response_schema``, and ``temperature`` when supported."""
     kwargs: dict[str, Any] = {}
-    if isinstance(client, LocalGemmaClient):
+    if isinstance(client, LocalOllamaClient):
         if think is not None:
             kwargs["think"] = think
         if response_schema is not None:

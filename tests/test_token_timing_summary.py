@@ -20,7 +20,7 @@ from maca.display import OrchestratorDisplay
 from maca.evaluator import ComplexityEvaluator
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.models.usage import ModelUsage
 from maca.rich_compat import Console
 from maca.telemetry import record_usage_on_current_span
@@ -83,7 +83,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
         config.OLLAMA_THINK = self.old_think
 
     def test_ollama_extracts_provider_token_counts_and_thinking_tokens(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         stream = _FakeStreamResponse(
             [
@@ -97,7 +97,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
                 },
             ]
         )
-        with mock.patch("maca.models.local_gemma.open_ollama_url", return_value=stream):
+        with mock.patch("maca.models.local_llm.open_ollama_url", return_value=stream):
             out = client.generate("Say hello", "System", think="medium")
 
         self.assertEqual(out, "Hello world")
@@ -110,7 +110,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
         self.assertEqual(client.last_usage.total_tokens, 165)
 
     def test_ollama_records_internal_thinking_timeout_retry_timing(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         calls = {"n": 0}
 
@@ -122,7 +122,7 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
                 [{"response": "ok", "done": True, "prompt_eval_count": 80, "eval_count": 12}]
             )
 
-        with mock.patch("maca.models.local_gemma.open_ollama_url", side_effect=fake_open):
+        with mock.patch("maca.models.local_llm.open_ollama_url", side_effect=fake_open):
             out = client.generate("Solve task", think="high")
 
         self.assertEqual(out, "ok")
@@ -136,10 +136,10 @@ class TestProviderTokenUsageExtraction(unittest.TestCase):
         self.assertGreaterEqual(retry["duration_seconds"], 0.0)
 
     def test_ollama_missing_provider_counts_marks_usage_as_estimated(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         stream = _FakeStreamResponse([{"response": "def greet(n): return n", "done": True}])
-        with mock.patch("maca.models.local_gemma.open_ollama_url", return_value=stream):
+        with mock.patch("maca.models.local_llm.open_ollama_url", return_value=stream):
             out = client.generate("Create greet.py", "Be concise")
         self.assertTrue(out)
         assert client.last_usage is not None
@@ -275,7 +275,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                 tc.record_model_call(
                     agent="Planner",
                     model="gemma4:12b-it-q4_K_M",
-                    provider="LocalGemmaClient",
+                    provider="LocalOllamaClient",
                     duration_seconds=4.5,
                     input_tokens=400,
                     output_tokens=150,
@@ -290,7 +290,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                         tc.record_model_call(
                             agent="Researcher",
                             model="gemma4:12b-it-q4_K_M",
-                            provider="LocalGemmaClient",
+                            provider="LocalOllamaClient",
                             duration_seconds=2.0,
                             input_tokens=300,
                             output_tokens=100,
@@ -302,7 +302,7 @@ class TestTaskContextRollupsPersistenceAndDisplay(unittest.TestCase):
                     tc.record_model_call(
                         agent="Reviewer",
                         model="gemma4:12b-it-q4_K_M",
-                        provider="LocalGemmaClient",
+                        provider="LocalOllamaClient",
                         duration_seconds=6.2,
                         input_tokens=900,
                         output_tokens=200,

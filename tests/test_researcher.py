@@ -14,7 +14,7 @@ from maca.agents.researcher import (
 )
 from maca.agents.reviewer import ReviewerAgent
 from maca.agents.spec import SpecAgent
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.permissions import (
     APPROVED_WEBSITES_ENV,
     PERMISSIONS_FILE_ENV,
@@ -193,7 +193,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 mock.patch.object(config, "RESEARCHER_MODE", "auto"),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
             ):
-                local_client = LocalGemmaClient()
+                local_client = LocalOllamaClient()
 
                 # 1. SpecAgent directly consults ResearcherAgent (point-to-point)
                 spec_agent = SpecAgent(local_client, repo_path=str(root))
@@ -354,7 +354,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
                 patch_fake_llm(),
                 mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False),
             ):
-                researcher = ResearcherAgent(LocalGemmaClient(), repo_path=tmp)
+                researcher = ResearcherAgent(LocalOllamaClient(), repo_path=tmp)
                 res = researcher.research(
                     query="Recommended Python version",
                     caller_agent="SpecWriter",
@@ -458,8 +458,8 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         class _NamedClaudeClient:
             model = "claude-sonnet-4-6"
 
-        gemma_client = LocalGemmaClient(model="gemma4:26b-a4b-it-q8_0")
-        qwen_client = LocalGemmaClient(model="qwen4:35b-a3b")
+        gemma_client = LocalOllamaClient(model="gemma4:26b-a4b-it-q8_0")
+        qwen_client = LocalOllamaClient(model="qwen4:35b-a3b")
 
         self.assertEqual(
             resolve_model_backend_and_name(gemma_client),
@@ -484,7 +484,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         rec_local = tc.record_model_call(
             agent="SpecCoder",
             model="gemma4:26b-a4b-it-q8_0",
-            provider="LocalGemmaClient",
+            provider="LocalOllamaClient",
             model_backend="local",
             duration_seconds=1.2,
         )
@@ -494,7 +494,7 @@ class TestPointToPointResearcherA2A(unittest.TestCase):
         rec_derived_local = tc.record_model_call(
             agent="Reviewer",
             model="qwen4:35b-a3b",
-            provider="LocalGemmaClient",
+            provider="LocalOllamaClient",
             duration_seconds=0.8,
         )
         self.assertEqual(rec_derived_local["model_backend"], "local")

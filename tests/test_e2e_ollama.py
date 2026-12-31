@@ -201,7 +201,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
         import urllib.error
 
         from maca import maca_config as config
-        from maca.models.local_gemma import LocalGemmaClient
+        from maca.models.local_llm import LocalOllamaClient
 
         captured_payloads = []
 
@@ -235,7 +235,7 @@ class TestOllamaE2EValidator(unittest.TestCase):
             mock.patch.object(config, "OLLAMA_THINK", False),
             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
         ):
-            client = LocalGemmaClient()
+            client = LocalOllamaClient()
             out = client.generate("hello")
 
         self.assertEqual(out, "ok-without-think")

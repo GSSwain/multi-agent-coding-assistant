@@ -6,7 +6,7 @@ from maca import maca_config as config
 from maca.evaluator import ComplexityEvaluator
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.orchestrator import Orchestrator
 from maca.test_runner import BuildTestResult
 
@@ -66,14 +66,14 @@ class BehaviorTests(unittest.TestCase):
                 client.generate("Create a utility module", "You are a coder")
 
     def test_local_gemma_client_logs_error_and_does_not_fallback_to_cli(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
 
         fake_http_error = OSError("Connection refused")
 
         with (
             mock.patch("urllib.request.urlopen", side_effect=fake_http_error),
             mock.patch("subprocess.run") as run_mock,
-            self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
+            self.assertLogs("maca.models.local_llm", level="ERROR") as logs,
             self.assertRaises(RuntimeError) as ctx,
         ):
             client.generate("hello", "You are a coder")

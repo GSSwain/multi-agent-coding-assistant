@@ -10,7 +10,7 @@ from maca import maca_config as config
 from maca.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from maca.agents.planner import PlannerAgent
 from maca.agents.qa import QAEngineerAgent
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.thinking_policy import (
     format_cli_think_flag,
     parse_thinking_level,
@@ -160,7 +160,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
             payloads.append(json.loads(req.data.decode("utf-8")))
             return _FakeHttpResponse({"response": "ok"})
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             client.generate("hello", think="low")
@@ -185,7 +185,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 )
             return _FakeHttpResponse({"response": "recovered"})
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             out = client.generate("hello", think="medium")
@@ -203,7 +203,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 raise TimeoutError("timed out")
             return _FakeHttpResponse({"response": "fast_recovery"})
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             out = client.generate("hello", think="medium")
@@ -239,7 +239,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 ]
             )
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             out = client.generate("greet", think="medium")
@@ -269,7 +269,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 return _SlowThinkingStream()
             return _FakeHttpResponse({"response": "stream_recovered"})
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             out = client.generate("fix bug", think="medium")
@@ -282,7 +282,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         def fake_urlopen(req, timeout=10):
             raise TimeoutError("timed out")
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with (
             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
@@ -305,7 +305,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
                 raise TimeoutError("timed out")
             return _FakeHttpResponse({"response": "ok"})
 
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         large_prompt = "x" * 60_000
         with (
@@ -319,12 +319,12 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         self.assertGreaterEqual(seen_timeouts[1], 600.0)
 
     def test_http_unreachable_logs_error_without_spawning_cli(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         with (
             mock.patch("urllib.request.urlopen", side_effect=OSError("http down")),
             mock.patch("subprocess.run") as run_mock,
-            self.assertLogs("maca.models.local_gemma", level="ERROR") as logs,
+            self.assertLogs("maca.models.local_llm", level="ERROR") as logs,
             self.assertRaises(RuntimeError) as ctx,
         ):
             client.generate("hello", think="low")
@@ -334,7 +334,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         self.assertTrue(any("Ollama is not running" in msg for msg in logs.output))
 
     def test_base_agent_forwards_role_and_phase_think_to_local_gemma(self):
-        client = LocalGemmaClient()
+        client = LocalOllamaClient()
         client.model = "gemma4:12b-it-q4_K_M"
         observed = []
 
@@ -359,7 +359,7 @@ class TestLocalGemmaPerCallThink(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = Path(tmpdir)
             tc = TaskContext(task="Demo", task_name="demo-trace", repo_path=str(repo))
-            client = LocalGemmaClient()
+            client = LocalOllamaClient()
             client.model = "gemma4:12b-it-q4_K_M"
 
             with mock.patch.object(client, "generate", return_value="ok"), bind_task_context(tc):

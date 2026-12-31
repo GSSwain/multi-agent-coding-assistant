@@ -12,7 +12,7 @@ from unittest import mock
 from maca import maca_config as config
 from maca.agents.spec import SpecAgent
 from maca.context import TaskContext
-from maca.models.local_gemma import _strip_ollama_cli_thinking
+from maca.models.local_llm import _strip_ollama_cli_thinking
 from maca.orchestrator import Orchestrator
 from maca.permissions import PERMISSIONS_FILE_ENV
 from maca.stages.coding import CodingStage

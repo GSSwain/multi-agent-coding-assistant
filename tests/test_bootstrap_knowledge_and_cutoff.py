@@ -37,7 +37,7 @@ from maca.model_knowledge import (
 )
 from maca.models.claude import ClaudeClient
 from maca.models.gemini import GeminiClient
-from maca.models.local_gemma import LocalGemmaClient
+from maca.models.local_llm import LocalOllamaClient
 from maca.orchestrator import Orchestrator
 from maca.research_trace import load_research_traces
 from maca.stages.common import (
@@ -873,7 +873,7 @@ class TestModelCutoffAndUniversalPropagation(unittest.TestCase):
     def test_model_clients_expose_knowledge_cutoff_and_env_override(self):
         with mock.patch.dict(os.environ, {MODEL_KNOWLEDGE_CUTOFF_ENV: "2025-01-15"}):
             with mock.patch.object(config, "MODEL_KNOWLEDGE_CUTOFF", "2025-01-15"):
-                self.assertEqual(LocalGemmaClient().get_knowledge_cutoff(), date(2025, 1, 15))
+                self.assertEqual(LocalOllamaClient().get_knowledge_cutoff(), date(2025, 1, 15))
                 self.assertEqual(GeminiClient().get_knowledge_cutoff(), date(2025, 1, 15))
                 self.assertEqual(ClaudeClient().get_knowledge_cutoff(), date(2025, 1, 15))
 

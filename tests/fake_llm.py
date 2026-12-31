@@ -601,13 +601,13 @@ def patch_fake_llm(
     with contextlib.ExitStack() as stack:
         stack.enter_context(
             mock.patch(
-                "maca.models.local_gemma.LocalGemmaClient.generate",
+                "maca.models.local_llm.LocalOllamaClient.generate",
                 new=_fake_generate("gemma"),
             )
         )
         stack.enter_context(
             mock.patch(
-                "maca.models.local_gemma.LocalGemmaClient.get_context_window",
+                "maca.models.local_llm.LocalOllamaClient.get_context_window",
                 new=_fake_get_context_window,
             )
         )
