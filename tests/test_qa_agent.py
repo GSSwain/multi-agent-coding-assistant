@@ -158,9 +158,9 @@ class TestIsolatedTestRunner(unittest.TestCase):
             ctx.state["spec"] = "Implement clamp"
             ctx.state["generated_files"] = {"math_utils.py": "def clamp(v, lo, hi): return v\n"}
             ctx.state["max_nudge_attempts"] = 10
-            ctx.state["verify_attempt"] = 2
+            ctx.state["verify_attempt"] = 1
             ctx.state["verify_last_sig"] = "AssertionError: assert -5 == -10"
-            ctx.state["verify_stagnant_count"] = 2
+            ctx.state["verify_stagnant_count"] = 1
 
             repeated_feedback = (
                 "NO - Automated unit tests FAILED:\nAssertionError: assert -5 == -10"
@@ -184,7 +184,40 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0].actions.route, "done")
             self.assertEqual(events[0].output["stage"], "verify_max_reached")
-            self.assertEqual(ctx.state["verify_stagnant_count"], 3)
+            self.assertEqual(ctx.state["verify_stagnant_count"], 2)
+
+            # Non-test verifier feedback keeps the 3-repeat threshold
+            non_test_ctx = SimpleNamespace(
+                state={
+                    "task": "Implement clamp",
+                    "task_name": "implement-clamp",
+                    "spec": "Implement clamp",
+                    "generated_files": {"math_utils.py": "def clamp(v, lo, hi): return v\n"},
+                    "max_nudge_attempts": 10,
+                    "verify_attempt": 1,
+                    "verify_last_sig": "NO - missing docstring",
+                    "verify_stagnant_count": 1,
+                    "verify_seen_sigs": {"NO - missing docstring": 1},
+                }
+            )
+            with (
+                mock.patch("swainiti.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "swainiti.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("swainiti.adk_workflow._save_task_context"),
+                mock.patch("swainiti.adk_workflow._sync_checkpoint"),
+                mock.patch("swainiti.adk_workflow._update_store"),
+                mock.patch("swainiti.adk_workflow._emit_stage_progress"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, "NO - missing docstring")
+                ):
+                    nudge_events = list(verify_completion_node._unwrapped_func(non_test_ctx))
+            self.assertEqual(nudge_events[0].actions.route, "nudge")
+            self.assertEqual(non_test_ctx.state["verify_stagnant_count"], 2)
 
     def test_failure_output_signature_ignores_ephemeral_sandbox_paths(self):
         from swainiti.adk_workflow import _failure_output_signature

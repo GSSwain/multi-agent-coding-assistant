@@ -1479,6 +1479,10 @@ def verify_completion_node(ctx: Context):
         _save_task_context(ctx, tc)
 
         stagnant_limit = 3
+        is_test_failure_feedback = not is_done and feedback.startswith(
+            "NO - Automated unit tests FAILED"
+        )
+        effective_stagnant_limit = 2 if is_test_failure_feedback else stagnant_limit
         feedback_sig = "" if is_done else _failure_output_signature(feedback)
         prev_sig = str(ctx.state.get("verify_last_sig") or "")
         stagnant_count = 0
@@ -1512,7 +1516,7 @@ def verify_completion_node(ctx: Context):
             ctx.state["verify_unchanged_files_count"] = 0
 
         hit_stagnant_limit = not is_done and (
-            stagnant_count >= stagnant_limit or seen_sig_count >= stagnant_limit
+            stagnant_count >= effective_stagnant_limit or seen_sig_count >= effective_stagnant_limit
         )
         hit_noop_limit = not is_done and unchanged_files_count >= 2
         if is_done or hit_stagnant_limit or hit_noop_limit or attempt >= max_attempts - 1:

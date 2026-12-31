@@ -225,6 +225,7 @@ jobs:
           OLLAMA_NUM_PREDICT: "2048"
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
           SWAINITI_RESEARCHER_MODE: "off"
+          SWAINITI_REVIEW_REBUTTAL_MAX_ROUNDS: "1"
         shell: bash
         run: |
           art_dir="$RUNNER_TEMP/nightly-artifacts-${SWAINITI_NIGHTLY_FAMILY}-${SWAINITI_NIGHTLY_SCENARIO}"
