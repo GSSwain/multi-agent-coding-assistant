@@ -7,8 +7,11 @@ Checks:
    every job) and forbids `permissions: write-all`.
 3. No `pull_request_target` workflow checks out untrusted PR head code
    (`github.event.pull_request.head`).
-4. `.github/ollama-version` exists and matches `^\\d+\\.\\d+\\.\\d+$`.
-5. On POSIX (Linux/macOS), all `local/scripts/*.sh` scripts pass `bash -n`.
+4. Only official/first-party GitHub Actions (owners in `ALLOWED_OFFICIAL_ACTION_OWNERS`)
+   or local `./` reusable workflows are referenced via `uses:`; unofficial third-party
+   and `docker://` actions are forbidden.
+5. `.github/ollama-version` exists and matches `^\\d+\\.\\d+\\.\\d+$`.
+6. On POSIX (Linux/macOS), all `local/scripts/*.sh` scripts pass `bash -n`.
 """
 
 from __future__ import annotations
@@ -29,6 +32,39 @@ UNTRUSTED_PR_HEAD_RE = re.compile(r"github\.event\.pull_request\.head\b")
 CHECKOUT_ACTION_RE = re.compile(r"^actions/checkout(?:@|$)", re.IGNORECASE)
 RUN_CHECKOUT_RE = re.compile(r"\bgit\s+(?:checkout|fetch|switch|pull)\b", re.IGNORECASE)
 VALID_PERMISSION_LEVELS = frozenset({"read", "write", "none"})
+ALLOWED_OFFICIAL_ACTION_OWNERS = frozenset(
+    {
+        "actions",
+        "github",
+        "astral-sh",
+        "pypa",
+    }
+)
+
+
+def _validate_uses_value(uses: Any, location: str) -> list[str]:
+    """Ensure `uses:` only references official/first-party actions or local `./` workflows."""
+    if not isinstance(uses, str) or not uses.strip():
+        return [f"{location}: invalid 'uses:' value {uses!r}"]
+
+    ref = uses.strip()
+    if ref.startswith("./"):
+        return []
+    if ref.lower().startswith("docker://"):
+        return [
+            f"{location}: forbidden third-party Docker action {ref!r}; "
+            "use an official action or a repository script under local/scripts/"
+        ]
+
+    owner = ref.split("/", 1)[0].strip().lower()
+    if "/" not in ref or owner not in ALLOWED_OFFICIAL_ACTION_OWNERS:
+        allowed = ", ".join(sorted(ALLOWED_OFFICIAL_ACTION_OWNERS))
+        return [
+            f"{location}: unofficial third-party action {ref!r} is not allowed "
+            f"(allowed owners: {allowed}, or local './' workflows); "
+            "replace with an official action or a script under local/scripts/"
+        ]
+    return []
 
 
 def _validate_permissions_value(value: Any, location: str) -> list[str]:
@@ -149,7 +185,25 @@ def check_workflow_file(path: Path) -> list[str]:
                         )
                     )
 
-    # 2. Unsafe pull_request_target checkout check.
+    # 2. Official-only actions check (job-level and step-level `uses:`).
+    if isinstance(jobs, dict):
+        for job_id, job_cfg in jobs.items():
+            if not isinstance(job_cfg, dict):
+                continue
+            if "uses" in job_cfg:
+                errors.extend(_validate_uses_value(job_cfg["uses"], f"{path} (job '{job_id}')"))
+            steps = job_cfg.get("steps")
+            if not isinstance(steps, list):
+                continue
+            for idx, step in enumerate(steps, start=1):
+                if not isinstance(step, dict) or "uses" not in step:
+                    continue
+                step_label = str(step.get("name") or f"step #{idx}")
+                errors.extend(
+                    _validate_uses_value(step["uses"], f"{path} (job '{job_id}', {step_label})")
+                )
+
+    # 3. Unsafe pull_request_target checkout check.
     triggers = _extract_triggers(data)
     if _has_pull_request_target_trigger(triggers) and isinstance(jobs, dict):
         for job_id, job_cfg in jobs.items():

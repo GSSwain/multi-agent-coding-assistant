@@ -56,18 +56,20 @@ jobs:
         run: printf '%s\n' "$OLLAMA_VERSION" > .github/ollama-version
       - name: Create or update version bump PR
         id: cpr
-        uses: peter-evans/create-pull-request@v7
-        with:
-          branch: automation/ollama-version-${{ needs.check_release.outputs.version }}
-          delete-branch: true
-          title: "Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}"
-          commit-message: "Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}"
-          body: |
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: main
+          PR_BRANCH: automation/ollama-version-${{ needs.check_release.outputs.version }}
+          PR_TITLE: Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}
+          PR_COMMIT_MESSAGE: Bump pinned Ollama version to ${{ needs.check_release.outputs.version }}
+          PR_BODY: |
             Updates the shared Ollama version pin used by CI and local setup scripts.
 
             The updater dispatches the Linux, macOS, and Windows CI workflows against this branch. It will squash-merge this PR only after all three workflows pass.
 
             Release: https://github.com/ollama/ollama/releases/tag/v${{ needs.check_release.outputs.version }}
+        run: ./local/scripts/create_or_update_pr.sh
 
   validate_and_merge:
     needs: [check_release, create_version_pr]
