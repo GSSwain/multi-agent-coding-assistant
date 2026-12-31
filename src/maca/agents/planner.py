@@ -25,7 +25,11 @@ class PlannerAgent(BaseAgent):
             "- Identify the target programming language, framework, versions, and build tools from the task and any [Technology & Build Context].\n"
             "- Plan COMPLETE, buildable project scaffolding including build configurations, wrapper scripts (when applicable), entrypoints, and tests.\n"
             "- Strictly follow any [Version-Specific Reference Examples] supplied in the prompt.\n"
-            "- NEVER default to Python (.py) unless Python is explicitly requested or the task is completely language-agnostic."
+            "- NEVER default to Python (.py) unless Python is explicitly requested or the task is completely language-agnostic.\n\n"
+            "BROWNFIELD CONTRACT & REQUIREMENT FIDELITY:\n"
+            "- Strictly honor all [Clarified Functional Requirements & Contracts] supplied in the prompt.\n"
+            "- When modifying an existing repository, preserve existing public function/method signatures, "
+            "return types, rounding/precision behavior, exports, and conventions unless explicitly asked to change them."
         )
         return self._append_tech_skills(
             base,

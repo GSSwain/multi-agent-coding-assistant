@@ -514,7 +514,25 @@ def clarify_node(ctx: Context):
                 )
                 explore_att.status = "completed"
 
-        if bootstrap_config or tc.tech_context or brownfield_loc:
+        with (
+            tc.track_stage("stage_1_planning"),
+            tc.track_attempt(
+                "requirements_clarify",
+                1,
+                workflow_stage="stage_1_planning",
+                agent="Clarifier",
+            ) as req_att,
+            bind_task_context(tc),
+        ):
+            rt.planning_stage.clarify_functional_requirements(
+                tc.task,
+                tc,
+                client=client,
+                interactive=bool(ctx.state.get("interactive", True)),
+            )
+            req_att.status = "completed"
+
+        if bootstrap_config or tc.tech_context or brownfield_loc or tc.clarified_requirements:
             _update_store(
                 rt,
                 ctx.state.get("task_id"),
@@ -522,6 +540,7 @@ def clarify_node(ctx: Context):
                 bootstrap_config=bootstrap_config or None,
                 tech_context=tc.tech_context,
                 brownfield_localization=brownfield_loc or None,
+                clarified_requirements=tc.clarified_requirements or None,
                 model_coverage=tc.model_coverage,
                 version_examples=tc.version_examples,
             )

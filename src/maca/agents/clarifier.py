@@ -9,7 +9,7 @@ from maca.agents.base import BaseAgent, apply_grounding_policy
 from maca.agents.research_registry import _extract_json_block
 from maca.clarifier import FrameworkBootstrapClarifier
 from maca.knowledge_store import normalize_tech_key
-from maca.todo import write_todo_file
+from maca.todo import read_todo_file, write_todo_file
 
 _RUNTIME_CANDIDATES = (
     "java",
@@ -627,3 +627,241 @@ class ClarifierAgent(BaseAgent):
             f"{items}\n"
         )
         write_todo_file(self.repo_path, task_name, "clarifier", todo_text)
+
+    def _build_requirements_system_instruction(self) -> str:
+        return apply_grounding_policy(
+            "You are a lightweight Functional Requirements & Architecture Clarifier Agent in a "
+            "multi-agent coding system.\n"
+            "Your job is to inspect the user task and any provided existing repository context or "
+            "code excerpts to detect ONLY genuine functional or behavioral ambiguities that could "
+            "cause mismatches between implementation and automated QA tests.\n\n"
+            "WHAT TO CHECK:\n"
+            "- Precision and rounding rules (e.g., preserving existing `round(..., 2)` or `Decimal`)\n"
+            "- Boundary conditions (inclusive vs. exclusive thresholds, empty/zero/negative/null handling)\n"
+            "- Invalid-input error handling (exception type, HTTP status code, fallback value)\n"
+            "- Out-of-scope modules or public contract changes (function signatures, return types, exports)\n\n"
+            "INSTRUCTIONS:\n"
+            "1. If the prompt and existing code contracts are already unambiguous, return:\n"
+            '   {"ambiguous": false, "questions": [], "assumptions": [], "preserved_contracts": [...]}\n'
+            "   Do NOT invent unnecessary questions.\n"
+            "2. If genuine ambiguities exist, formulate AT MOST 3 (1 to 3) concise, high-signal "
+            "multiple-choice questions. For each question, provide 2 to 3 concrete choices and mark "
+            "the safest default grounded in existing repository contracts with '(Recommended)'.\n"
+            "3. Record observed existing code contracts that downstream agents MUST preserve "
+            "(e.g., return types, rounding/precision, signatures, exports) in 'preserved_contracts'.\n"
+            "4. Record any explicit non-question assumptions in 'assumptions'.\n"
+            "5. Use lowercase snake_case for all question keys.\n\n"
+            "RESPONSE FORMAT:\n"
+            "Respond ONLY with a valid JSON object matching this schema:\n"
+            "{\n"
+            '  "ambiguous": true,\n'
+            '  "questions": [\n'
+            "    {\n"
+            '      "key": "rounding_policy",\n'
+            '      "question": "Short question text",\n'
+            '      "choices": ["Safe repo-grounded option (Recommended)", "Alternative option"],\n'
+            '      "default": "Safe repo-grounded option"\n'
+            "    }\n"
+            "  ],\n"
+            '  "assumptions": ["Concise assumption"],\n'
+            '  "preserved_contracts": ["Existing function signature or rounding contract to preserve"]\n'
+            "}\n"
+            "Do NOT include markdown prose outside the JSON."
+        )
+
+    def _build_requirements_prompt(
+        self,
+        task_description: str,
+        existing_tech_context: Optional[Dict[str, Any]] = None,
+        brownfield_localization: Optional[Dict[str, Any]] = None,
+        code_excerpts: str = "",
+    ) -> str:
+        is_brownfield = bool(
+            (existing_tech_context and existing_tech_context.get("is_greenfield") is False)
+            or brownfield_localization
+        )
+        mode = "brownfield" if is_brownfield else "greenfield"
+        sections = [f"User Task: {task_description}", f"Repository Mode: {mode}"]
+
+        if isinstance(existing_tech_context, dict) and existing_tech_context:
+            stack_parts = [
+                f"{k}={existing_tech_context[k]}"
+                for k in ("language", "language_version", "framework", "framework_version")
+                if existing_tech_context.get(k)
+            ]
+            if stack_parts:
+                sections.append("Detected Stack: " + ", ".join(stack_parts))
+
+        if isinstance(brownfield_localization, dict) and brownfield_localization:
+            targets = list(brownfield_localization.get("target_files") or [])[:6]
+            refs = list(brownfield_localization.get("reference_files") or [])[:6]
+            conventions = list(brownfield_localization.get("conventions_observed") or [])[:6]
+            loc_lines = []
+            if targets:
+                loc_lines.append("Target Files: " + ", ".join(str(p) for p in targets))
+            if refs:
+                loc_lines.append("Reference Files: " + ", ".join(str(p) for p in refs))
+            if conventions:
+                loc_lines.append("Observed Conventions: " + "; ".join(str(c) for c in conventions))
+            if loc_lines:
+                sections.append("Brownfield Localization:\n" + "\n".join(loc_lines))
+
+        if code_excerpts and code_excerpts.strip():
+            sections.append("Relevant Code Excerpts:\n" + code_excerpts.strip())
+
+        sections.append(
+            "Check for genuine functional ambiguities (precision/rounding, boundary conditions, "
+            "invalid-input handling, out-of-scope modules/contracts). Output strictly valid JSON."
+        )
+        return "\n\n".join(sections)
+
+    def _record_requirements_todo(
+        self,
+        task_name: str,
+        payload: Dict[str, Any],
+    ) -> None:
+        lines: List[str] = [
+            f"- [x] Checked functional requirements ({payload.get('mode', 'general')} mode)"
+        ]
+        for item in payload.get("resolved_requirements") or []:
+            source_label = "user" if item.get("source") == "user" else "default"
+            lines.append(
+                f"- [x] {item.get('key', 'requirement')}: {item.get('decision', '')} ({source_label})"
+            )
+        for assumption in payload.get("assumptions") or []:
+            lines.append(f"- [x] Assumption: {assumption}")
+        for contract in payload.get("preserved_contracts") or []:
+            lines.append(f"- [x] Preserve contract: {contract}")
+        section = "\n".join(lines) + "\n"
+
+        existing = read_todo_file(self.repo_path, task_name, "clarifier")
+        if existing and existing.strip():
+            combined = existing.rstrip() + "\n" + section
+        else:
+            combined = f"# Todo Progress for task: {task_name} (clarifier)\n{section}"
+        write_todo_file(self.repo_path, task_name, "clarifier", combined)
+
+    def clarify_requirements(
+        self,
+        task_description: str,
+        *,
+        prompt_ask_fn: Optional[Callable[..., str]] = None,
+        interactive: bool = True,
+        task_name: Optional[str] = None,
+        existing_tech_context: Optional[Dict[str, Any]] = None,
+        brownfield_localization: Optional[Dict[str, Any]] = None,
+        code_excerpts: str = "",
+    ) -> Dict[str, Any]:
+        """Run a concise functional requirements & contract ambiguity check (0–3 questions)."""
+        if not (task_description or "").strip():
+            return {}
+
+        is_brownfield = bool(
+            (existing_tech_context and existing_tech_context.get("is_greenfield") is False)
+            or brownfield_localization
+        )
+        mode = "brownfield" if is_brownfield else "greenfield"
+
+        self._record_agent_run()
+        system_instruction = self._build_requirements_system_instruction()
+        prompt = self._build_requirements_prompt(
+            task_description,
+            existing_tech_context=existing_tech_context,
+            brownfield_localization=brownfield_localization,
+            code_excerpts=code_excerpts,
+        )
+        try:
+            raw_response = self._generate(
+                prompt,
+                system_instruction,
+                phase="requirements_clarify",
+            )
+            parsed = _extract_json_block(raw_response, expect_list=False)
+        except Exception:
+            return {}
+
+        expected_keys = ("ambiguous", "questions", "assumptions", "preserved_contracts")
+        if not isinstance(parsed, dict) or not any(k in parsed for k in expected_keys):
+            return {}
+
+        assumptions = [str(a).strip() for a in (parsed.get("assumptions") or []) if str(a).strip()]
+        preserved_contracts = [
+            str(c).strip() for c in (parsed.get("preserved_contracts") or []) if str(c).strip()
+        ]
+        raw_questions = [q for q in (parsed.get("questions") or []) if isinstance(q, dict)][:3]
+        ambiguous = bool(parsed.get("ambiguous")) and bool(raw_questions)
+
+        if not ambiguous:
+            if not assumptions and not preserved_contracts:
+                return {}
+            result: Dict[str, Any] = {
+                "mode": mode,
+                "ambiguous": False,
+                "resolved_requirements": [],
+                "assumptions": assumptions,
+                "preserved_contracts": preserved_contracts,
+            }
+            if task_name:
+                self._record_requirements_todo(task_name, result)
+            return result
+
+        resolved: List[Dict[str, str]] = []
+        for idx, q in enumerate(raw_questions, start=1):
+            raw_key = str(q.get("key") or f"requirement_{idx}")
+            norm_key = self._normalize_key(raw_key)
+            q_text = str(q.get("question") or norm_key.replace("_", " ").title()).strip()
+            raw_choices = [str(c).strip() for c in (q.get("choices") or []) if str(c).strip()]
+            default_raw = str(q.get("default") or (raw_choices[0] if raw_choices else "")).strip()
+            clean_default = self._clean_choice_value(default_raw)
+
+            decision = clean_default
+            source = "default"
+            if interactive and callable(prompt_ask_fn):
+                if raw_choices:
+                    formatted_choices = [
+                        f"{i + 1}: {self._clean_choice_value(c)}" for i, c in enumerate(raw_choices)
+                    ]
+                    prompt_label = (
+                        f"\n[bold cyan]{q_text}[/bold cyan] ({', '.join(formatted_choices)})"
+                    )
+                else:
+                    prompt_label = f"\n[bold cyan]{q_text}[/bold cyan]"
+                try:
+                    ans = prompt_ask_fn(
+                        prompt_label,
+                        choices=None,
+                        default=clean_default,
+                    )
+                    ans_str = str(ans or "").strip()
+                    if ans_str:
+                        if raw_choices and ans_str in [str(i + 1) for i in range(len(raw_choices))]:
+                            decision = self._clean_choice_value(raw_choices[int(ans_str) - 1])
+                        else:
+                            decision = self._clean_choice_value(ans_str)
+                        source = "user"
+                except (KeyboardInterrupt, EOFError):
+                    raise
+                except Exception:
+                    decision = clean_default
+                    source = "default"
+
+            if decision:
+                resolved.append(
+                    {
+                        "key": norm_key,
+                        "question": q_text,
+                        "decision": decision,
+                        "source": source,
+                    }
+                )
+
+        result = {
+            "mode": mode,
+            "ambiguous": True,
+            "resolved_requirements": resolved,
+            "assumptions": assumptions,
+            "preserved_contracts": preserved_contracts,
+        }
+        if task_name:
+            self._record_requirements_todo(task_name, result)
+        return result

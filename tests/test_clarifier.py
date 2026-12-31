@@ -327,5 +327,254 @@ class TestClarifierAgent(unittest.TestCase):
         self.assertEqual(result["database"], "SQLite")
 
 
+class TestFunctionalRequirementsClarifier(unittest.TestCase):
+    def test_brownfield_ambiguity_interactive_caps_questions_and_captures_contracts(self):
+        mock_client = MagicMock()
+        mock_client.generate.return_value = """{
+            "ambiguous": true,
+            "questions": [
+                {
+                    "key": "rounding_policy",
+                    "question": "Preserve 2-decimal rounding for invoice discounts?",
+                    "choices": ["round(..., 2) (Recommended)", "Unrounded float"],
+                    "default": "round(..., 2)"
+                },
+                {
+                    "key": "threshold_bound",
+                    "question": "Is the $100 discount threshold inclusive?",
+                    "choices": ["Inclusive >= 100 (Recommended)", "Exclusive > 100"],
+                    "default": "Inclusive >= 100"
+                },
+                {
+                    "key": "invalid_input",
+                    "question": "How should non-numeric amounts be handled?",
+                    "choices": ["Raise ValueError (Recommended)", "Return 0.0"],
+                    "default": "Raise ValueError"
+                },
+                {
+                    "key": "extra_ignored_question",
+                    "question": "Should this fourth question be dropped?",
+                    "choices": ["Yes", "No"],
+                    "default": "Yes"
+                }
+            ],
+            "assumptions": ["Discounts cannot make total negative."],
+            "preserved_contracts": ["calculate_total(items) -> float rounded to 2 decimals"]
+        }"""
+        answers = iter(["1", "Exclusive > 100", ""])
+        prompts_seen = []
+
+        def fake_ask(label, **_kw):
+            prompts_seen.append(label)
+            return next(answers)
+
+        agent = ClarifierAgent(mock_client)
+        result = agent.clarify_requirements(
+            "Add bulk discount to invoice calculation",
+            prompt_ask_fn=fake_ask,
+            interactive=True,
+            existing_tech_context={"is_greenfield": False, "language": "Python"},
+            brownfield_localization={"target_files": ["billing/invoice.py"]},
+            code_excerpts="def calculate_total(items): return round(sum(items), 2)",
+        )
+
+        self.assertEqual(len(prompts_seen), 3)
+        self.assertEqual(result["mode"], "brownfield")
+        self.assertTrue(result["ambiguous"])
+        resolved = result["resolved_requirements"]
+        self.assertEqual(len(resolved), 3)
+        self.assertEqual(resolved[0]["key"], "rounding_policy")
+        self.assertEqual(resolved[0]["decision"], "round(..., 2)")
+        self.assertEqual(resolved[0]["source"], "user")
+        self.assertEqual(resolved[1]["decision"], "Exclusive > 100")
+        self.assertEqual(resolved[1]["source"], "user")
+        self.assertEqual(resolved[2]["decision"], "Raise ValueError")
+        self.assertEqual(resolved[2]["source"], "default")
+        self.assertEqual(result["assumptions"], ["Discounts cannot make total negative."])
+        self.assertEqual(
+            result["preserved_contracts"],
+            ["calculate_total(items) -> float rounded to 2 decimals"],
+        )
+
+    def test_auto_skip_on_unambiguous_prompts_brownfield_and_greenfield(self):
+        prompt_mock = MagicMock(side_effect=AssertionError("Should not prompt"))
+        mock_client = MagicMock()
+
+        # Fully empty unambiguous greenfield response -> {}
+        mock_client.generate.return_value = (
+            '{"ambiguous": false, "questions": [], "assumptions": [], "preserved_contracts": []}'
+        )
+        agent = ClarifierAgent(mock_client)
+        self.assertEqual(
+            agent.clarify_requirements(
+                "Rename variable foo to bar",
+                prompt_ask_fn=prompt_mock,
+                interactive=True,
+            ),
+            {},
+        )
+        prompt_mock.assert_not_called()
+
+        # Unambiguous brownfield with preserved contract -> returned without prompting
+        mock_client.generate.return_value = """{
+            "ambiguous": false,
+            "questions": [],
+            "assumptions": ["Keep existing CLI exit codes."],
+            "preserved_contracts": ["run(argv) -> int"]
+        }"""
+        res = agent.clarify_requirements(
+            "Add --verbose flag",
+            prompt_ask_fn=prompt_mock,
+            interactive=True,
+            existing_tech_context={"is_greenfield": False, "language": "Python"},
+        )
+        prompt_mock.assert_not_called()
+        self.assertFalse(res["ambiguous"])
+        self.assertEqual(res["resolved_requirements"], [])
+        self.assertEqual(res["preserved_contracts"], ["run(argv) -> int"])
+
+    def test_headless_defaults_persist_in_task_context_and_propagate_to_roles(self):
+        import tempfile
+
+        from maca.context import TaskContext
+        from maca.stages.common import (
+            build_verify_task_description,
+            format_bootstrap_task_description,
+        )
+        from maca.todo import read_todo_file, write_todo_file
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            task_name = "invoice-discount"
+            write_todo_file(
+                tmpdir,
+                task_name,
+                "clarifier",
+                f"# Todo Progress for task: {task_name} (clarifier)\n- [x] Existing bootstrap note\n",
+            )
+            mock_client = MagicMock()
+            mock_client.generate.return_value = """{
+                "ambiguous": true,
+                "questions": [
+                    {
+                        "key": "precision",
+                        "question": "Decimal precision?",
+                        "choices": ["2 decimals (Recommended)", "4 decimals"],
+                        "default": "2 decimals"
+                    }
+                ],
+                "assumptions": ["Negative amounts rejected."],
+                "preserved_contracts": ["invoice_total() -> Decimal"]
+            }"""
+            agent = ClarifierAgent(mock_client, repo_path=tmpdir)
+            prompt_mock = MagicMock(side_effect=AssertionError("Must not prompt headless"))
+            res = agent.clarify_requirements(
+                "Add discount calculation",
+                prompt_ask_fn=prompt_mock,
+                interactive=False,
+                task_name=task_name,
+                existing_tech_context={"is_greenfield": False, "language": "Python"},
+            )
+            prompt_mock.assert_not_called()
+            self.assertEqual(res["resolved_requirements"][0]["source"], "default")
+            self.assertEqual(res["resolved_requirements"][0]["decision"], "2 decimals")
+
+            todo_text = read_todo_file(tmpdir, task_name, "clarifier")
+            assert todo_text is not None
+            self.assertIn("Existing bootstrap note", todo_text)
+            self.assertIn("precision: 2 decimals (default)", todo_text)
+            self.assertIn("Preserve contract: invoice_total() -> Decimal", todo_text)
+
+            tc = TaskContext(
+                task="Add discount calculation",
+                task_name=task_name,
+                repo_path=tmpdir,
+                clarified_requirements=res,
+            )
+            reloaded = TaskContext.from_dict(tc.to_dict())
+            self.assertEqual(reloaded.clarified_requirements, res)
+            self.assertIn("Clarified Requirements:", reloaded.format_summary())
+
+            for role in ("plan", "spec", "code", "tests", "verify"):
+                formatted = format_bootstrap_task_description(
+                    reloaded.task,
+                    reloaded.bootstrap_config,
+                    task_context=reloaded,
+                    role=role,
+                )
+                self.assertIn("[Clarified Functional Requirements & Contracts]:", formatted)
+                self.assertIn("2 decimals [default assumption]", formatted)
+                self.assertIn("invoice_total() -> Decimal", formatted)
+
+            verify_prompt = build_verify_task_description(reloaded, reloaded.task)
+            self.assertIn("[Clarified Functional Requirements & Contracts]:", verify_prompt)
+
+    def test_invalid_json_returns_empty_dict(self):
+        mock_client = MagicMock()
+        mock_client.generate.return_value = "Not valid JSON"
+        agent = ClarifierAgent(mock_client)
+        self.assertEqual(
+            agent.clarify_requirements("Update helper", interactive=False),
+            {},
+        )
+
+    def test_planning_stage_passes_brownfield_excerpts_and_stores_requirements(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from maca.context import TaskContext
+        from maca.stages.planning import PlanningStage
+        from maca.workspace import WorkspaceManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "billing.py").write_text(
+                "def calculate_total(items):\n    return round(sum(items), 2)\n",
+                encoding="utf-8",
+            )
+            orch = MagicMock()
+            orch.repo_path = tmpdir
+            orch.allowed_directory = "."
+            orch.workspace = WorkspaceManager(tmpdir)
+            client = MagicMock()
+            client.generate.return_value = """{
+                "ambiguous": false,
+                "questions": [],
+                "assumptions": ["Keep 2-decimal rounding."],
+                "preserved_contracts": ["calculate_total(items) -> float"]
+            }"""
+            ctx = TaskContext(
+                task="Add discount",
+                task_name="add-discount",
+                repo_path=tmpdir,
+                tech_context={"is_greenfield": False, "language": "Python"},
+                brownfield_localization={"target_files": ["billing.py"]},
+            )
+            stage = PlanningStage(orch)
+            with mock.patch("maca.orchestrator.ClarifierAgent", ClarifierAgent):
+                result = stage.clarify_functional_requirements(
+                    ctx.task, ctx, client=client, interactive=False
+                )
+
+            self.assertEqual(result["preserved_contracts"], ["calculate_total(items) -> float"])
+            self.assertEqual(ctx.clarified_requirements, result)
+            sent_prompt = client.generate.call_args.args[0]
+            self.assertIn("round(sum(items), 2)", sent_prompt)
+
+    def test_downstream_agents_include_brownfield_contract_preservation_rules(self):
+        from maca.agents.coder import SimpleCoderAgent, SpecCoderAgent
+        from maca.agents.planner import PlannerAgent
+        from maca.agents.spec import SpecAgent
+
+        dummy_client = MagicMock()
+        planner_sys = PlannerAgent(dummy_client)._build_system_instruction()
+        spec_sys = SpecAgent(dummy_client)._build_system_instruction()
+        simple_coder_sys = SimpleCoderAgent("SimpleCoder", dummy_client)._build_system_instruction()
+        spec_coder_sys = SpecCoderAgent("SpecCoder", dummy_client)._build_system_instruction()
+
+        for text in (planner_sys, spec_sys, simple_coder_sys, spec_coder_sys):
+            self.assertIn("[Clarified Functional Requirements & Contracts]", text)
+            self.assertIn("rounding/precision", text)
+
+
 if __name__ == "__main__":
     unittest.main()

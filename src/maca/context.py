@@ -122,6 +122,7 @@ class TaskContext:
     bootstrap_config: Dict[str, str] = field(default_factory=dict)
     tech_context: Dict[str, Any] = field(default_factory=dict)
     brownfield_localization: Dict[str, Any] = field(default_factory=dict)
+    clarified_requirements: Dict[str, Any] = field(default_factory=dict)
     model_coverage: Dict[str, Any] = field(default_factory=dict)
     version_examples: Dict[str, str] = field(default_factory=dict)
     subtask_executions: List[Dict[str, Any]] = field(default_factory=list)
@@ -708,6 +709,7 @@ class TaskContext:
             "bootstrap_config": self.bootstrap_config,
             "tech_context": self.tech_context,
             "brownfield_localization": self.brownfield_localization,
+            "clarified_requirements": self.clarified_requirements,
             "model_coverage": self.model_coverage,
             "version_examples": self.version_examples,
             "subtask_executions": self.subtask_executions,
@@ -760,6 +762,7 @@ class TaskContext:
             bootstrap_config=data.get("bootstrap_config", {}),
             tech_context=dict(data.get("tech_context") or {}),
             brownfield_localization=dict(data.get("brownfield_localization") or {}),
+            clarified_requirements=dict(data.get("clarified_requirements") or {}),
             model_coverage=dict(data.get("model_coverage") or {}),
             version_examples=dict(data.get("version_examples") or {}),
             subtask_executions=list(data.get("subtask_executions") or []),
@@ -798,6 +801,15 @@ class TaskContext:
             cfg_parts = [f"{k}={v}" for k, v in self.bootstrap_config.items() if v]
             if cfg_parts:
                 lines.append("Bootstrap Config: " + ", ".join(cfg_parts))
+        if self.clarified_requirements:
+            req_count = len(self.clarified_requirements.get("resolved_requirements") or [])
+            assump_count = len(self.clarified_requirements.get("assumptions") or [])
+            contract_count = len(self.clarified_requirements.get("preserved_contracts") or [])
+            if req_count or assump_count or contract_count:
+                lines.append(
+                    f"Clarified Requirements: {req_count} decision(s), "
+                    f"{assump_count} assumption(s), {contract_count} preserved contract(s)"
+                )
         if self.model_coverage:
             lines.append(
                 f"Model Coverage: {self.model_coverage.get('model_id', 'unknown')} "

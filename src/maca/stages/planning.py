@@ -484,6 +484,69 @@ class PlanningStage:
         )
         return localization
 
+    def clarify_functional_requirements(
+        self,
+        task_description: str,
+        task_context: TaskContext,
+        *,
+        client: Any = None,
+        interactive: bool = True,
+    ) -> Dict[str, Any]:
+        """Run a lightweight functional requirements & contract ambiguity check."""
+        clarifier_cls = _get_orch_attr("ClarifierAgent", ClarifierAgent)
+        if _is_mock(clarifier_cls):
+            return {}
+
+        clarifier_client = self._resolve_clarifier_client(client)
+        clarifier_agent = clarifier_cls(clarifier_client, repo_path=self.orch.repo_path)
+        if _is_mock(clarifier_agent) or not hasattr(clarifier_agent, "clarify_requirements"):
+            return {}
+
+        code_excerpts = ""
+        if (
+            task_context.brownfield_localization
+            and not _is_mock(self.orch.workspace)
+            and not _is_mock(self.orch.workspace.read_file)
+        ):
+            code_excerpts = format_localization_context(
+                task_context.brownfield_localization,
+                workspace=self.orch.workspace,
+                include_excerpts=True,
+                max_excerpt_chars=2400,
+            )
+
+        prompt_cls = _get_orch_attr("Prompt", Prompt)
+        prompt_ask_fn = getattr(prompt_cls, "ask", None) if interactive else None
+        result = clarifier_agent.clarify_requirements(
+            task_description=task_description,
+            prompt_ask_fn=prompt_ask_fn,
+            interactive=interactive,
+            task_name=task_context.task_name,
+            existing_tech_context=task_context.tech_context or None,
+            brownfield_localization=task_context.brownfield_localization or None,
+            code_excerpts=code_excerpts,
+        )
+        if not isinstance(result, dict) or not result:
+            return {}
+
+        task_context.clarified_requirements = result
+        req_count = len(result.get("resolved_requirements") or [])
+        assump_count = len(result.get("assumptions") or [])
+        contract_count = len(result.get("preserved_contracts") or [])
+        record_step_progress(
+            self.orch,
+            task_context,
+            "requirements_clarifier",
+            "requirements_clarification",
+            "COMPLETED",
+            (
+                f"Recorded {req_count} requirement decision(s), "
+                f"{assump_count} assumption(s), and {contract_count} preserved contract(s)"
+            ),
+            details=result,
+        )
+        return result
+
     def _get_effective_task_description(
         self, task_description: str, task_context: TaskContext, *, role: str = "general"
     ) -> str:

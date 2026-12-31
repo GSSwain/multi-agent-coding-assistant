@@ -302,6 +302,16 @@ def generate_fake_response(provider: str, prompt: str, system_instruction: str =
         level = ComplexityEvaluator._heuristic_evaluate(ComplexityEvaluator(), task_text)
         return json.dumps({"complexity": level, "reason": "Deterministic fake classification."})
 
+    if "functional requirements & architecture clarifier agent" in sys_lower:
+        return json.dumps(
+            {
+                "ambiguous": False,
+                "questions": [],
+                "assumptions": [],
+                "preserved_contracts": [],
+            }
+        )
+
     if "clarifier" in sys_lower:
         return _generate_fake_clarifier_json(prompt)
 
