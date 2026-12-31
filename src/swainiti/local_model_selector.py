@@ -494,7 +494,22 @@ def _detect_sysctl_memory_bytes() -> Optional[int]:
 
 
 def detect_total_memory_gb() -> Optional[float]:
-    """Detect total system physical memory in GiB across Windows, Linux, and Unix."""
+    """Detect total system physical memory in GiB across Windows, Linux, and Unix.
+
+    Honors ``SWAINITI_HOST_MEMORY_GB`` when provided (for example by
+    ``swainiti-docker-devcontainer.{sh,ps1}`` / ``swainiti-docker-host.{sh,ps1}``
+    when containerized Swainiti connects to host Ollama so the Linux container VM's RAM cap
+    does not mask the host machine's real memory).
+    """
+    raw_override = os.environ.get("SWAINITI_HOST_MEMORY_GB", "").strip()
+    if raw_override:
+        try:
+            parsed = float(raw_override)
+            if parsed > 0:
+                return round(parsed, 2)
+        except ValueError:
+            pass
+
     mem_bytes: Optional[int] = None
     if os.name == "nt" or sys.platform == "win32":
         mem_bytes = _detect_windows_memory_bytes()
