@@ -30,7 +30,9 @@ def _instantiate_local_client(family_override: Optional[str] = None) -> LocalOll
         if current_model and resolve_local_model_profile(current_model).family == fam:
             return LocalOllamaClient(model=current_model)
         selection = select_local_model(family=fam)
-        if selection.supported and selection.model:
+        if not selection.supported:
+            raise RuntimeError(selection.reason)
+        if selection.model:
             return LocalOllamaClient(model=selection.model)
     return LocalOllamaClient()
 

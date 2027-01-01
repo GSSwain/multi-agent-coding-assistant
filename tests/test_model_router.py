@@ -94,6 +94,16 @@ class TestModelRouter(unittest.TestCase):
                     self.assertEqual(client.model, expected_tag)
                     self.assertEqual(name, format_local_model_label(expected_tag))
 
+    def test_override_unsupported_family_ram_raises_instead_of_falling_back_to_gemma(self):
+        with (
+            mock.patch.object(config, "OLLAMA_MODEL", "gemma4:12b-it-q4_K_M"),
+            mock.patch("swainiti.local_model_selector.detect_total_memory_gb", return_value=12.0),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            ModelRouter.select_model("SIMPLE", model_override="gpt-oss")
+        self.assertIn("gpt-oss", str(ctx.exception))
+        self.assertIn("16 GB", str(ctx.exception))
+
     def test_simple_defaults_to_local(self):
         name, client = ModelRouter.select_model("SIMPLE")
         self.assertEqual(name, format_local_model_label(client.model))
