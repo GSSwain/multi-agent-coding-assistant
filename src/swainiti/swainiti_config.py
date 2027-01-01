@@ -4,6 +4,7 @@ from typing import Any, Optional, Tuple
 
 from swainiti.local_model_selector import (
     OS_HEADROOM_GB,
+    SUPPORTED_LOCAL_FAMILIES,
     LocalModelSelection,
     load_local_model_config,
     select_local_model,
@@ -374,7 +375,7 @@ def validate_config(complexity, selected_agent=None):
                         (e.g. "GEMINI", "CLAUDE"). If None, falls back to
                         legacy behaviour of requiring Gemini for non-SIMPLE tasks.
     """
-    local_agents = {"LOCAL", "GEMMA", "QWEN", "PHI"}
+    local_agents = {"LOCAL"} | {fam.upper() for fam in SUPPORTED_LOCAL_FAMILIES if fam != "auto"}
     if complexity == "SIMPLE" or (
         isinstance(selected_agent, str)
         and (selected_agent.upper() in local_agents or selected_agent.upper().startswith("LOCAL"))

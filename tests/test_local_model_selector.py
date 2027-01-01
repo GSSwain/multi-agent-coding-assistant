@@ -772,6 +772,395 @@ class TestMultiFamilyLocalModelAbstraction(unittest.TestCase):
         )
         self.assertFalse(legacy_path.exists())
 
+    def test_new_five_families_ram_tiers_and_bounds(self):
+        from swainiti.local_model_selector import (
+            MODEL_DEEPSEEK_R1_1_5B,
+            MODEL_DEEPSEEK_R1_8B,
+            MODEL_DEEPSEEK_R1_14B,
+            MODEL_DEEPSEEK_R1_32B,
+            MODEL_DEEPSEEK_R1_70B,
+            MODEL_DEVSTRAL_2_123B,
+            MODEL_DEVSTRAL_SMALL_2_24B,
+            MODEL_GPT_OSS_20B,
+            MODEL_GPT_OSS_120B,
+            MODEL_GRANITE_MICRO_H,
+            MODEL_GRANITE_SMALL_H,
+            MODEL_GRANITE_TINY_H,
+            MODEL_LLAMA4_SCOUT,
+            MODEL_LLAMA31_8B,
+            MODEL_LLAMA32_3B,
+            MODEL_LLAMA33_70B,
+            MODEL_MINISTRAL_3_3B,
+            MODEL_MINISTRAL_3_8B,
+            MODEL_MINISTRAL_3_14B,
+            SUPPORTED_LOCAL_FAMILIES,
+            select_local_model,
+        )
+
+        for fam in ("gpt-oss", "granite", "llama", "deepseek", "mistral"):
+            self.assertIn(fam, SUPPORTED_LOCAL_FAMILIES)
+
+        cases = [
+            # gpt-oss (#131)
+            ("gpt-oss", 128.0, MODEL_GPT_OSS_120B, 131072, ">80GB", True),
+            ("gpt-oss", 64.0, MODEL_GPT_OSS_20B, 131072, ">36GB", True),
+            ("gpt-oss", 32.0, MODEL_GPT_OSS_20B, 65536, "24-36GB", True),
+            ("gpt-oss", 16.0, MODEL_GPT_OSS_20B, 16384, "16-24GB", True),
+            ("gpt-oss", 12.0, "", 0, "<16GB_unsupported", False),
+            # granite (#132)
+            ("granite", 48.0, MODEL_GRANITE_SMALL_H, 131072, ">36GB", True),
+            ("granite", 32.0, MODEL_GRANITE_SMALL_H, 65536, "24-36GB", True),
+            ("granite", 16.0, MODEL_GRANITE_TINY_H, 32768, "10-24GB", True),
+            ("granite", 8.0, MODEL_GRANITE_MICRO_H, 16384, "8-10GB", True),
+            ("granite", 6.0, MODEL_GRANITE_MICRO_H, 16384, "6-8GB", True),
+            # llama (#133)
+            ("llama", 96.0, MODEL_LLAMA4_SCOUT, 131072, ">80GB", True),
+            ("llama", 64.0, MODEL_LLAMA33_70B, 32768, ">52GB", True),
+            ("llama", 48.0, MODEL_LLAMA31_8B, 131072, ">36GB", True),
+            ("llama", 32.0, MODEL_LLAMA31_8B, 65536, "24-36GB", True),
+            ("llama", 16.0, MODEL_LLAMA31_8B, 32768, "10-24GB", True),
+            ("llama", 8.0, MODEL_LLAMA32_3B, 16384, "8-10GB", True),
+            ("llama", 6.0, MODEL_LLAMA32_3B, 16384, "6-8GB", True),
+            # deepseek (#134)
+            ("deepseek", 64.0, MODEL_DEEPSEEK_R1_70B, 32768, ">52GB", True),
+            ("deepseek", 48.0, MODEL_DEEPSEEK_R1_32B, 131072, ">36GB", True),
+            ("deepseek", 32.0, MODEL_DEEPSEEK_R1_32B, 65536, "24-36GB", True),
+            ("deepseek", 16.0, MODEL_DEEPSEEK_R1_14B, 32768, "10-24GB", True),
+            ("deepseek", 8.0, MODEL_DEEPSEEK_R1_8B, 16384, "8-10GB", True),
+            ("deepseek", 6.0, MODEL_DEEPSEEK_R1_1_5B, 16384, "6-8GB", True),
+            # mistral (#135)
+            ("mistral", 128.0, MODEL_DEVSTRAL_2_123B, 131072, ">96GB", True),
+            ("mistral", 48.0, MODEL_DEVSTRAL_SMALL_2_24B, 131072, ">36GB", True),
+            ("mistral", 32.0, MODEL_DEVSTRAL_SMALL_2_24B, 65536, "24-36GB", True),
+            ("mistral", 16.0, MODEL_MINISTRAL_3_14B, 32768, "10-24GB", True),
+            ("mistral", 8.0, MODEL_MINISTRAL_3_8B, 16384, "8-10GB", True),
+            ("mistral", 6.0, MODEL_MINISTRAL_3_3B, 16384, "6-8GB", True),
+        ]
+        for fam, mem_gb, exp_model, exp_ctx, exp_tier, exp_supported in cases:
+            with self.subTest(family=fam, mem_gb=mem_gb):
+                sel = select_local_model(total_memory_gb=mem_gb, family=fam)
+                self.assertEqual(sel.family, fam)
+                self.assertEqual(sel.model, exp_model)
+                self.assertEqual(sel.num_ctx, exp_ctx)
+                self.assertEqual(sel.tier, exp_tier)
+                self.assertEqual(sel.supported, exp_supported)
+
+        # CLI returns exit code 2 for gpt-oss on 12 GB and supports --ram-gb / --json aliases
+        buf_low = io.StringIO()
+        with redirect_stdout(buf_low):
+            rc_low = main(["--family", "gpt-oss", "--ram-gb", "12", "--json"])
+        self.assertEqual(rc_low, 2)
+        self.assertFalse(json.loads(buf_low.getvalue())["supported"])
+
+        buf_ok = io.StringIO()
+        with redirect_stdout(buf_ok):
+            rc_ok = main(["--family", "mistral", "--ram-gb", "32", "--json"])
+        self.assertEqual(rc_ok, 0)
+        self.assertEqual(json.loads(buf_ok.getvalue())["model"], MODEL_DEVSTRAL_SMALL_2_24B)
+
+    def test_installed_model_probing_across_new_families(self):
+        from swainiti.local_model_selector import select_local_model
+
+        # gpt-oss:20b is skipped on 12 GB auto probing, matched on 24 GB
+        sel_12 = select_local_model(
+            total_memory_gb=12.0,
+            family="auto",
+            installed_models=["gpt-oss:20b", "granite4:tiny-h"],
+        )
+        self.assertEqual(sel_12.model, "granite4:tiny-h")
+        self.assertEqual(sel_12.family, "granite")
+
+        sel_24 = select_local_model(
+            total_memory_gb=24.0,
+            family="gpt-oss",
+            installed_models=["gpt-oss:20b"],
+        )
+        self.assertEqual(sel_24.model, "gpt-oss:20b")
+        self.assertEqual(sel_24.family, "gpt-oss")
+
+        # llama3.3:70b requires >52 GB -> skipped on 48 GB, selected on 64 GB
+        sel_llama_48 = select_local_model(
+            total_memory_gb=48.0,
+            family="llama",
+            installed_models=["llama3.3:70b", "llama3.1:8b-instruct-q4_K_M"],
+        )
+        self.assertEqual(sel_llama_48.model, "llama3.1:8b-instruct-q4_K_M")
+
+        sel_llama_64 = select_local_model(
+            total_memory_gb=64.0,
+            family="llama",
+            installed_models=["llama3.3:70b", "llama3.1:8b"],
+        )
+        self.assertEqual(sel_llama_64.model, "llama3.3:70b")
+
+        # deepseek-coder-v2:16b matches deepseek 10-24GB tier
+        sel_ds = select_local_model(
+            total_memory_gb=16.0,
+            family="deepseek",
+            installed_models=["deepseek-coder-v2:16b"],
+        )
+        self.assertEqual(sel_ds.model, "deepseek-coder-v2:16b")
+        self.assertEqual(sel_ds.family, "deepseek")
+
+        # devstral:24b and mistral:7b match mistral tiers
+        sel_mis = select_local_model(
+            total_memory_gb=32.0,
+            family="mistral",
+            installed_models=["mistral:7b", "devstral:24b"],
+        )
+        self.assertEqual(sel_mis.model, "devstral:24b")
+        self.assertEqual(sel_mis.family, "mistral")
+
+    def test_gpt_oss_levels_only_think_normalization_and_timeout_fallback(self):
+        from swainiti.local_model_selector import resolve_local_model_profile
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+        from swainiti.schemas import TaskClassificationOutput
+
+        prof = resolve_local_model_profile("gpt-oss:20b")
+        self.assertEqual(prof.family, "gpt-oss")
+        self.assertTrue(prof.supports_think)
+        self.assertEqual(prof.think_mode, "levels")
+        self.assertEqual(prof.min_think_level, "low")
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("gpt-oss:20b"))
+
+        captured = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return json.dumps({"response": '{"complexity":"SIMPLE","reason":"ok"}'}).encode(
+                    "utf-8"
+                )
+
+        def _fake_open(req, timeout=10):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        client = LocalOllamaClient(model="gpt-oss:20b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            client.generate("classify", think=False, response_schema=TaskClassificationOutput)
+            self.assertEqual(captured[-1]["think"], "low")
+            self.assertIn("format", captured[-1])
+
+            client.generate("plan", think=True)
+            self.assertEqual(captured[-1]["think"], "medium")
+
+            client.generate("fix", think="high")
+            self.assertEqual(captured[-1]["think"], "high")
+
+        # Global OLLAMA_THINK=False is normalized to "low" for gpt-oss
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", False),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            client.generate("ci run", think="medium")
+            self.assertEqual(captured[-1]["think"], "low")
+
+        # Timeout on think="high" retries with think="low" (NOT False)
+        timeout_attempts = []
+
+        def _timeout_on_high(req, timeout=10):
+            body = json.loads(req.data.decode("utf-8"))
+            timeout_attempts.append(body.get("think"))
+            if body.get("think") != "low":
+                raise TimeoutError("timed out")
+            return _FakeResp()
+
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_timeout_on_high),
+        ):
+            out = client.generate("hard task", think="high")
+            self.assertIn("SIMPLE", out)
+        self.assertEqual(timeout_attempts, ["high", "low"])
+
+        # Timeout already at think="low" does NOT retry with think=False
+        low_attempts = []
+
+        def _always_timeout(req, timeout=10):
+            low_attempts.append(json.loads(req.data.decode("utf-8")).get("think"))
+            raise TimeoutError("timed out")
+
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_always_timeout),
+            self.assertRaises(RuntimeError),
+        ):
+            client.generate("already low", think="low")
+        self.assertEqual(low_attempts, ["low"])
+
+    def test_deepseek_r1_boolean_think_anti_repetition_and_stray_think_close(self):
+        from swainiti.local_model_selector import resolve_local_model_profile
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+        from swainiti.models.local_llm import _extract_inline_think_blocks
+
+        prof = resolve_local_model_profile("deepseek-r1:14b")
+        self.assertEqual(prof.family, "deepseek")
+        self.assertTrue(prof.supports_think)
+        self.assertEqual(prof.think_mode, "bool")
+        self.assertEqual(prof.default_repeat_penalty, 1.1)
+        self.assertEqual(prof.min_temperature, 0.5)
+        self.assertFalse(resolve_local_model_profile("deepseek-coder-v2:16b").supports_think)
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("deepseek-r1:14b"))
+        self.assertIsNotNone(resolve_model_knowledge_cutoff("deepseek-coder-v2:16b"))
+
+        # Stray closing </think> (when Ollama prefills <think>) is stripped cleanly
+        cleaned, thoughts = _extract_inline_think_blocks(
+            'checking all edge cases...\n</think>\n{"approved": true}'
+        )
+        self.assertEqual(cleaned, '{"approved": true}')
+        self.assertEqual(thoughts, ["checking all edge cases..."])
+
+        captured = []
+
+        class _FakeDsResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "response": "step by step reasoning\n</think>\nfinal code",
+                        "prompt_eval_count": 20,
+                        "eval_count": 15,
+                    }
+                ).encode("utf-8")
+
+        def _fake_open(req, timeout=10):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeDsResp()
+
+        ds_client = LocalOllamaClient(model="deepseek-r1:14b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch.object(config, "LLM_TEMPERATURE", 0.1),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            out = ds_client.generate("solve", think="medium")
+            self.assertEqual(out, "final code")
+            self.assertIs(captured[-1]["think"], True)
+            self.assertEqual(captured[-1]["options"]["repeat_penalty"], 1.1)
+            self.assertEqual(captured[-1]["options"]["temperature"], 0.5)
+            assert ds_client.last_usage is not None
+            self.assertGreater(ds_client.last_usage.thinking_tokens, 0)
+
+            # Explicit temperature override is honored; think=False stays False
+            ds_client.generate("classify", think=False, temperature=0.2)
+            self.assertIs(captured[-1]["think"], False)
+            self.assertEqual(captured[-1]["options"]["temperature"], 0.2)
+
+    def test_granite_llama_mistral_profiles_cutoffs_and_non_thinking_payloads(self):
+        from swainiti.local_model_selector import resolve_local_model_profile
+        from swainiti.model_knowledge import resolve_model_knowledge_cutoff
+
+        for tag, expected_fam, expected_think in (
+            ("granite4:small-h", "granite", False),
+            ("granite4:tiny-h", "granite", False),
+            ("llama4:scout", "llama", False),
+            ("llama3.3:70b", "llama", False),
+            ("llama3.1:8b", "llama", False),
+            ("llama3.2:3b", "llama", False),
+            ("devstral-2:123b", "mistral", False),
+            ("devstral-small-2:24b", "mistral", False),
+            ("ministral-3:14b", "mistral", False),
+            ("mistral-small3.2:24b", "mistral", False),
+            ("mistral:7b", "mistral", False),
+            ("magistral:24b", "mistral", True),
+        ):
+            prof = resolve_local_model_profile(tag)
+            self.assertEqual(prof.family, expected_fam, tag)
+            self.assertEqual(prof.supports_think, expected_think, tag)
+            self.assertIsNotNone(resolve_model_knowledge_cutoff(tag), tag)
+
+        captured = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return json.dumps({"response": "ok"}).encode("utf-8")
+
+        def _fake_open(req, timeout=10):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        # Non-thinking families omit `think` even if global OLLAMA_THINK=False is set in CI
+        for tag in ("granite4:tiny-h", "llama3.1:8b", "devstral-small-2:24b"):
+            client = LocalOllamaClient(model=tag)
+            with (
+                mock.patch.object(config, "OLLAMA_THINK", False),
+                mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+            ):
+                self.assertEqual(client.generate("hello", think="medium"), "ok")
+            self.assertNotIn("think", captured[-1], tag)
+
+        # Magistral reasoning normalizes string level to bool True
+        mag = LocalOllamaClient(model="magistral:24b")
+        with (
+            mock.patch.object(config, "OLLAMA_THINK", None),
+            mock.patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            self.assertEqual(mag.generate("reason", think="high"), "ok")
+        self.assertIs(captured[-1]["think"], True)
+
+    def test_cli_family_flag_eval_runner_and_setup_wrappers_cover_all_eight_families(self):
+        from swainiti.eval_runner import _parse_eval_model_arg
+        from swainiti.main import (
+            _build_arg_parser,
+            _handle_slash_command,
+            _resolve_cli_model_override,
+        )
+
+        parser = _build_arg_parser()
+        mock_orch = mock.MagicMock()
+        for fam in ("gpt-oss", "granite", "llama", "deepseek", "mistral"):
+            args_model = parser.parse_args(["--model", fam, "build app"])
+            self.assertEqual(_resolve_cli_model_override(args_model), fam)
+
+            args_fam = parser.parse_args(["--family", fam, "build app"])
+            self.assertEqual(_resolve_cli_model_override(args_fam), fam)
+
+            args_both = parser.parse_args(["--model", "local", "--family", fam, "build app"])
+            self.assertEqual(_resolve_cli_model_override(args_both), fam)
+
+            _, updated = _handle_slash_command(f"/model {fam}", mock_orch, None)
+            self.assertEqual(updated, fam)
+            self.assertEqual(_parse_eval_model_arg(fam), fam)
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "local" / "scripts"
+        expected_wrappers = {
+            "gemma": "setup_gemma",
+            "qwen": "setup_qwen",
+            "phi": "setup_phi",
+            "gpt-oss": "setup_gpt_oss",
+            "granite": "setup_granite",
+            "llama": "setup_llama",
+            "deepseek": "setup_deepseek",
+            "mistral": "setup_mistral",
+        }
+        for fam, stem in expected_wrappers.items():
+            sh_path = scripts_dir / f"{stem}.sh"
+            ps1_path = scripts_dir / f"{stem}.ps1"
+            self.assertTrue(sh_path.is_file(), f"Missing {sh_path}")
+            self.assertTrue(ps1_path.is_file(), f"Missing {ps1_path}")
+            self.assertIn(f"--family {fam}", sh_path.read_text(encoding="utf-8"))
+            self.assertIn(f'Family = "{fam}"', ps1_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

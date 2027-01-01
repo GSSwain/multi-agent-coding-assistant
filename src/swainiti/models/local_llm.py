@@ -44,17 +44,23 @@ _OLLAMA_THINKING_BLOCK_RE = re.compile(
 )
 _INLINE_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_TAG_RE = re.compile(r"^\s*<think>(.*)$", re.IGNORECASE | re.DOTALL)
+_STRAY_CLOSING_THINK_RE = re.compile(r"^(.*?)</think>\s*", re.IGNORECASE | re.DOTALL)
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 def _extract_inline_think_blocks(raw_text: str) -> Tuple[str, List[str]]:
     """Strip inline ``<think>...</think>`` reasoning blocks emitted by Qwen/Phi/DeepSeek models.
 
-    Returns ``(clean_text, extracted_thoughts)`` so reasoning traces never leak into
-    structured JSON control responses or generated code blocks while still counting
-    toward ``ModelUsage.thinking_tokens``.
+    Handles complete ``<think>...</think>`` blocks, unclosed leading ``<think>...`` blocks,
+    and stray closing ``...</think>`` preambles emitted when Ollama prefills ``<think>``
+    in the prompt template. Returns ``(clean_text, extracted_thoughts)`` so reasoning traces
+    never leak into structured JSON control responses or generated code blocks while still
+    counting toward ``ModelUsage.thinking_tokens``.
     """
-    if not raw_text or "<think>" not in raw_text.lower():
+    if not raw_text:
+        return raw_text, []
+    lower = raw_text.lower()
+    if "<think>" not in lower and "</think>" not in lower:
         return raw_text, []
 
     thoughts: List[str] = []
@@ -66,6 +72,13 @@ def _extract_inline_think_blocks(raw_text: str) -> Tuple[str, List[str]]:
         return ""
 
     cleaned = _INLINE_THINK_TAG_RE.sub(_collect, raw_text)
+    if "</think>" in cleaned.lower() and "<think>" not in cleaned.lower():
+        stray = _STRAY_CLOSING_THINK_RE.match(cleaned)
+        if stray:
+            inner = stray.group(1).strip()
+            if inner:
+                thoughts.append(inner)
+            cleaned = cleaned[stray.end() :]
     if "<think>" in cleaned.lower():
         unclosed = _UNCLOSED_THINK_TAG_RE.match(cleaned)
         if unclosed:
@@ -74,6 +87,46 @@ def _extract_inline_think_blocks(raw_text: str) -> Tuple[str, List[str]]:
                 thoughts.append(inner)
             cleaned = ""
     return cleaned.strip(), thoughts
+
+
+def _normalize_think_for_profile(
+    requested: Optional[ThinkingLevel], profile: LocalModelProfile
+) -> Optional[ThinkingLevel]:
+    """Normalize a requested ``ThinkingLevel`` to match ``profile.think_mode``.
+
+    - ``think_mode == "levels"`` (e.g. OpenAI ``gpt-oss``): only accepts string effort
+      levels (``"low"``/``"medium"``/``"high"``); maps ``False`` -> ``min_think_level``
+      (``"low"``) and ``True`` -> ``"medium"`` so Ollama never receives unsupported
+      ``think=False``.
+    - ``think_mode == "bool"`` (e.g. ``deepseek-r1``, ``magistral``): only accepts boolean
+      ``True``/``False``; maps ``"low"``/``"medium"``/``"high"`` -> ``True`` to avoid a
+      wasted HTTP 400 round-trip.
+    - ``think_mode == "any"``: passes boolean or level strings through unchanged.
+    """
+    if requested is None:
+        return None
+    mode = getattr(profile, "think_mode", "any")
+    if mode == "levels":
+        allowed = tuple(profile.think_levels) or ("low", "medium", "high")
+        min_level = profile.min_think_level or allowed[0]
+        if requested is False:
+            return min_level
+        if requested is True:
+            return "medium" if "medium" in allowed else allowed[-1]
+        text = str(requested).strip().lower()
+        if text in allowed:
+            return text
+        if text in ("false", "0", "no", "off"):
+            return min_level
+        return "medium" if "medium" in allowed else allowed[0]
+    if mode == "bool":
+        if isinstance(requested, bool):
+            return requested
+        text = str(requested).strip().lower()
+        if text in ("false", "0", "no", "off"):
+            return False
+        return True
+    return requested
 
 
 @dataclass
@@ -162,14 +215,25 @@ def _is_timeout_error(err: Exception, *, check_message: bool = False) -> bool:
     return check_message and "timed out" in str(err).lower()
 
 
-def _compute_no_think_retry_timeout(full_prompt: str, explicit_timeout: Optional[float]) -> float:
-    """Compute retry timeout when falling back to ``think=False``, scaling prefill headroom."""
-    base_retry_timeout = resolve_thinking_timeout(False, explicit_global_timeout=explicit_timeout)
+def _compute_retry_fallback_timeout(
+    full_prompt: str,
+    explicit_timeout: Optional[float],
+    fallback_think: ThinkingLevel = False,
+) -> float:
+    """Compute retry timeout when downgrading thinking after a timeout, scaling prefill headroom."""
+    base_retry_timeout = resolve_thinking_timeout(
+        fallback_think, explicit_global_timeout=explicit_timeout
+    )
     # Large local prompts (>8K tokens) can require 250-350s just for prefill before token #1.
     prefill_floor = (
         min(600.0, (len(full_prompt) / 4000.0) * 45.0) if len(full_prompt) > 32_000 else 0.0
     )
     return max(base_retry_timeout, prefill_floor)
+
+
+def _compute_no_think_retry_timeout(full_prompt: str, explicit_timeout: Optional[float]) -> float:
+    """Backwards-compatible helper for ``think=False`` retry timeout calculation."""
+    return _compute_retry_fallback_timeout(full_prompt, explicit_timeout, fallback_think=False)
 
 
 def _is_loopback_url(url: str) -> bool:
@@ -386,7 +450,7 @@ def _parse_ollama_show_context_window(payload: Any) -> Optional[int]:
 
 
 class LocalOllamaClient:
-    """Profile-aware local LLM client backed by Ollama (Gemma, Qwen, Phi, and other open models)."""
+    """Profile-aware local LLM client backed by Ollama across all supported open-weight families."""
 
     def __init__(self, model: Optional[str] = None):
         self.url = config.OLLAMA_API_URL
@@ -476,10 +540,15 @@ class LocalOllamaClient:
         ollama_format = to_ollama_format_schema(response_schema)
         if ollama_format is not None:
             payload["format"] = ollama_format
-        options: Dict[str, Any] = {"temperature": config.resolve_llm_temperature(temperature)}
+        effective_temp = config.resolve_llm_temperature(temperature)
+        if temperature is None and self.profile.min_temperature is not None:
+            effective_temp = max(effective_temp, self.profile.min_temperature)
+        options: Dict[str, Any] = {"temperature": effective_temp}
         if config.OLLAMA_NUM_CTX > 0:
             options["num_ctx"] = config.OLLAMA_NUM_CTX
         repeat_penalty = float(getattr(config, "OLLAMA_REPEAT_PENALTY", 1.1) or 1.0)
+        if self.profile.default_repeat_penalty is not None:
+            repeat_penalty = max(repeat_penalty, float(self.profile.default_repeat_penalty))
         if repeat_penalty > 1.0:
             options["repeat_penalty"] = round(repeat_penalty, 3)
         num_predict = int(getattr(config, "OLLAMA_NUM_PREDICT", 0) or 0)
@@ -594,9 +663,16 @@ class LocalOllamaClient:
         full_prompt = f"{system_instruction}\n\nTask: {prompt}" if system_instruction else prompt
         global_think = parse_thinking_level(getattr(config, "OLLAMA_THINK", None))
         if global_think is not None:
-            effective_think: Optional[ThinkingLevel] = global_think
+            if profile.supports_think:
+                effective_think: Optional[ThinkingLevel] = _normalize_think_for_profile(
+                    global_think, profile
+                )
+            elif profile.family == "generic":
+                effective_think = global_think
+            else:
+                effective_think = None
         elif profile.supports_think:
-            effective_think = parse_thinking_level(think)
+            effective_think = _normalize_think_for_profile(parse_thinking_level(think), profile)
         else:
             effective_think = None
         explicit_timeout = getattr(config, "OLLAMA_TIMEOUT_EXPLICIT", None)
@@ -654,26 +730,34 @@ class LocalOllamaClient:
                     thinking_parts = second_loop_err.thinking_parts or loop_err.thinking_parts
             except (TimeoutError, urllib.error.URLError) as err:
                 # Runaway thinking-token guard: if a thinking-ON call times out (and user didn't
-                # force a global OLLAMA_THINK override), retry once with think=False.
-                can_retry_no_think = (
+                # force a global OLLAMA_THINK override), retry once at the lightest supported
+                # thinking level (`"low"` for levels-only models like gpt-oss, `False` otherwise).
+                fallback_think: ThinkingLevel = (
+                    (profile.min_think_level or "low")
+                    if getattr(profile, "think_mode", "any") == "levels"
+                    else False
+                )
+                can_retry_downgrade = (
                     _is_timeout_error(err)
                     and global_think is None
                     and "think" in payload
-                    and payload["think"] is not False
+                    and payload["think"] != fallback_think
                 )
-                if not can_retry_no_think:
+                if not can_retry_downgrade:
                     raise
                 state.retries.append(
                     {
                         "reason": "thinking_timeout_fallback",
                         "from_think": payload.get("think"),
-                        "to_think": False,
+                        "to_think": fallback_think,
                         "duration_seconds": round(time.monotonic() - t_attempt, 3),
                     }
                 )
-                payload["think"] = False
-                state.think = False
-                state.timeout = _compute_no_think_retry_timeout(full_prompt, explicit_timeout)
+                payload["think"] = fallback_think
+                state.think = fallback_think
+                state.timeout = _compute_retry_fallback_timeout(
+                    full_prompt, explicit_timeout, fallback_think=fallback_think
+                )
                 text, metrics, thinking_parts = self._post_generate_with_metrics(
                     payload, state.timeout
                 )

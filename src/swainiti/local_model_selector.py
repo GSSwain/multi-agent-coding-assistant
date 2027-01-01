@@ -1,7 +1,8 @@
 """Hardware-aware multi-family local LLM model selector for Ollama.
 
-Supports Google Gemma, Alibaba Qwen (Qwen-Coder), Microsoft Phi, and any custom
-Ollama open-weight model via declarative family profiles and memory tiers.
+Supports Google Gemma, Alibaba Qwen (Qwen-Coder), Microsoft Phi, OpenAI gpt-oss,
+IBM Granite 4, Meta Llama, DeepSeek, Mistral / Devstral, and any custom Ollama
+open-weight model via declarative family profiles and memory tiers.
 """
 
 import argparse
@@ -48,7 +49,19 @@ MODEL_QWEN_14B: str = "qwen2.5-coder:14b"
 MODEL_QWEN_7B: str = "qwen2.5-coder:7b"
 MODEL_QWEN_3B: str = "qwen2.5-coder:3b"
 
-NAMED_MODEL_OVERRIDES: Tuple[str, ...] = ("local", "gemma", "qwen", "phi", "gemini", "claude")
+NAMED_MODEL_OVERRIDES: Tuple[str, ...] = (
+    "local",
+    "gemma",
+    "qwen",
+    "phi",
+    "gpt-oss",
+    "granite",
+    "llama",
+    "deepseek",
+    "mistral",
+    "gemini",
+    "claude",
+)
 
 # Microsoft Phi-4 Q4_K_M catalog tags (verified on registry.ollama.ai)
 MODEL_PHI_REASONING_PLUS: str = "phi4-reasoning:14b-plus-q4_K_M"
@@ -57,7 +70,49 @@ MODEL_PHI_14B: str = "phi4:14b-q4_K_M"
 MODEL_PHI_MINI_REASONING: str = "phi4-mini-reasoning:3.8b-q4_K_M"
 MODEL_PHI_MINI: str = "phi4-mini:3.8b-q4_K_M"
 
-SUPPORTED_LOCAL_FAMILIES: Tuple[str, ...] = ("auto", "gemma", "qwen", "phi")
+# OpenAI gpt-oss MXFP4 catalog tags (verified on registry.ollama.ai)
+MODEL_GPT_OSS_120B: str = "gpt-oss:120b"
+MODEL_GPT_OSS_20B: str = "gpt-oss:20b"
+
+# IBM Granite 4 Q4_K_M catalog tags (verified on registry.ollama.ai)
+MODEL_GRANITE_SMALL_H: str = "granite4:small-h"
+MODEL_GRANITE_TINY_H: str = "granite4:tiny-h"
+MODEL_GRANITE_MICRO_H: str = "granite4:micro-h"
+MODEL_GRANITE_MICRO: str = "granite4:micro"
+
+# Meta Llama Q4_K_M catalog tags (verified on registry.ollama.ai)
+MODEL_LLAMA4_SCOUT: str = "llama4:scout"
+MODEL_LLAMA33_70B: str = "llama3.3:70b"
+MODEL_LLAMA31_8B: str = "llama3.1:8b"
+MODEL_LLAMA32_3B: str = "llama3.2:3b"
+
+# DeepSeek R1 / Coder catalog tags (verified on registry.ollama.ai)
+MODEL_DEEPSEEK_R1_70B: str = "deepseek-r1:70b"
+MODEL_DEEPSEEK_R1_32B: str = "deepseek-r1:32b"
+MODEL_DEEPSEEK_R1_14B: str = "deepseek-r1:14b"
+MODEL_DEEPSEEK_R1_8B: str = "deepseek-r1:8b"
+MODEL_DEEPSEEK_R1_1_5B: str = "deepseek-r1:1.5b"
+MODEL_DEEPSEEK_CODER_V2_16B: str = "deepseek-coder-v2:16b"
+
+# Mistral / Devstral / Ministral catalog tags (verified on registry.ollama.ai)
+MODEL_DEVSTRAL_2_123B: str = "devstral-2:123b"
+MODEL_DEVSTRAL_SMALL_2_24B: str = "devstral-small-2:24b"
+MODEL_MINISTRAL_3_14B: str = "ministral-3:14b"
+MODEL_MINISTRAL_3_8B: str = "ministral-3:8b"
+MODEL_MINISTRAL_3_3B: str = "ministral-3:3b"
+MODEL_MISTRAL_7B: str = "mistral:7b"
+
+SUPPORTED_LOCAL_FAMILIES: Tuple[str, ...] = (
+    "auto",
+    "gemma",
+    "qwen",
+    "phi",
+    "gpt-oss",
+    "granite",
+    "llama",
+    "deepseek",
+    "mistral",
+)
 
 BYTES_PER_GIB: float = float(1024**3)
 
@@ -70,6 +125,11 @@ class LocalModelProfile:
     display_name: str
     tag_prefixes: Tuple[str, ...]
     supports_think: bool = True
+    think_mode: str = "any"
+    think_levels: Tuple[str, ...] = ()
+    min_think_level: Optional[str] = None
+    default_repeat_penalty: Optional[float] = None
+    min_temperature: Optional[float] = None
     default_kv_cache_type: str = DEFAULT_KV_CACHE_TYPE
     default_flash_attention: bool = DEFAULT_FLASH_ATTENTION
 
@@ -141,18 +201,103 @@ LOCAL_MODEL_PROFILES: Tuple[LocalModelProfile, ...] = (
         display_name="Microsoft Phi",
         tag_prefixes=("phi4-mini", "phi4", "phi-4", "phi3", "phi"),
         supports_think=False,
+        think_mode="none",
+    ),
+    LocalModelProfile(
+        family="gpt-oss",
+        display_name="OpenAI gpt-oss",
+        tag_prefixes=("gpt-oss",),
+        supports_think=True,
+        think_mode="levels",
+        think_levels=("low", "medium", "high"),
+        min_think_level="low",
+    ),
+    LocalModelProfile(
+        family="granite",
+        display_name="IBM Granite 4",
+        tag_prefixes=(
+            "granite4",
+            "granite3.3",
+            "granite3.2",
+            "granite3.1",
+            "granite3",
+            "granite-code",
+            "granite",
+        ),
+        supports_think=False,
+        think_mode="none",
+    ),
+    LocalModelProfile(
+        family="llama",
+        display_name="Meta Llama",
+        tag_prefixes=(
+            "llama4",
+            "llama3.3",
+            "llama3.2",
+            "llama3.1",
+            "llama3",
+            "llama2",
+            "codellama",
+            "llama",
+        ),
+        supports_think=False,
+        think_mode="none",
     ),
     LocalModelProfile(
         family="deepseek",
         display_name="DeepSeek R1",
         tag_prefixes=("deepseek-r1",),
         supports_think=True,
+        think_mode="bool",
+        default_repeat_penalty=1.1,
+        min_temperature=0.5,
+    ),
+    LocalModelProfile(
+        family="deepseek",
+        display_name="DeepSeek",
+        tag_prefixes=(
+            "deepseek-coder-v2",
+            "deepseek-coder",
+            "deepseek-v3",
+            "deepseek-v2",
+            "deepseek",
+        ),
+        supports_think=False,
+        think_mode="none",
+    ),
+    LocalModelProfile(
+        family="mistral",
+        display_name="Mistral Magistral",
+        tag_prefixes=("magistral",),
+        supports_think=True,
+        think_mode="bool",
+    ),
+    LocalModelProfile(
+        family="mistral",
+        display_name="Mistral / Devstral",
+        tag_prefixes=(
+            "devstral-small-2",
+            "devstral-2",
+            "devstral",
+            "ministral-3",
+            "ministral",
+            "mistral-small3.2",
+            "mistral-small3.1",
+            "mistral-small",
+            "mistral-large",
+            "mistral-nemo",
+            "codestral",
+            "mistral",
+        ),
+        supports_think=False,
+        think_mode="none",
     ),
     LocalModelProfile(
         family="generic",
         display_name="Local Ollama Model",
         tag_prefixes=(),
         supports_think=False,
+        think_mode="none",
     ),
 )
 
@@ -367,6 +512,312 @@ LOCAL_MODEL_CATALOG: Dict[str, Tuple[LocalModelTier, ...]] = {
             num_ctx=MIN_NUM_CTX,
             quality_rank=30,
             match_prefixes=("phi4-mini", "phi4-mini-reasoning"),
+        ),
+    ),
+    "gpt-oss": (
+        LocalModelTier(
+            family="gpt-oss",
+            tier=">80GB",
+            min_effective_gb=80.0,
+            strict_greater=True,
+            model=MODEL_GPT_OSS_120B,
+            num_ctx=131072,
+            quality_rank=98,
+            match_prefixes=("gpt-oss:120b",),
+        ),
+        LocalModelTier(
+            family="gpt-oss",
+            tier=">36GB",
+            min_effective_gb=36.0,
+            strict_greater=True,
+            model=MODEL_GPT_OSS_20B,
+            num_ctx=131072,
+            quality_rank=88,
+            match_prefixes=("gpt-oss:20b", "gpt-oss:latest"),
+        ),
+        LocalModelTier(
+            family="gpt-oss",
+            tier="24-36GB",
+            min_effective_gb=24.0,
+            strict_greater=True,
+            model=MODEL_GPT_OSS_20B,
+            num_ctx=65536,
+            quality_rank=84,
+            match_prefixes=("gpt-oss:20b", "gpt-oss:latest"),
+        ),
+        LocalModelTier(
+            family="gpt-oss",
+            tier="16-24GB",
+            min_effective_gb=16.0,
+            strict_greater=False,
+            model=MODEL_GPT_OSS_20B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=76,
+            match_prefixes=("gpt-oss:20b", "gpt-oss:latest"),
+        ),
+    ),
+    "granite": (
+        LocalModelTier(
+            family="granite",
+            tier=">36GB",
+            min_effective_gb=36.0,
+            strict_greater=True,
+            model=MODEL_GRANITE_SMALL_H,
+            num_ctx=131072,
+            quality_rank=86,
+            match_prefixes=("granite4:small-h", "granite4:32b-a9b-h"),
+        ),
+        LocalModelTier(
+            family="granite",
+            tier="24-36GB",
+            min_effective_gb=24.0,
+            strict_greater=True,
+            model=MODEL_GRANITE_SMALL_H,
+            num_ctx=65536,
+            quality_rank=82,
+            match_prefixes=("granite4:small-h", "granite4:32b-a9b-h"),
+        ),
+        LocalModelTier(
+            family="granite",
+            tier="10-24GB",
+            min_effective_gb=10.0,
+            strict_greater=True,
+            model=MODEL_GRANITE_TINY_H,
+            num_ctx=32768,
+            quality_rank=62,
+            match_prefixes=("granite4:tiny-h", "granite4:7b-a1b-h"),
+        ),
+        LocalModelTier(
+            family="granite",
+            tier="8-10GB",
+            min_effective_gb=8.0,
+            strict_greater=False,
+            model=MODEL_GRANITE_MICRO_H,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=44,
+            match_prefixes=("granite4:micro-h", "granite4:3b-h", "granite4:micro", "granite4:3b"),
+        ),
+        LocalModelTier(
+            family="granite",
+            tier="6-8GB",
+            min_effective_gb=MIN_SUPPORTED_MEMORY_GB,
+            strict_greater=False,
+            model=MODEL_GRANITE_MICRO_H,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=32,
+            match_prefixes=("granite4:micro-h", "granite4:3b-h", "granite4:1b-h", "granite4:micro"),
+        ),
+    ),
+    "llama": (
+        LocalModelTier(
+            family="llama",
+            tier=">80GB",
+            min_effective_gb=80.0,
+            strict_greater=True,
+            model=MODEL_LLAMA4_SCOUT,
+            num_ctx=131072,
+            quality_rank=97,
+            match_prefixes=("llama4:scout", "llama4:16x17b", "llama4:17b-scout", "llama4:latest"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier=">52GB",
+            min_effective_gb=52.0,
+            strict_greater=True,
+            model=MODEL_LLAMA33_70B,
+            num_ctx=32768,
+            quality_rank=92,
+            match_prefixes=("llama3.3:70b", "llama3.3:latest", "llama3.1:70b"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier=">36GB",
+            min_effective_gb=36.0,
+            strict_greater=True,
+            model=MODEL_LLAMA31_8B,
+            num_ctx=131072,
+            quality_rank=68,
+            match_prefixes=("llama3.1:8b", "llama3.1:latest"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier="24-36GB",
+            min_effective_gb=24.0,
+            strict_greater=True,
+            model=MODEL_LLAMA31_8B,
+            num_ctx=65536,
+            quality_rank=64,
+            match_prefixes=("llama3.1:8b", "llama3.1:latest"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier="10-24GB",
+            min_effective_gb=10.0,
+            strict_greater=True,
+            model=MODEL_LLAMA31_8B,
+            num_ctx=32768,
+            quality_rank=60,
+            match_prefixes=("llama3.1:8b", "llama3.1:latest"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier="8-10GB",
+            min_effective_gb=8.0,
+            strict_greater=False,
+            model=MODEL_LLAMA32_3B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=42,
+            match_prefixes=("llama3.2:3b", "llama3.2:latest"),
+        ),
+        LocalModelTier(
+            family="llama",
+            tier="6-8GB",
+            min_effective_gb=MIN_SUPPORTED_MEMORY_GB,
+            strict_greater=False,
+            model=MODEL_LLAMA32_3B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=30,
+            match_prefixes=("llama3.2:3b", "llama3.2:1b"),
+        ),
+    ),
+    "deepseek": (
+        LocalModelTier(
+            family="deepseek",
+            tier=">52GB",
+            min_effective_gb=52.0,
+            strict_greater=True,
+            model=MODEL_DEEPSEEK_R1_70B,
+            num_ctx=32768,
+            quality_rank=94,
+            match_prefixes=("deepseek-r1:70b",),
+        ),
+        LocalModelTier(
+            family="deepseek",
+            tier=">36GB",
+            min_effective_gb=36.0,
+            strict_greater=True,
+            model=MODEL_DEEPSEEK_R1_32B,
+            num_ctx=131072,
+            quality_rank=91,
+            match_prefixes=("deepseek-r1:32b",),
+        ),
+        LocalModelTier(
+            family="deepseek",
+            tier="24-36GB",
+            min_effective_gb=24.0,
+            strict_greater=True,
+            model=MODEL_DEEPSEEK_R1_32B,
+            num_ctx=65536,
+            quality_rank=87,
+            match_prefixes=("deepseek-r1:32b",),
+        ),
+        LocalModelTier(
+            family="deepseek",
+            tier="10-24GB",
+            min_effective_gb=10.0,
+            strict_greater=True,
+            model=MODEL_DEEPSEEK_R1_14B,
+            num_ctx=32768,
+            quality_rank=71,
+            match_prefixes=("deepseek-r1:14b", "deepseek-coder-v2:16b"),
+        ),
+        LocalModelTier(
+            family="deepseek",
+            tier="8-10GB",
+            min_effective_gb=8.0,
+            strict_greater=False,
+            model=MODEL_DEEPSEEK_R1_8B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=51,
+            match_prefixes=("deepseek-r1:8b", "deepseek-r1:7b", "deepseek-r1:latest"),
+        ),
+        LocalModelTier(
+            family="deepseek",
+            tier="6-8GB",
+            min_effective_gb=MIN_SUPPORTED_MEMORY_GB,
+            strict_greater=False,
+            model=MODEL_DEEPSEEK_R1_1_5B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=31,
+            match_prefixes=("deepseek-r1:1.5b",),
+        ),
+    ),
+    "mistral": (
+        LocalModelTier(
+            family="mistral",
+            tier=">96GB",
+            min_effective_gb=96.0,
+            strict_greater=True,
+            model=MODEL_DEVSTRAL_2_123B,
+            num_ctx=131072,
+            quality_rank=98,
+            match_prefixes=("devstral-2:123b", "devstral-2:latest"),
+        ),
+        LocalModelTier(
+            family="mistral",
+            tier=">36GB",
+            min_effective_gb=36.0,
+            strict_greater=True,
+            model=MODEL_DEVSTRAL_SMALL_2_24B,
+            num_ctx=131072,
+            quality_rank=93,
+            match_prefixes=(
+                "devstral-small-2:24b",
+                "devstral-small-2:latest",
+                "devstral:24b",
+                "devstral:latest",
+                "mistral-small3.2:24b",
+                "mistral-small3.2:latest",
+                "magistral:24b",
+            ),
+        ),
+        LocalModelTier(
+            family="mistral",
+            tier="24-36GB",
+            min_effective_gb=24.0,
+            strict_greater=True,
+            model=MODEL_DEVSTRAL_SMALL_2_24B,
+            num_ctx=65536,
+            quality_rank=89,
+            match_prefixes=(
+                "devstral-small-2:24b",
+                "devstral-small-2:latest",
+                "devstral:24b",
+                "devstral:latest",
+                "mistral-small3.2:24b",
+                "mistral-small3.2:latest",
+                "magistral:24b",
+            ),
+        ),
+        LocalModelTier(
+            family="mistral",
+            tier="10-24GB",
+            min_effective_gb=10.0,
+            strict_greater=True,
+            model=MODEL_MINISTRAL_3_14B,
+            num_ctx=32768,
+            quality_rank=70,
+            match_prefixes=("ministral-3:14b",),
+        ),
+        LocalModelTier(
+            family="mistral",
+            tier="8-10GB",
+            min_effective_gb=8.0,
+            strict_greater=False,
+            model=MODEL_MINISTRAL_3_8B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=50,
+            match_prefixes=("ministral-3:8b", "ministral-3:latest", "mistral:7b", "mistral:latest"),
+        ),
+        LocalModelTier(
+            family="mistral",
+            tier="6-8GB",
+            min_effective_gb=MIN_SUPPORTED_MEMORY_GB,
+            strict_greater=False,
+            model=MODEL_MINISTRAL_3_3B,
+            num_ctx=MIN_NUM_CTX,
+            quality_rank=34,
+            match_prefixes=("ministral-3:3b",),
         ),
     ),
 }
@@ -654,11 +1105,32 @@ def _select_tier(
                 family=matched_tier.family,
             )
 
-    chosen_tier = smallest_tier
+    chosen_tier: Optional[LocalModelTier] = None
     for candidate in catalog_tiers:
         if candidate.fits(effective_total):
             chosen_tier = candidate
             break
+
+    if chosen_tier is None:
+        min_req_gb = int(smallest_tier.min_effective_gb)
+        return LocalModelSelection(
+            total_memory_gb=total_rounded,
+            os_headroom_gb=headroom_gb,
+            model_budget_gb=budget_gb,
+            model="",
+            num_ctx=0,
+            kv_cache_type=DEFAULT_KV_CACHE_TYPE,
+            flash_attention=DEFAULT_FLASH_ATTENTION,
+            tier=f"<{min_req_gb}GB_unsupported",
+            reason=(
+                f"Insufficient system memory ({total_rounded:.1f} GB < {min_req_gb} GB) for "
+                f"family '{effective_family}': smallest tier ({smallest_tier.model}) requires "
+                f"at least {min_req_gb} GB RAM."
+            ),
+            overridden=False,
+            supported=False,
+            family=effective_family,
+        )
 
     return LocalModelSelection(
         total_memory_gb=total_rounded,
@@ -877,7 +1349,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--family",
         choices=list(SUPPORTED_LOCAL_FAMILIES),
         default=None,
-        help="Preferred open-weight local model family (auto, gemma, qwen, phi).",
+        help=(f"Preferred open-weight local model family ({', '.join(SUPPORTED_LOCAL_FAMILIES)})."),
     )
     parser.add_argument(
         "--probe-installed",
@@ -886,6 +1358,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--memory-gb",
+        "--ram-gb",
+        dest="memory_gb",
         type=float,
         default=None,
         help="Override detected total system memory in GB.",
@@ -901,6 +1375,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=["json", "shell", "human"],
         default="human",
         help="Output format (default: human).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_const",
+        const="json",
+        dest="format",
+        help="Shorthand for --format json.",
     )
     parser.add_argument(
         "--write-config",

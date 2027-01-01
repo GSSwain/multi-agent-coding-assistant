@@ -76,6 +76,24 @@ class TestModelRouter(unittest.TestCase):
         self.assertEqual(tag_client.model, "qwen3-coder:30b")
         self.assertEqual(tag_client.family, "qwen")
 
+    def test_override_new_five_open_model_families_and_validate_config(self):
+        expected_at_32gb = {
+            "gpt-oss": "gpt-oss:20b",
+            "granite": "granite4:small-h",
+            "llama": "llama3.1:8b",
+            "deepseek": "deepseek-r1:32b",
+            "mistral": "devstral-small-2:24b",
+        }
+        with mock.patch("swainiti.local_model_selector.detect_total_memory_gb", return_value=32.0):
+            for fam, expected_tag in expected_at_32gb.items():
+                config.validate_config("COMPLEX", selected_agent=fam.upper())
+                for complexity in ("SIMPLE", "MEDIUM", "COMPLEX", "VERY_COMPLEX"):
+                    name, client = ModelRouter.select_model(complexity, model_override=fam)
+                    self.assertIsInstance(client, LocalOllamaClient)
+                    self.assertEqual(client.family, fam)
+                    self.assertEqual(client.model, expected_tag)
+                    self.assertEqual(name, format_local_model_label(expected_tag))
+
     def test_simple_defaults_to_local(self):
         name, client = ModelRouter.select_model("SIMPLE")
         self.assertEqual(name, format_local_model_label(client.model))

@@ -14,7 +14,11 @@ if package_root not in sys.path:
 
 from swainiti import swainiti_config as config  # noqa: E402
 from swainiti.intent import INTENT_CONTINUE, IntentClassifier  # noqa: E402
-from swainiti.local_model_selector import is_valid_model_override  # noqa: E402
+from swainiti.local_model_selector import (  # noqa: E402
+    NAMED_MODEL_OVERRIDES,
+    SUPPORTED_LOCAL_FAMILIES,
+    is_valid_model_override,
+)
 from swainiti.orchestrator import Orchestrator  # noqa: E402
 from swainiti.permissions import (  # noqa: E402
     grant_workspace_permission,
@@ -40,7 +44,8 @@ def display_welcome(orch=None):
         " - [bold magenta]/resume [id][/bold magenta] or [bold magenta]/continue [id][/bold magenta]: List previous conversations (10 per page) or resume by ID\n"
         " - [bold magenta]/exit[/bold magenta] or [bold magenta]/quit[/bold magenta]: Exit the assistant\n"
         " - [bold magenta]/status[/bold magenta]: Run live connection checks on all models\n"
-        " - [bold magenta]/model <name>[/bold magenta]: Override default model (options: local, gemma, qwen, phi, gemini, claude, auto, or any Ollama <model>:<tag> e.g. qwen4:35b-a3b)\n"
+        " - [bold magenta]/model <name>[/bold magenta]: Override default model "
+        f"(options: {', '.join(NAMED_MODEL_OVERRIDES)}, auto, or any Ollama <model>:<tag> e.g. qwen4:35b-a3b)\n"
         " - [bold magenta]/progress <summarized|verbose>[/bold magenta]: Switch task progress reporting mode\n"
         " - [bold magenta]/clean[/bold magenta]: Clean up staging directories under .swainiti/\n"
         " - [bold magenta]/help[/bold magenta]: Show this help message"
@@ -219,15 +224,16 @@ def parse_interactive_command(prompt, parser):
 
     try:
         sub_args, unknown = parser.parse_known_args(tokens[start_idx:])
+        resolved_model = _resolve_cli_model_override(sub_args)
         if getattr(sub_args, "resume", None):
-            return f"resume {sub_args.resume}", sub_args.model, True
+            return f"resume {sub_args.resume}", resolved_model, True
         raw_task = sub_args.task
         if isinstance(raw_task, list):
             joined = " ".join(str(t) for t in raw_task if str(t).strip()).strip()
             task_str: Optional[str] = joined or None
         else:
             task_str = raw_task
-        return task_str, sub_args.model, True
+        return task_str, resolved_model, True
     except Exception:
         return None, None, False
 
@@ -419,12 +425,23 @@ def launch_adk_web_ui(
     return int(proc.returncode)
 
 
+def _resolve_cli_model_override(args: argparse.Namespace) -> Optional[str]:
+    """Combine ``--model`` and ``--family`` CLI options into a single model override."""
+    override: Optional[str] = getattr(args, "model", None)
+    family: Optional[str] = getattr(args, "family", None)
+    if family:
+        fam = str(family).strip().lower()
+        if not override or override.lower() == "local":
+            override = "local" if fam == "auto" else fam
+    return override
+
+
 def _parse_model_arg(value: str) -> str:
     cleaned = (value or "").strip()
     if is_valid_model_override(cleaned):
         return cleaned.lower() if ":" not in cleaned else cleaned
     raise argparse.ArgumentTypeError(
-        f"Invalid model '{value}'. Choose local, gemma, qwen, phi, gemini, claude, "
+        f"Invalid model '{value}'. Choose {', '.join(NAMED_MODEL_OVERRIDES)}, "
         "or an explicit Ollama model tag (e.g. qwen4:35b-a3b)."
     )
 
@@ -456,8 +473,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         type=_parse_model_arg,
         help=(
             "Force a specific model backend ('local' auto-selects the latest best Ollama model; "
-            "use 'gemma'/'qwen'/'phi' for a family, 'gemini'/'claude' for cloud, or any specific "
-            "Ollama tag like 'qwen4:35b-a3b' or 'gemma4:26b-a4b-it-q8_0')"
+            f"use a family shortcut ({'/'.join(f for f in SUPPORTED_LOCAL_FAMILIES if f != 'auto')}), "
+            "'gemini'/'claude' for cloud, or any specific Ollama tag like 'qwen4:35b-a3b' or 'gpt-oss:20b')"
+        ),
+    )
+    parser.add_argument(
+        "--family",
+        default=None,
+        choices=list(SUPPORTED_LOCAL_FAMILIES),
+        help=(
+            "Select a local Ollama open-weight model family "
+            f"({', '.join(SUPPORTED_LOCAL_FAMILIES)}); shorthand for '--model <family>'."
         ),
     )
     parser.add_argument(
@@ -654,7 +680,7 @@ def _handle_slash_command(
     if cmd == "/model":
         if len(parts) <= 1:
             console.print(
-                "[bold red]Usage: /model <local|gemma|qwen|phi|gemini|claude|auto|model:tag>[/bold red]"
+                f"[bold red]Usage: /model <{'|'.join(NAMED_MODEL_OVERRIDES)}|auto|model:tag>[/bold red]"
             )
             return False, model_override
         raw_val = parts[1].strip()
@@ -670,7 +696,7 @@ def _handle_slash_command(
             console.print(f"[bold green]Model override set to {display_val}[/bold green]")
             return False, selected
         console.print(
-            "[bold red]Invalid model. Options: local, gemma, qwen, phi, gemini, claude, auto, or an Ollama <model>:<tag>.[/bold red]"
+            f"[bold red]Invalid model. Options: {', '.join(NAMED_MODEL_OVERRIDES)}, auto, or an Ollama <model>:<tag>.[/bold red]"
         )
         return False, model_override
 
@@ -791,9 +817,11 @@ def main():
         if not cli_task and not args.resume:
             return
 
+    effective_model_override = _resolve_cli_model_override(args)
+
     if args.resume:
         try:
-            resume_task_by_id(orch, args.resume, model_override=args.model)
+            resume_task_by_id(orch, args.resume, model_override=effective_model_override)
         except KeyboardInterrupt:
             tasks = orch.task_store.load_tasks()
             tid = str(tasks[0].get("task_id") or args.resume) if tasks else args.resume
@@ -808,7 +836,7 @@ def main():
 
     if cli_task:
         try:
-            _execute_task_prompt(orch, intent_classifier, cli_task, args.model)
+            _execute_task_prompt(orch, intent_classifier, cli_task, effective_model_override)
         except KeyboardInterrupt:
             tasks = orch.task_store.load_tasks()
             if tasks:
@@ -822,7 +850,7 @@ def main():
             console.print(f"[bold red]Error running task: {exc}[/bold red]")
         return
 
-    _run_interactive_repl(orch, intent_classifier, parser, args.model)
+    _run_interactive_repl(orch, intent_classifier, parser, effective_model_override)
 
 
 if __name__ == "__main__":
