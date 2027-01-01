@@ -111,7 +111,7 @@ Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run ch
 
 ### 3. Memory-Aware Local Gemma 4 Selection
 
-`setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/swainiti/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.swainiti/local_model.env` (`SWAINITI_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:
+`setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/swainiti/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, persist those tuning variables for OS-managed Ollama services (`launchctl setenv` on macOS, Windows `User` environment variables, and non-destructive `systemd` drop-in guidance on Linux — warning with restart instructions if an already-running Ollama daemon needs a restart without force-killing it), select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.swainiti/local_model.env` (`SWAINITI_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:
 
 The setup scripts report the CI-pinned Ollama version and the detected local version. They reuse a working local installation and never update it; if no usable installation or running service exists, they install the CI-pinned version. Update an existing local Ollama installation manually from the [official downloads page](https://ollama.com/download) using the instructions for your OS, then rerun the setup script. Local and CI versions may differ.
 
