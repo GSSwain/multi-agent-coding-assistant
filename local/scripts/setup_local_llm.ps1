@@ -262,12 +262,22 @@ $env:OLLAMA_FLASH_ATTENTION = $SelectedFlashAttention
 $env:OLLAMA_KV_CACHE_TYPE = $SelectedKvCacheType
 $env:OLLAMA_CONTEXT_LENGTH = "$SelectedNumCtx"
 
+$PrevUserFlashAttention = [Environment]::GetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", "User")
+$PrevUserKvCacheType = [Environment]::GetEnvironmentVariable("OLLAMA_KV_CACHE_TYPE", "User")
+$UserOllamaEnvChanged = (
+    ($PrevUserFlashAttention -ne $SelectedFlashAttention) -or
+    ($PrevUserKvCacheType -ne $SelectedKvCacheType)
+)
+[Environment]::SetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", $SelectedFlashAttention, "User")
+[Environment]::SetEnvironmentVariable("OLLAMA_KV_CACHE_TYPE", $SelectedKvCacheType, "User")
+
 Write-Host "Detected system memory : $(Format-GbDisplay $TotalMemGb)"
 Write-Host "Reserved OS headroom   : $(Format-GbDisplay $EffectiveHeadroomGb)"
 Write-Host "Available model budget : $(Format-GbDisplay $ModelBudgetGb)"
 Write-Host "Model family           : $SelectedFamily"
 Write-Host "Selected local model   : $SelectedModel"
 Write-Host "Ollama tuning          : KV_CACHE_TYPE=$SelectedKvCacheType, FLASH_ATTENTION=$SelectedFlashAttention, CONTEXT_LENGTH=$SelectedNumCtx"
+Write-Host "Persisted Windows User Ollama tuning: OLLAMA_FLASH_ATTENTION=$SelectedFlashAttention, OLLAMA_KV_CACHE_TYPE=$SelectedKvCacheType"
 Write-Host "Swainiti CI Ollama version : $OllamaVersion"
 
 $OllamaExe = Resolve-OllamaCommand
@@ -324,6 +334,12 @@ if ($OllamaExe) {
 
 if (Test-OllamaReady) {
     Write-Host "Ollama service is already running."
+    if ($UserOllamaEnvChanged) {
+        [Console]::Error.WriteLine("Warning: Ollama is already running, and Windows User environment variables (OLLAMA_FLASH_ATTENTION=$SelectedFlashAttention, OLLAMA_KV_CACHE_TYPE=$SelectedKvCacheType) were missing or updated.")
+        [Console]::Error.WriteLine("Restart the Ollama tray app (Quit Ollama from the system tray and reopen it) or restart the Ollama service for the new tuning to take effect.")
+    } else {
+        Write-Host "Windows User Ollama tuning already matched the configured settings."
+    }
 } else {
     Write-Host "Starting Ollama service..."
     Start-Process -FilePath $OllamaExe -ArgumentList "serve" -WindowStyle Hidden

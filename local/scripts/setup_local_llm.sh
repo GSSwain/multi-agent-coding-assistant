@@ -173,6 +173,161 @@ format_gb_display() {
   fi
 }
 
+_unit_has_env_setting() {
+  local unit_text="$1"
+  local var_name="$2"
+  local var_val="$3"
+  printf '%s\n' "$unit_text" \
+    | grep -Ev '^[[:space:]]*[#;]' \
+    | grep -Eq "^[[:space:]]*Environment=(.*[[:space:]\"'])?${var_name}=${var_val}([[:space:]\"']|$)"
+}
+
+_macos_running_ollama_env_mismatches() {
+  local target_fa="$1"
+  local target_kv="$2"
+  if ! command -v ps >/dev/null 2>&1; then
+    return 1
+  fi
+  local ps_out
+  ps_out="$(ps eww -axo command 2>/dev/null || true)"
+  if [ -z "$ps_out" ]; then
+    return 1
+  fi
+  local serve_line
+  serve_line="$(printf '%s\n' "$ps_out" | grep -E '(^|/)ollama([[:space:]]|$).*serve' | head -n 1 || true)"
+  if [ -z "$serve_line" ]; then
+    return 1
+  fi
+  # Only evaluate process env when ps eww actually exposed environment pairs (e.g. PATH= or HOME=).
+  if ! printf '%s\n' "$serve_line" | grep -Eq '(^|[[:space:]])(PATH|HOME)='; then
+    return 1
+  fi
+  if ! printf '%s\n' "$serve_line" | grep -Eq "(^|[[:space:]])OLLAMA_FLASH_ATTENTION=${target_fa}([[:space:]]|$)"; then
+    return 0
+  fi
+  if ! printf '%s\n' "$serve_line" | grep -Eq "(^|[[:space:]])OLLAMA_KV_CACHE_TYPE=${target_kv}([[:space:]]|$)"; then
+    return 0
+  fi
+  return 1
+}
+
+configure_macos_ollama_service_env() {
+  local already_running="$1"
+  local target_fa="$2"
+  local target_kv="$3"
+  local env_changed=0
+  local launchctl_available=0
+
+  if command -v launchctl >/dev/null 2>&1; then
+    launchctl_available=1
+    local prev_fa prev_kv
+    prev_fa="$(launchctl getenv OLLAMA_FLASH_ATTENTION 2>/dev/null || true)"
+    prev_kv="$(launchctl getenv OLLAMA_KV_CACHE_TYPE 2>/dev/null || true)"
+    if [ "$prev_fa" != "$target_fa" ] || [ "$prev_kv" != "$target_kv" ]; then
+      env_changed=1
+    fi
+    if launchctl setenv OLLAMA_FLASH_ATTENTION "$target_fa" >/dev/null 2>&1 \
+      && launchctl setenv OLLAMA_KV_CACHE_TYPE "$target_kv" >/dev/null 2>&1; then
+      echo "Persisted macOS launchd Ollama tuning: OLLAMA_FLASH_ATTENTION=$target_fa, OLLAMA_KV_CACHE_TYPE=$target_kv"
+    else
+      echo "Warning: Could not persist OLLAMA_FLASH_ATTENTION / OLLAMA_KV_CACHE_TYPE via launchctl setenv." >&2
+      env_changed=1
+    fi
+  fi
+
+  if [ "$already_running" -eq 1 ]; then
+    local running_mismatch=0
+    if [ "$launchctl_available" -eq 0 ] || [ "$env_changed" -eq 1 ]; then
+      running_mismatch=1
+    elif _macos_running_ollama_env_mismatches "$target_fa" "$target_kv"; then
+      running_mismatch=1
+    fi
+
+    if [ "$running_mismatch" -eq 1 ]; then
+      echo "Warning: Ollama is already running, and its active daemon environment may not match OLLAMA_FLASH_ATTENTION=$target_fa / OLLAMA_KV_CACHE_TYPE=$target_kv." >&2
+      echo "Restart Ollama for these settings to take effect (the running daemon was not stopped automatically):" >&2
+      echo "  - Ollama.app : Quit Ollama from the menu bar and reopen Ollama.app" >&2
+      echo "  - Homebrew   : brew services restart ollama" >&2
+    else
+      echo "Active macOS launchd Ollama environment already matches configured tuning."
+    fi
+  fi
+}
+
+configure_linux_ollama_service_env() {
+  local already_running="$1"
+  local target_fa="$2"
+  local target_kv="$3"
+  local has_systemd_unit=0
+  local unit_content=""
+
+  if command -v systemctl >/dev/null 2>&1; then
+    unit_content="$(systemctl cat ollama.service 2>/dev/null || true)"
+    if [ -n "$unit_content" ]; then
+      has_systemd_unit=1
+    fi
+  fi
+
+  if [ "$has_systemd_unit" -eq 0 ] && [ "${SWAINITI_SKIP_HOST_SYSTEMD_SCAN:-0}" != "1" ]; then
+    for candidate in \
+      /etc/systemd/system/ollama.service \
+      /lib/systemd/system/ollama.service \
+      /usr/lib/systemd/system/ollama.service; do
+      if [ -f "$candidate" ]; then
+        has_systemd_unit=1
+        unit_content="$(cat "$candidate" 2>/dev/null || true)"
+        if [ -d /etc/systemd/system/ollama.service.d ]; then
+          for dropin in /etc/systemd/system/ollama.service.d/*.conf; do
+            if [ -f "$dropin" ]; then
+              unit_content="${unit_content}"$'\n'"$(cat "$dropin" 2>/dev/null || true)"
+            fi
+          done
+        fi
+        break
+      fi
+    done
+  fi
+
+  if [ "$has_systemd_unit" -eq 1 ]; then
+    local missing_systemd_env=0
+    if ! _unit_has_env_setting "$unit_content" "OLLAMA_FLASH_ATTENTION" "$target_fa" \
+      || ! _unit_has_env_setting "$unit_content" "OLLAMA_KV_CACHE_TYPE" "$target_kv"; then
+      missing_systemd_env=1
+    fi
+
+    if [ "$missing_systemd_env" -eq 1 ]; then
+      echo "Warning: systemd unit ollama.service does not configure OLLAMA_FLASH_ATTENTION=$target_fa and OLLAMA_KV_CACHE_TYPE=$target_kv." >&2
+      echo "To persist these settings for the Ollama systemd service, run:" >&2
+      echo "  sudo systemctl edit ollama" >&2
+      echo "and add the following drop-in (/etc/systemd/system/ollama.service.d/override.conf):" >&2
+      echo "  [Service]" >&2
+      echo "  Environment=\"OLLAMA_FLASH_ATTENTION=$target_fa\"" >&2
+      echo "  Environment=\"OLLAMA_KV_CACHE_TYPE=$target_kv\"" >&2
+      echo "Then reload and restart Ollama:" >&2
+      echo "  sudo systemctl daemon-reload && sudo systemctl restart ollama" >&2
+    else
+      echo "Linux systemd ollama.service already configures matching Ollama tuning."
+    fi
+  elif [ "$already_running" -eq 1 ]; then
+    echo "Warning: Ollama is already running, so process-scoped OLLAMA_FLASH_ATTENTION=$target_fa and OLLAMA_KV_CACHE_TYPE=$target_kv will not apply until the daemon is restarted with those environment variables." >&2
+    echo "If Ollama runs under systemd, configure /etc/systemd/system/ollama.service.d/override.conf via 'sudo systemctl edit ollama' and run 'sudo systemctl daemon-reload && sudo systemctl restart ollama'." >&2
+  fi
+}
+
+configure_os_ollama_service_env() {
+  local already_running="$1"
+  local os_name
+  os_name="$(uname -s 2>/dev/null || echo "")"
+  case "$os_name" in
+    Darwin)
+      configure_macos_ollama_service_env "$already_running" "$SELECTED_OLLAMA_FLASH_ATTENTION" "$SELECTED_OLLAMA_KV_CACHE_TYPE"
+      ;;
+    Linux)
+      configure_linux_ollama_service_env "$already_running" "$SELECTED_OLLAMA_FLASH_ATTENTION" "$SELECTED_OLLAMA_KV_CACHE_TYPE"
+      ;;
+  esac
+}
+
 PYTHON_BIN=""
 if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
   PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
@@ -360,7 +515,9 @@ fi
 # Check if Ollama service is already reachable on the default API port.
 if is_ollama_ready; then
   echo "Ollama service is already running."
+  configure_os_ollama_service_env 1
 else
+  configure_os_ollama_service_env 0
   echo "Checking/Starting Ollama service..."
   if command -v brew >/dev/null 2>&1 && brew list --versions ollama >/dev/null 2>&1; then
     echo "Starting Ollama daemon via Homebrew service..."
