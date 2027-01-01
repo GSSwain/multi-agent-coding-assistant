@@ -372,9 +372,9 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         self.assertIn("cron:", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("ubuntu-24.04-arm", text)
-        self.assertIn("timeout-minutes: 40", text)
+        self.assertIn("timeout-minutes: 55", text)
         self.assertIn(
-            "SWAINITI_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.SWAINITI_NIGHTLY_SCENARIO_TIMEOUT || vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '1800' }}",
+            "SWAINITI_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.SWAINITI_NIGHTLY_SCENARIO_TIMEOUT || vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '2700' }}",
             text,
         )
         self.assertIn("ollama-linux-${ollama_arch}.tar.zst", text)

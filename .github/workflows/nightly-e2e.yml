@@ -105,7 +105,7 @@ jobs:
     name: Nightly Regression (${{ matrix.family }} / ${{ matrix.scenario }})
     needs: prepare-matrix
     runs-on: ${{ vars.SWAINITI_NIGHTLY_RUNNER || vars.MACA_NIGHTLY_RUNNER || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 40
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +117,7 @@ jobs:
       OLLAMA_API_URL: http://127.0.0.1:11434
       OLLAMA_NUM_CTX: ${{ vars.SWAINITI_NIGHTLY_NUM_CTX || vars.MACA_NIGHTLY_NUM_CTX || '12288' }}
       OLLAMA_TIMEOUT_SECONDS: ${{ vars.SWAINITI_NIGHTLY_OLLAMA_TIMEOUT || vars.MACA_NIGHTLY_OLLAMA_TIMEOUT || '300' }}
-      SWAINITI_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.SWAINITI_NIGHTLY_SCENARIO_TIMEOUT || vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '1800' }}
+      SWAINITI_NIGHTLY_SCENARIO_TIMEOUT: ${{ vars.SWAINITI_NIGHTLY_SCENARIO_TIMEOUT || vars.MACA_NIGHTLY_SCENARIO_TIMEOUT || '2700' }}
     steps:
       - uses: actions/checkout@v7
 

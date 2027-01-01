@@ -1482,7 +1482,7 @@ def verify_completion_node(ctx: Context):
         is_test_failure_feedback = not is_done and feedback.startswith(
             "NO - Automated unit tests FAILED"
         )
-        effective_stagnant_limit = 2 if is_test_failure_feedback else stagnant_limit
+        effective_stagnant_limit = 1 if is_test_failure_feedback else stagnant_limit
         feedback_sig = "" if is_done else _failure_output_signature(feedback)
         prev_sig = str(ctx.state.get("verify_last_sig") or "")
         stagnant_count = 0
@@ -1528,7 +1528,9 @@ def verify_completion_node(ctx: Context):
                 console.print(
                     f"[bold red]Coder has NOT completed all steps. Feedback:[/bold red]\n{feedback}"
                 )
-                if hit_stagnant_limit:
+                if is_test_failure_feedback:
+                    reason = "Automated unit tests failed; advancing directly to QA triage."
+                elif hit_stagnant_limit:
                     repeat_n = max(stagnant_count, seen_sig_count)
                     reason = (
                         f"Repeated verification failure {repeat_n} times; advancing to QA triage."

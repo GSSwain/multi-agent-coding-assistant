@@ -158,9 +158,9 @@ class TestIsolatedTestRunner(unittest.TestCase):
             ctx.state["spec"] = "Implement clamp"
             ctx.state["generated_files"] = {"math_utils.py": "def clamp(v, lo, hi): return v\n"}
             ctx.state["max_nudge_attempts"] = 10
-            ctx.state["verify_attempt"] = 1
-            ctx.state["verify_last_sig"] = "AssertionError: assert -5 == -10"
-            ctx.state["verify_stagnant_count"] = 1
+            ctx.state["verify_attempt"] = 0
+            ctx.state["verify_last_sig"] = ""
+            ctx.state["verify_stagnant_count"] = 0
 
             repeated_feedback = (
                 "NO - Automated unit tests FAILED:\nAssertionError: assert -5 == -10"
@@ -184,7 +184,7 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0].actions.route, "done")
             self.assertEqual(events[0].output["stage"], "verify_max_reached")
-            self.assertEqual(ctx.state["verify_stagnant_count"], 2)
+            self.assertEqual(ctx.state["verify_stagnant_count"], 1)
 
             # Non-test verifier feedback keeps the 3-repeat threshold
             non_test_ctx = SimpleNamespace(
