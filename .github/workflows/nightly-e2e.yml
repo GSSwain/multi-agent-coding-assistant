@@ -269,7 +269,7 @@ jobs:
       issues: write
     steps:
       - name: Download nightly E2E reports
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: nightly-e2e-artifacts-*
           path: nightly-reports
