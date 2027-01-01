@@ -294,51 +294,80 @@ class QAStage:
         existing_tests = {fp: c for fp, c in generated_files.items() if is_test_file_path(fp)}
         updated_files: Dict[str, str] = {}
 
-        # Step 1: Audit test-spec scope when Coder already provided unit tests,
-        # or author/revise automated tests when missing or requested by diagnosis.
-        pre_run_diagnosis = self._prepare_qa_tests(
-            qa_agent=qa_agent,
-            qa_client=qa_client,
-            effective_task=effective_task,
-            spec=spec,
-            source_files=source_files,
-            existing_tests=existing_tests,
-            generated_files=generated_files,
-            updated_files=updated_files,
-            task_name=task_context.task_name,
-            attempt=attempt,
-            qa_feedback=qa_feedback,
-            force_generate_tests=force_generate_tests,
-            allow_code_revision_before_run=allow_code_revision_before_run,
+        # Step 1: Author/revise tests BEFORE execution only when no tests exist yet,
+        # test generation is explicitly forced, or QA is applying failure feedback.
+        # When existing test files are already present on Attempt 1, run them FIRST so
+        # QA never injects brand-new test files on top of broken code or failing tests.
+        should_audit_existing = (
+            attempt == 1
+            and not qa_feedback
+            and not force_generate_tests
+            and bool(existing_tests)
+            and not _is_mock(qa_client)
+            and not _is_mock(qa_agent)
         )
-        if pre_run_diagnosis is not None:
-            return "fix_code", None, pre_run_diagnosis, updated_files
+        should_generate_before_run = force_generate_tests or not existing_tests or bool(qa_feedback)
+        if should_generate_before_run:
+            pre_run_diagnosis = self._prepare_qa_tests(
+                qa_agent=qa_agent,
+                qa_client=qa_client,
+                effective_task=effective_task,
+                spec=spec,
+                source_files=source_files,
+                existing_tests=existing_tests,
+                generated_files=generated_files,
+                updated_files=updated_files,
+                task_name=task_context.task_name,
+                attempt=attempt,
+                qa_feedback=qa_feedback,
+                force_generate_tests=force_generate_tests,
+                allow_code_revision_before_run=allow_code_revision_before_run,
+                audit_only=False,
+            )
+            if pre_run_diagnosis is not None:
+                return "fix_code", None, pre_run_diagnosis, updated_files
 
         # Step 2: Run isolated compile, build, and automated tests in a separate process
-        with console.status(
-            f"[bold cyan]QA Engineer is running isolated build & test verification (Attempt {attempt})...",
-            spinner="dots",
-        ):
-            result = qa_agent.run_tests(
-                repo_path=self.orch.repo_path,
-                generated_files=generated_files,
-                spec_text=spec,
-                tech_context=task_context.tech_context,
-                timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
-                require_tests_run=True,
-                deleted_files=deleted_files,
-            )
+        result = self._execute_qa_tests(
+            qa_agent=qa_agent,
+            generated_files=generated_files,
+            spec=spec,
+            task_context=task_context,
+            attempt=attempt,
+            deleted_files=deleted_files,
+        )
 
-        if result.passed:
-            stripped_tests = find_unannotated_test_files(generated_files)
-            if stripped_tests:
-                result = replace(
-                    result,
-                    tests_passed=False,
-                    summary=(
-                        "Test file(s) missing executable test annotations (@Test / def test_): "
-                        + ", ".join(stripped_tests)
-                    ),
+        # Step 2b: Only invoke coverage expansion / test-scope audit on existing test
+        # files when existing tests pass (or compile/build passed with tests_run == 0).
+        if should_audit_existing and (
+            result.passed or (result.compiled and result.built and int(result.tests_run or 0) == 0)
+        ):
+            audit_diagnosis = self._prepare_qa_tests(
+                qa_agent=qa_agent,
+                qa_client=qa_client,
+                effective_task=effective_task,
+                spec=spec,
+                source_files=source_files,
+                existing_tests=existing_tests,
+                generated_files=generated_files,
+                updated_files=updated_files,
+                task_name=task_context.task_name,
+                attempt=attempt,
+                qa_feedback="",
+                force_generate_tests=False,
+                allow_code_revision_before_run=allow_code_revision_before_run,
+                audit_only=True,
+            )
+            if audit_diagnosis is not None:
+                return "fix_code", None, audit_diagnosis, updated_files
+            if updated_files:
+                result = self._execute_qa_tests(
+                    qa_agent=qa_agent,
+                    generated_files=generated_files,
+                    spec=spec,
+                    task_context=task_context,
+                    attempt=attempt,
+                    deleted_files=deleted_files,
                 )
 
         # Persist report, todo, and TaskContext
@@ -431,6 +460,47 @@ class QAStage:
         )
         return verdict, result, diagnosis, updated_files
 
+    def _execute_qa_tests(
+        self,
+        *,
+        qa_agent: Any,
+        generated_files: Dict[str, str],
+        spec: str,
+        task_context: TaskContext,
+        attempt: int,
+        deleted_files: Optional[List[str]] = None,
+    ) -> BuildTestResult:
+        """Run isolated compile, build, and automated tests, rejecting stripped test annotations."""
+        with console.status(
+            f"[bold cyan]QA Engineer is running isolated build & test verification (Attempt {attempt})...",
+            spinner="dots",
+        ):
+            result = cast(
+                BuildTestResult,
+                qa_agent.run_tests(
+                    repo_path=self.orch.repo_path,
+                    generated_files=generated_files,
+                    spec_text=spec,
+                    tech_context=task_context.tech_context,
+                    timeout_seconds=config.QA_TEST_TIMEOUT_SECONDS,
+                    require_tests_run=True,
+                    deleted_files=deleted_files,
+                ),
+            )
+
+        if result.passed:
+            stripped_tests = find_unannotated_test_files(generated_files)
+            if stripped_tests:
+                result = replace(
+                    result,
+                    tests_passed=False,
+                    summary=(
+                        "Test file(s) missing executable test annotations (@Test / def test_): "
+                        + ", ".join(stripped_tests)
+                    ),
+                )
+        return result
+
     def _prepare_qa_tests(
         self,
         *,
@@ -447,17 +517,21 @@ class QAStage:
         qa_feedback: str,
         force_generate_tests: bool,
         allow_code_revision_before_run: bool,
+        audit_only: bool = False,
     ) -> Optional[Dict[str, str]]:
-        """Audit or generate tests before execution; returns a CODER diagnosis if revision is needed."""
+        """Audit or generate tests; returns a CODER diagnosis if a pre-run revision is needed."""
         should_audit = (
-            attempt == 1
+            audit_only
+            and attempt == 1
             and not qa_feedback
             and not force_generate_tests
             and bool(existing_tests)
             and not _is_mock(qa_client)
             and not _is_mock(qa_agent)
         )
-        should_generate = force_generate_tests or not existing_tests or bool(qa_feedback)
+        should_generate = not audit_only and (
+            force_generate_tests or not existing_tests or bool(qa_feedback)
+        )
         if not should_audit and not should_generate:
             return None
 
