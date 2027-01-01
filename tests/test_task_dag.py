@@ -571,6 +571,74 @@ class TestPerSubtaskRoutingAndExecution(unittest.TestCase):
         mock_single.assert_called_once()
         self.assertIn("app.py", files)
 
+    def test_coalesce_same_file_subtasks_merges_sequential_single_file_tasks(self):
+        from swainiti.task_dag import coalesce_same_file_subtasks
+
+        fragmented_spec = """# Spec
+## Implementation Tasks
+- **T1**: Calculate total quantity [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: billing/calculator.py]
+  Sum item quantities.
+- **T2**: Apply bulk discount [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: billing/calculator.py]
+  Multiply subtotal by 0.9 when quantity >= 10.
+- **T3**: Round total [COMPLEXITY: SIMPLE] [DEPENDS: T2] [FILES: billing/calculator.py]
+  Preserve 2-decimal rounding.
+- **T4**: Test standard invoice [COMPLEXITY: SIMPLE] [DEPENDS: T3] [FILES: tests/test_billing.py]
+  Verify orders under 10 unchanged.
+- **T5**: Test bulk discount [COMPLEXITY: SIMPLE] [DEPENDS: T4] [FILES: tests/test_billing.py]
+  Verify orders >= 10 discounted.
+"""
+        subtasks = parse_spec_subtasks(fragmented_spec)
+        merged = coalesce_same_file_subtasks(subtasks)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0].id, "T1")
+        self.assertEqual(merged[0].complexity, "SIMPLE")
+        self.assertEqual(merged[0].target_files, ("billing/calculator.py",))
+        self.assertIn("Calculate total quantity", merged[0].description)
+        self.assertIn("Apply bulk discount", merged[0].description)
+        self.assertIn("Round total", merged[0].description)
+        self.assertEqual(merged[1].id, "T4")
+        self.assertEqual(merged[1].depends_on, ("T1",))
+        self.assertEqual(merged[1].target_files, ("tests/test_billing.py",))
+
+        # Intentional mixed-complexity split on the same file stays separate
+        mixed = parse_spec_subtasks(
+            "# Spec\n## Implementation Tasks\n"
+            "- **T1**: Simple helper [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: engine.py]\n"
+            "- **T2**: Core algorithm [COMPLEXITY: MEDIUM] [DEPENDS: T1] [FILES: engine.py]\n"
+        )
+        self.assertEqual(len(coalesce_same_file_subtasks(mixed)), 2)
+
+        client = mock.MagicMock()
+        client.generate.return_value = fragmented_spec
+        agent = SpecAgent(client)
+        out = agent.run("Update billing", "1. Update billing")
+        self.assertEqual(client.generate.call_count, 1)
+        out_tasks = parse_spec_subtasks(out)
+        self.assertEqual(len(out_tasks), 2)
+        self.assertEqual(out_tasks[1].depends_on, ("T1",))
+
+    def test_replace_implementation_tasks_section_handles_h3_heading(self):
+        from swainiti.task_dag import replace_implementation_tasks_section
+
+        spec = (
+            "## Spec Title\n\n"
+            "### Implementation Tasks\n"
+            "- **T1**: First [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: billing/calculator.py]\n"
+            "- **T2**: Second [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: tests/test_billing.py]\n"
+            "- **T3**: Third [COMPLEXITY: SIMPLE] [DEPENDS: T2] [FILES: tests/test_billing.py]\n\n"
+            "### File Changes Specification\n"
+            "Keep this section untouched.\n"
+        )
+        new_md = (
+            "- **T1**: First [COMPLEXITY: SIMPLE] [DEPENDS: none] [FILES: billing/calculator.py]\n"
+            "- **T2**: Combined tests [COMPLEXITY: SIMPLE] [DEPENDS: T1] [FILES: tests/test_billing.py]"
+        )
+        updated = replace_implementation_tasks_section(spec, new_md)
+        self.assertEqual(updated.count("Implementation Tasks"), 1)
+        self.assertIn("### File Changes Specification", updated)
+        self.assertIn("Keep this section untouched.", updated)
+        self.assertEqual(len(parse_spec_subtasks(updated)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

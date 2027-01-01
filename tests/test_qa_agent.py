@@ -114,6 +114,165 @@ class TestIsolatedTestRunner(unittest.TestCase):
             self.assertEqual(res.failures, 0)
             self.assertEqual(res.errors, 0)
 
+    def test_nested_python_project_subdir_is_added_to_pythonpath(self):
+        """Regression test: `my_python_project/greeting.py` + `my_python_project/tests/test_greeting.py`
+        importing `from greeting import greet` must pass without ModuleNotFoundError."""
+        with tempfile.TemporaryDirectory(prefix="swainiti-runner-nested-") as tmpdir:
+            files = {
+                "my_python_project/greeting.py": "def greet(name: str) -> str:\n    return f'Hello, {name}'\n",
+                "my_python_project/tests/test_greeting.py": (
+                    "import unittest\n"
+                    "from greeting import greet\n\n"
+                    "class TestGreeting(unittest.TestCase):\n"
+                    "    def test_greet(self):\n"
+                    "        self.assertEqual(greet('Swainiti'), 'Hello, Swainiti')\n"
+                ),
+            }
+            res = run_build_and_tests(tmpdir, files, require_tests_run=True)
+            self.assertTrue(res.passed, res.summary + "\n" + res.stderr)
+            self.assertEqual(res.tests_run, 1)
+            self.assertEqual(res.errors, 0)
+
+    def test_uses_pytest_project_detects_pytest_import_without_config_file(self):
+        from swainiti.test_runner import _uses_pytest_project
+
+        with tempfile.TemporaryDirectory(prefix="swainiti-pytest-import-") as tmpdir:
+            tests_dir = Path(tmpdir) / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_multiply.py").write_text(
+                "import pytest\n\ndef test_mul():\n    assert 3 * 4 == 12\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(_uses_pytest_project(Path(tmpdir)))
+
+    def test_verify_completion_exits_early_on_stagnant_identical_failures(self):
+        from types import SimpleNamespace
+
+        from swainiti.adk_workflow import verify_completion_node
+
+        with tempfile.TemporaryDirectory(prefix="swainiti-stagnant-verify-") as tmpdir:
+            orch = Orchestrator(repo_path=tmpdir)
+            ctx = SimpleNamespace(state={})
+            ctx.state["task"] = "Implement clamp"
+            ctx.state["task_name"] = "implement-clamp"
+            ctx.state["spec"] = "Implement clamp"
+            ctx.state["generated_files"] = {"math_utils.py": "def clamp(v, lo, hi): return v\n"}
+            ctx.state["max_nudge_attempts"] = 10
+            ctx.state["verify_attempt"] = 0
+            ctx.state["verify_last_sig"] = ""
+            ctx.state["verify_stagnant_count"] = 0
+
+            repeated_feedback = (
+                "NO - Automated unit tests FAILED:\nAssertionError: assert -5 == -10"
+            )
+            with (
+                mock.patch("swainiti.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "swainiti.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("swainiti.adk_workflow._save_task_context"),
+                mock.patch("swainiti.adk_workflow._sync_checkpoint"),
+                mock.patch("swainiti.adk_workflow._update_store"),
+                mock.patch("swainiti.adk_workflow._emit_stage_progress"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, repeated_feedback)
+                ):
+                    events = list(verify_completion_node._unwrapped_func(ctx))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].actions.route, "done")
+            self.assertEqual(events[0].output["stage"], "verify_max_reached")
+            self.assertEqual(ctx.state["verify_stagnant_count"], 1)
+
+            # Non-test verifier feedback keeps the 3-repeat threshold
+            non_test_ctx = SimpleNamespace(
+                state={
+                    "task": "Implement clamp",
+                    "task_name": "implement-clamp",
+                    "spec": "Implement clamp",
+                    "generated_files": {"math_utils.py": "def clamp(v, lo, hi): return v\n"},
+                    "max_nudge_attempts": 10,
+                    "verify_attempt": 1,
+                    "verify_last_sig": "NO - missing docstring",
+                    "verify_stagnant_count": 1,
+                    "verify_seen_sigs": {"NO - missing docstring": 1},
+                }
+            )
+            with (
+                mock.patch("swainiti.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "swainiti.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("swainiti.adk_workflow._save_task_context"),
+                mock.patch("swainiti.adk_workflow._sync_checkpoint"),
+                mock.patch("swainiti.adk_workflow._update_store"),
+                mock.patch("swainiti.adk_workflow._emit_stage_progress"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, "NO - missing docstring")
+                ):
+                    nudge_events = list(verify_completion_node._unwrapped_func(non_test_ctx))
+            self.assertEqual(nudge_events[0].actions.route, "nudge")
+            self.assertEqual(non_test_ctx.state["verify_stagnant_count"], 2)
+
+    def test_failure_output_signature_ignores_ephemeral_sandbox_paths(self):
+        from swainiti.adk_workflow import _failure_output_signature
+
+        trace_a = (
+            'File "/tmp/swainiti-qa-sandbox-abc123/tests/test_billing.py", line 18, in test_x\n'
+            "AssertionError: 55.0 != 63.0\n"
+            "Ran 4 tests in 0.001s\n"
+        )
+        trace_b = (
+            'File "/tmp/swainiti-qa-sandbox-xyz987/tests/test_billing.py", line 18, in test_x\n'
+            "AssertionError: 55.0 != 63.0\n"
+            "Ran 4 tests in 0.004s\n"
+        )
+        self.assertEqual(_failure_output_signature(trace_a), _failure_output_signature(trace_b))
+
+    def test_verify_completion_exits_early_on_consecutive_noop_nudges(self):
+        from types import SimpleNamespace
+
+        from swainiti.adk_workflow import _generated_files_digest, verify_completion_node
+
+        files = {"calc.py": "def multiply(a, b):\n    return a * b\n"}
+        with tempfile.TemporaryDirectory(prefix="swainiti-noop-verify-") as tmpdir:
+            orch = Orchestrator(repo_path=tmpdir)
+            ctx = SimpleNamespace(state={})
+            ctx.state["task"] = "Implement multiply"
+            ctx.state["task_name"] = "implement-multiply"
+            ctx.state["spec"] = "Implement multiply"
+            ctx.state["generated_files"] = files
+            ctx.state["max_nudge_attempts"] = 10
+            ctx.state["verify_attempt"] = 2
+            ctx.state["verify_last_files_hash"] = _generated_files_digest(files)
+            ctx.state["verify_unchanged_files_count"] = 1
+
+            with (
+                mock.patch("swainiti.adk_workflow._get_or_create_runtime") as mock_rt,
+                mock.patch(
+                    "swainiti.adk_workflow._ensure_model_client",
+                    return_value=("LOCAL", mock.MagicMock()),
+                ),
+                mock.patch("swainiti.adk_workflow._save_task_context"),
+                mock.patch("swainiti.adk_workflow._sync_checkpoint"),
+                mock.patch("swainiti.adk_workflow._update_store"),
+                mock.patch("swainiti.adk_workflow._emit_stage_progress"),
+            ):
+                mock_rt.return_value.orchestrator = orch
+                with mock.patch.object(
+                    orch, "_is_coder_done", return_value=(False, "NO - slightly rephrased feedback")
+                ):
+                    events = list(verify_completion_node._unwrapped_func(ctx))
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].actions.route, "done")
+            self.assertEqual(events[0].output["stage"], "verify_max_reached")
+            self.assertEqual(ctx.state["verify_unchanged_files_count"], 2)
+
     def test_timeout_kills_hung_test_process_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="swainiti-runner-timeout-") as tmpdir:
             files = {

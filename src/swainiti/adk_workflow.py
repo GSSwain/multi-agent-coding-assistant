@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import uuid
@@ -1477,7 +1478,48 @@ def verify_completion_node(ctx: Context):
             )
         _save_task_context(ctx, tc)
 
-        if is_done or attempt >= max_attempts - 1:
+        stagnant_limit = 3
+        is_test_failure_feedback = not is_done and feedback.startswith(
+            "NO - Automated unit tests FAILED"
+        )
+        effective_stagnant_limit = 1 if is_test_failure_feedback else stagnant_limit
+        feedback_sig = "" if is_done else _failure_output_signature(feedback)
+        prev_sig = str(ctx.state.get("verify_last_sig") or "")
+        stagnant_count = 0
+        seen_sigs_raw = ctx.state.get("verify_seen_sigs")
+        seen_sigs: Dict[str, int] = dict(seen_sigs_raw) if isinstance(seen_sigs_raw, dict) else {}
+        seen_sig_count = 0
+        files_hash = _generated_files_digest(generated_files)
+        prev_files_hash = str(ctx.state.get("verify_last_files_hash") or "")
+        unchanged_files_count = 0
+        if not is_done:
+            if feedback_sig:
+                stagnant_count = (
+                    int(ctx.state.get("verify_stagnant_count", 0)) + 1
+                    if feedback_sig == prev_sig
+                    else 1
+                )
+                seen_sig_count = int(seen_sigs.get(feedback_sig, 0)) + 1
+                seen_sigs[feedback_sig] = seen_sig_count
+            ctx.state["verify_last_sig"] = feedback_sig
+            ctx.state["verify_stagnant_count"] = stagnant_count
+            ctx.state["verify_seen_sigs"] = seen_sigs
+            if prev_files_hash and files_hash == prev_files_hash:
+                unchanged_files_count = int(ctx.state.get("verify_unchanged_files_count", 0)) + 1
+            ctx.state["verify_last_files_hash"] = files_hash
+            ctx.state["verify_unchanged_files_count"] = unchanged_files_count
+        else:
+            ctx.state["verify_last_sig"] = ""
+            ctx.state["verify_stagnant_count"] = 0
+            ctx.state["verify_seen_sigs"] = {}
+            ctx.state["verify_last_files_hash"] = files_hash
+            ctx.state["verify_unchanged_files_count"] = 0
+
+        hit_stagnant_limit = not is_done and (
+            stagnant_count >= effective_stagnant_limit or seen_sig_count >= effective_stagnant_limit
+        )
+        hit_noop_limit = not is_done and unchanged_files_count >= 2
+        if is_done or hit_stagnant_limit or hit_noop_limit or attempt >= max_attempts - 1:
             if is_done:
                 console.print(
                     "[bold green]Coder confirmed all planned tasks are complete![/bold green]"
@@ -1486,9 +1528,21 @@ def verify_completion_node(ctx: Context):
                 console.print(
                     f"[bold red]Coder has NOT completed all steps. Feedback:[/bold red]\n{feedback}"
                 )
-                console.print(
-                    "[bold red]Reached maximum coder nudge attempts. Proceeding to review.[/bold red]"
-                )
+                if is_test_failure_feedback:
+                    reason = "Automated unit tests failed; advancing directly to QA triage."
+                elif hit_stagnant_limit:
+                    repeat_n = max(stagnant_count, seen_sig_count)
+                    reason = (
+                        f"Repeated verification failure {repeat_n} times; advancing to QA triage."
+                    )
+                elif hit_noop_limit:
+                    reason = (
+                        "Coder made no file changes across consecutive nudges; "
+                        "advancing to QA triage."
+                    )
+                else:
+                    reason = "Reached maximum coder nudge attempts. Proceeding to review."
+                console.print(f"[bold red]{reason}[/bold red]")
             store_updates: Dict[str, Any] = {
                 "stage": "coded",
                 "generated_files": list(generated_files.keys()),
@@ -1560,6 +1614,26 @@ def _format_qa_feedback(raw_fix: str, last_output: str) -> str:
     return raw_fix
 
 
+def _generated_files_digest(generated_files: Dict[str, str]) -> str:
+    """Compute a deterministic SHA-256 digest over generated workspace files."""
+    hasher = hashlib.sha256()
+    for path in sorted(generated_files):
+        hasher.update(path.encode("utf-8", errors="replace"))
+        hasher.update(b"\0")
+        hasher.update(str(generated_files[path]).encode("utf-8", errors="replace"))
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def _normalize_failure_sig_line(line: str) -> str:
+    """Strip ephemeral sandbox paths and timing suffixes for stable failure signatures."""
+    normalized = re.sub(r"swainiti-qa-sandbox-[A-Za-z0-9_-]+", "swainiti-qa-sandbox", line)
+    normalized = re.sub(r"\.tmp[A-Za-z0-9_-]+", ".tmp", normalized)
+    normalized = re.sub(r"\(\d+\.\d+s\)", "", normalized)
+    normalized = re.sub(r"\bin \d+\.\d+s\b", "in <T>s", normalized)
+    return normalized.strip()
+
+
 def _failure_output_signature(output: str) -> str:
     """Build a normalized signature of failing lines to detect stagnant identical retries."""
     if not output:
@@ -1582,14 +1656,16 @@ def _failure_output_signature(output: str) -> str:
                 "test_",
             )
         ):
-            # Strip timing suffixes like `(0.00s)` so identical failures hash identically
-            normalized = re.sub(r"\(\d+\.\d+s\)", "", line).strip()
-            sig_lines.append(normalized)
+            sig_lines.append(_normalize_failure_sig_line(line))
             if len(sig_lines) >= 20:
                 break
     if sig_lines:
         return "\n".join(sig_lines)
-    return "\n".join(line.strip() for line in output.splitlines()[-12:] if line.strip())
+    return "\n".join(
+        _normalize_failure_sig_line(line.strip())
+        for line in output.splitlines()[-12:]
+        if line.strip()
+    )
 
 
 def _apply_qa_regression_guard(

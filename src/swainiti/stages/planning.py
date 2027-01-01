@@ -454,8 +454,10 @@ class PlanningStage:
                         ans = str(
                             prompt_ask_fn(f"[bold cyan]Q{idx}: {question}[/bold cyan]", default="")
                         ).strip()
-                    except (KeyboardInterrupt, EOFError):
+                    except KeyboardInterrupt:
                         raise
+                    except EOFError:
+                        ans = ""
                     except Exception:
                         ans = ""
                     if ans:
