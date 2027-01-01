@@ -7,7 +7,7 @@ name = "swainiti"
 version = "1.0.0a0"
 description = "Swainiti: A local-first, multi-agent AI coding assistant supporting local open-weight models (Gemma, Qwen, Phi-4 via Ollama) and cloud LLMs (Gemini, Claude)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 license = {text = "MIT"}
 authors = [
     { name = "GSSwain" },
@@ -75,6 +75,7 @@ packages = ["src/swainiti"]
 [tool.uv]
 constraint-dependencies = [
     "markdownify>=0.14.1",
+    "soupsieve>=4.0.0",
 ]
 required-environments = [
     "sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.14'",
