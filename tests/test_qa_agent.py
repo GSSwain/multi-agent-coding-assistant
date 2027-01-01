@@ -766,7 +766,7 @@ class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIsNone(calls[0]["extra_env"])
 
-    def test_npm_install_eacces_logs_chown_recommendation_and_retries_with_isolated_cache(self):
+    def test_npm_install_eacces_non_tty_ci_auto_retries_with_isolated_cache(self):
         from swainiti import test_runner
 
         sandbox = self.repo / "sandbox"
@@ -792,11 +792,13 @@ class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
                 test_runner, "_select_node_install_command", return_value=["npm", "install"]
             ),
             mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
-            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+            mock.patch.object(test_runner.Prompt, "ask") as mock_prompt,
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": "", "CI": "true"}, clear=False),
             self.assertLogs("swainiti.test_runner", level="WARNING") as logs,
         ):
             _, build_cmd, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
 
+        mock_prompt.assert_not_called()
         self.assertIsNone(fail_res)
         self.assertEqual(len(calls), 2)
         self.assertIsNone(calls[0]["extra_env"])
@@ -808,6 +810,135 @@ class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
         self.assertIn("isolated NPM_CONFIG_CACHE", build_cmd)
         joined_logs = "\n".join(logs.output)
         self.assertIn('sudo chown -R $(id -u):$(id -g) "$HOME/.npm"', joined_logs)
+
+    def test_npm_install_eacces_tty_retry_uses_default_cache(self):
+        from swainiti import test_runner
+
+        sandbox = self.repo / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "package.json").write_text(
+            '{"name": "demo", "dependencies": {"zod": "^3.0.0"}}', encoding="utf-8"
+        )
+        calls: list[dict[str, object]] = []
+
+        def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+            calls.append({"cmd": list(cmd), "extra_env": extra_env})
+            if len(calls) == 1:
+                return (
+                    243,
+                    "",
+                    "npm error code EACCES\nnpm error path /Users/me/.npm/_cacache",
+                    False,
+                )
+            return (0, "added 1 package", "", False)
+
+        with (
+            mock.patch.object(
+                test_runner, "_select_node_install_command", return_value=["npm", "install"]
+            ),
+            mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+            mock.patch.object(test_runner, "_is_interactive_tty", return_value=True),
+            mock.patch.object(test_runner.Prompt, "ask", return_value="retry") as mock_prompt,
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+            self.assertLogs("swainiti.test_runner", level="WARNING"),
+        ):
+            _, build_cmd, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+        mock_prompt.assert_called_once()
+        self.assertIsNone(fail_res)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(calls[0]["extra_env"])
+        self.assertIsNone(calls[1]["extra_env"])
+        self.assertNotIn("isolated NPM_CONFIG_CACHE", build_cmd)
+
+    def test_npm_install_eacces_tty_temp_and_eof_use_isolated_cache(self):
+        from swainiti import test_runner
+
+        for prompt_effect in ("temp", EOFError()):
+            with self.subTest(prompt_effect=prompt_effect):
+                sandbox = self.repo / f"sandbox-{type(prompt_effect).__name__}"
+                sandbox.mkdir(exist_ok=True)
+                (sandbox / "package.json").write_text(
+                    '{"name": "demo", "dependencies": {"zod": "^3.0.0"}}', encoding="utf-8"
+                )
+                calls: list[dict[str, object]] = []
+
+                def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+                    calls.append({"cmd": list(cmd), "extra_env": extra_env})
+                    if len(calls) == 1:
+                        return (
+                            243,
+                            "",
+                            "npm error code EACCES\nnpm error path /Users/me/.npm/_cacache",
+                            False,
+                        )
+                    return (0, "added 1 package", "", False)
+
+                prompt_kwargs = (
+                    {"side_effect": prompt_effect}
+                    if isinstance(prompt_effect, BaseException)
+                    else {"return_value": prompt_effect}
+                )
+                with (
+                    mock.patch.object(
+                        test_runner, "_select_node_install_command", return_value=["npm", "install"]
+                    ),
+                    mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+                    mock.patch.object(test_runner, "_is_interactive_tty", return_value=True),
+                    mock.patch.object(test_runner.Prompt, "ask", **prompt_kwargs),
+                    mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+                    self.assertLogs("swainiti.test_runner", level="WARNING"),
+                ):
+                    _, build_cmd, fail_res = test_runner._run_node_build_gate(
+                        sandbox, "", 60.0, 0.0
+                    )
+
+                self.assertIsNone(fail_res)
+                self.assertEqual(len(calls), 2)
+                retry_env = calls[1]["extra_env"]
+                self.assertIsInstance(retry_env, dict)
+                assert isinstance(retry_env, dict)
+                self.assertTrue(str(retry_env["NPM_CONFIG_CACHE"]).startswith(str(sandbox)))
+                self.assertIn("isolated NPM_CONFIG_CACHE", build_cmd)
+
+    def test_npm_install_eacces_tty_abort_fails_without_retry_with_chown_hint(self):
+        from swainiti import test_runner
+
+        sandbox = self.repo / "sandbox-abort"
+        sandbox.mkdir()
+        (sandbox / "package.json").write_text(
+            '{"name": "demo", "dependencies": {"zod": "^3.0.0"}}', encoding="utf-8"
+        )
+        calls: list[dict[str, object]] = []
+
+        def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+            calls.append({"cmd": list(cmd), "extra_env": extra_env})
+            return (
+                243,
+                "",
+                "npm error code EACCES\nnpm error path /Users/me/.npm/_cacache",
+                False,
+            )
+
+        with (
+            mock.patch.object(
+                test_runner, "_select_node_install_command", return_value=["npm", "install"]
+            ),
+            mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+            mock.patch.object(test_runner, "_is_interactive_tty", return_value=True),
+            mock.patch.object(test_runner.Prompt, "ask", return_value="abort") as mock_prompt,
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+            self.assertLogs("swainiti.test_runner", level="WARNING"),
+        ):
+            _, _, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+        mock_prompt.assert_called_once()
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(fail_res)
+        assert fail_res is not None
+        self.assertFalse(fail_res.built)
+        self.assertIn('sudo chown -R $(id -u):$(id -g) "$HOME/.npm"', fail_res.stderr)
+        self.assertIn('sudo chown -R $(id -u):$(id -g) "$HOME/.npm"', fail_res.summary)
 
     def test_npm_install_non_eacces_error_does_not_trigger_cache_fallback(self):
         from swainiti import test_runner
