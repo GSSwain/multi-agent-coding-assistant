@@ -348,6 +348,10 @@ QA_MAX_ATTEMPTS: int = _parse_int_env(os.environ.get("SWAINITI_QA_MAX_ATTEMPTS")
 if QA_MAX_ATTEMPTS <= 0:
     QA_MAX_ATTEMPTS = 5
 
+QA_COMPLEX_MAX_ATTEMPTS: int = _parse_int_env(os.environ.get("SWAINITI_QA_COMPLEX_MAX_ATTEMPTS"), 7)
+if QA_COMPLEX_MAX_ATTEMPTS <= 0:
+    QA_COMPLEX_MAX_ATTEMPTS = 7
+
 # Automatic bounded recovery on transient LLM timeouts / transport failures
 AUTO_RESUME_MAX_RETRIES: int = max(
     0, _parse_int_env(os.environ.get("SWAINITI_AUTO_RESUME_MAX_RETRIES"), 2)

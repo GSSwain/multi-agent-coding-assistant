@@ -1631,6 +1631,48 @@ def _failure_output_signature(output: str) -> str:
     return build_qa_failure_signature(output)
 
 
+def _resolve_max_qa_attempts(ctx: Context) -> int:
+    """Resolve QA attempt budget: 7 for COMPLEX tasks (default), 5 for SIMPLE/MEDIUM."""
+    explicit = ctx.state.get("max_qa_attempts")
+    if explicit is not None:
+        return max(1, int(explicit))
+    base_attempts = max(1, int(config.QA_MAX_ATTEMPTS))
+    complexity = str(ctx.state.get("complexity") or "").strip().upper()
+    env_override = os.environ.get("SWAINITI_QA_MAX_ATTEMPTS", "").strip()
+    if complexity == "COMPLEX" and not env_override and base_attempts == 5:
+        return max(base_attempts, int(getattr(config, "QA_COMPLEX_MAX_ATTEMPTS", 7)))
+    return base_attempts
+
+
+def _is_catastrophic_qa_regression(
+    *,
+    best_score: Tuple[int, int, int, int],
+    best_tests_run: int,
+    cur_score: Tuple[int, int, int, int],
+    cur_tests_run: int,
+    prev_sig: str,
+    cur_sig: str,
+) -> bool:
+    """Return True only when a QA fix causes a catastrophic regression that warrants rollback.
+
+    Preserves forward progress when compilation, build, and test discovery remain intact,
+    the normalized failure signature changed, and at least 50% of passing tests still pass.
+    """
+    best_compiled, best_built, best_passed, _ = best_score
+    cur_compiled, cur_built, cur_passed, _ = cur_score
+
+    if (best_compiled == 1 and cur_compiled == 0) or (best_built == 1 and cur_built == 0):
+        return True
+    if best_tests_run > 0 and cur_tests_run == 0:
+        return True
+    if cur_passed < best_passed:
+        if cur_sig == prev_sig:
+            return True
+        if cur_passed < max(1, best_passed // 2):
+            return True
+    return False
+
+
 def _apply_qa_regression_guard(
     ctx: Context,
     rt: _WorkflowRuntime,
@@ -1643,23 +1685,46 @@ def _apply_qa_regression_guard(
     current_output: str,
     verdict: str,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """Revert staged files when a fix attempt regresses test results; detect stagnant retries."""
+    """Revert staged files on catastrophic QA regression; detect stagnant retries."""
     if test_result is None:
         return diagnosis, current_output, verdict
 
     cur_score = _qa_result_score(test_result)
+    cur_tests_run = int(getattr(test_result, "tests_run", 0) or 0)
+    cur_sig = _failure_output_signature(current_output)
     best_score_raw = ctx.state.get("qa_best_score")
     best_files_raw = ctx.state.get("qa_best_files")
-    regressed = (
+    has_best = (
         isinstance(best_score_raw, (list, tuple))
         and len(best_score_raw) == 4
         and isinstance(best_files_raw, dict)
         and bool(best_files_raw)
-        and cur_score < tuple(best_score_raw)
     )
+    regressed = False
+    if has_best:
+        best_tuple_check = (
+            int(best_score_raw[0]),
+            int(best_score_raw[1]),
+            int(best_score_raw[2]),
+            int(best_score_raw[3]),
+        )
+        default_best_tests_run = best_tuple_check[2] + (-best_tuple_check[3])
+        best_tests_run = int(ctx.state.get("qa_best_tests_run", default_best_tests_run) or 0)
+        prev_best_sig = _failure_output_signature(
+            str(ctx.state.get("qa_best_output") or ctx.state.get("qa_last_output") or "")
+        )
+        regressed = _is_catastrophic_qa_regression(
+            best_score=best_tuple_check,
+            best_tests_run=best_tests_run,
+            cur_score=cur_score,
+            cur_tests_run=cur_tests_run,
+            prev_sig=prev_best_sig,
+            cur_sig=cur_sig,
+        )
     if not regressed:
         ctx.state["qa_coder_regressions"] = 0
         ctx.state["qa_best_score"] = list(cur_score)
+        ctx.state["qa_best_tests_run"] = cur_tests_run
         ctx.state["qa_best_files"] = dict(generated_files)
         ctx.state["qa_best_diagnosis"] = dict(diagnosis or {})
         ctx.state["qa_best_output"] = current_output
@@ -1667,7 +1732,6 @@ def _apply_qa_regression_guard(
         # Stagnation guard: if repeated CODER attempts produce the exact same test failure
         # signature with zero score improvement, hand off to QA to inspect/fix test setup.
         target = str((diagnosis or {}).get("target") or "CODER").upper()
-        cur_sig = _failure_output_signature(current_output)
         prev_sig = str(ctx.state.get("qa_last_coder_failure_sig") or "")
         if verdict == "fix_code" and target == "CODER" and cur_sig:
             if cur_sig == prev_sig:
@@ -1761,7 +1825,7 @@ def qa_test_node(ctx: Context):
     generated_files: Dict[str, str] = dict(ctx.state.get("generated_files") or {})
     repo_files_content: Dict[str, str] = dict(ctx.state.get("repo_files_content") or {})
     qa_attempt = int(ctx.state.get("qa_attempt", 0))
-    max_qa_attempts = int(ctx.state.get("max_qa_attempts", config.QA_MAX_ATTEMPTS))
+    max_qa_attempts = _resolve_max_qa_attempts(ctx)
     qa_feedback = str(ctx.state.get("qa_feedback") or "")
     allow_pre_rev = bool(ctx.state.get("qa_allow_pre_revision", True))
     _, client = _ensure_model_client(ctx, rt)
@@ -1944,7 +2008,7 @@ def qa_test_node(ctx: Context):
                 "failure_excerpt": _failure_output_signature(current_output)[:500],
             }
         )
-        ctx.state["qa_attempt_history"] = prior_attempts[-5:]
+        ctx.state["qa_attempt_history"] = prior_attempts[-max_qa_attempts:]
 
         if verdict == "fix_tests":
             raw_fix = str(

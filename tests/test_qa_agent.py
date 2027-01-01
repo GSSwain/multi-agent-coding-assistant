@@ -1149,5 +1149,327 @@ class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
         self.assertEqual(diag_test_err["target"], "QA")
 
 
+class TestQaPipelineStabilityFixes(unittest.TestCase):
+    """Tests for QA coverage-audit gating, catastrophic-only revert, and COMPLEX budget."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmpdir.name)
+        self.old_researcher = config.RESEARCHER_MODE
+        self.old_sandbox = config.SANDBOX_READ_ONLY
+        self.old_max_qa = config.QA_MAX_ATTEMPTS
+        self.old_complex_max_qa = config.QA_COMPLEX_MAX_ATTEMPTS
+        config.RESEARCHER_MODE = "off"
+        config.SANDBOX_READ_ONLY = False
+
+    def tearDown(self):
+        config.RESEARCHER_MODE = self.old_researcher
+        config.SANDBOX_READ_ONLY = self.old_sandbox
+        config.QA_MAX_ATTEMPTS = self.old_max_qa
+        config.QA_COMPLEX_MAX_ATTEMPTS = self.old_complex_max_qa
+        self.tmpdir.cleanup()
+
+    def _make_stub_client(self):
+        class _StubClient:
+            model = "local-stub"
+
+            def generate(self, *args, **kwargs):
+                return ""
+
+        return _StubClient()
+
+    def test_attempt1_skips_audit_when_existing_tests_or_build_fail(self):
+        """QA Attempt 1 must NOT author brand-new tests when existing tests or build fail."""
+        from swainiti.context import TaskContext
+        from swainiti.stages.qa import QAStage
+
+        for label, failed_result in (
+            (
+                "existing_tests_fail",
+                BuildTestResult(
+                    compiled=True,
+                    built=True,
+                    tests_passed=False,
+                    tests_run=20,
+                    failures=4,
+                    errors=7,
+                    stderr="FAIL: test_create_task\nAssertionError: 500 != 201\n",
+                    summary="Tests failed (4 failures, 7 errors)",
+                ),
+            ),
+            (
+                "compile_failed",
+                BuildTestResult(
+                    compiled=False,
+                    built=False,
+                    tests_passed=False,
+                    tests_run=0,
+                    errors=1,
+                    stderr="SyntaxError: invalid syntax\n",
+                    summary="Compilation failed",
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                orch = Orchestrator(repo_path=str(self.repo))
+                stage = QAStage(orch)
+                tc = TaskContext(
+                    task="Build API", task_name=f"qa-skip-{label}", repo_path=str(self.repo)
+                )
+                files = {
+                    "app.py": "def run(): return 1\n",
+                    "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n",
+                }
+                with (
+                    mock.patch.object(
+                        QAEngineerAgent, "run_tests", return_value=failed_result
+                    ) as mock_run,
+                    mock.patch.object(QAEngineerAgent, "audit_test_coverage") as mock_audit,
+                    mock.patch.object(QAEngineerAgent, "generate_tests") as mock_gen,
+                    mock.patch.object(
+                        QAEngineerAgent,
+                        "diagnose_failure",
+                        return_value={
+                            "target": "CODER",
+                            "root_cause": "handler error",
+                            "fix_instructions": "Fix app.py",
+                        },
+                    ),
+                ):
+                    verdict, result, _, updated = stage.run_qa_gate_step(
+                        task_description="Build API",
+                        spec="Spec",
+                        generated_files=dict(files),
+                        client=self._make_stub_client(),
+                        task_context=tc,
+                        attempt=1,
+                    )
+
+                self.assertEqual(verdict, "fix_code")
+                self.assertIsNotNone(result)
+                self.assertEqual(updated, {})
+                mock_run.assert_called_once()
+                mock_audit.assert_not_called()
+                mock_gen.assert_not_called()
+
+    def test_attempt1_runs_audit_when_existing_tests_pass_or_zero_run_with_valid_build(self):
+        """QA Attempt 1 invokes audit_test_coverage when existing tests pass or tests_run == 0."""
+        from swainiti.context import TaskContext
+        from swainiti.stages.qa import QAStage
+
+        passing_result = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=True,
+            tests_run=5,
+            summary="5 tests passed",
+        )
+        zero_tests_result = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=0,
+            summary="No tests executed",
+        )
+
+        # Case 1: existing tests pass -> audit adds extra test -> re-runs tests to verify
+        orch = Orchestrator(repo_path=str(self.repo))
+        stage = QAStage(orch)
+        tc = TaskContext(task="Build API", task_name="qa-audit-pass", repo_path=str(self.repo))
+        files = {
+            "app.py": "def run(): return 1\n",
+            "tests/test_app.py": "import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n",
+        }
+        extra_test = {
+            "tests/test_edge.py": "import unittest\nclass E(unittest.TestCase):\n    def test_e(self): pass\n"
+        }
+        with (
+            mock.patch.object(
+                QAEngineerAgent, "run_tests", side_effect=[passing_result, passing_result]
+            ) as mock_run,
+            mock.patch.object(
+                QAEngineerAgent, "audit_test_coverage", return_value=(extra_test, None, "ok")
+            ) as mock_audit,
+        ):
+            verdict, _, _, updated = stage.run_qa_gate_step(
+                task_description="Build API",
+                spec="Spec",
+                generated_files=dict(files),
+                client=self._make_stub_client(),
+                task_context=tc,
+                attempt=1,
+            )
+
+        self.assertEqual(verdict, "passed")
+        self.assertEqual(list(updated.keys()), ["tests/test_edge.py"])
+        mock_audit.assert_called_once()
+        self.assertEqual(mock_run.call_count, 2)
+
+        # Case 2: compile/build pass with tests_run == 0 -> audit still runs to supply runnable tests
+        tc2 = TaskContext(task="Build API", task_name="qa-audit-zero", repo_path=str(self.repo))
+        with (
+            mock.patch.object(
+                QAEngineerAgent, "run_tests", side_effect=[zero_tests_result, passing_result]
+            ) as mock_run2,
+            mock.patch.object(
+                QAEngineerAgent, "audit_test_coverage", return_value=(extra_test, None, "ok")
+            ) as mock_audit2,
+        ):
+            verdict2, _, _, updated2 = stage.run_qa_gate_step(
+                task_description="Build API",
+                spec="Spec",
+                generated_files=dict(files),
+                client=self._make_stub_client(),
+                task_context=tc2,
+                attempt=1,
+            )
+
+        self.assertEqual(verdict2, "passed")
+        self.assertEqual(list(updated2.keys()), ["tests/test_edge.py"])
+        mock_audit2.assert_called_once()
+        self.assertEqual(mock_run2.call_count, 2)
+
+    def test_catastrophic_qa_regression_preserves_forward_progress_and_reverts_catastrophes(self):
+        """Non-catastrophic downstream errors keep forward progress; catastrophes still revert."""
+        # End-to-end check on _apply_qa_regression_guard: forward progress is NOT reverted
+        from swainiti.adk_workflow import _apply_qa_regression_guard, _is_catastrophic_qa_regression
+        from swainiti.context import TaskContext
+
+        # 1. Exact #124 scenario: sqlite3 fixed -> failures 4->1, errors 7->11, passed stays 11, sig changes
+        self.assertFalse(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 11, -11),
+                best_tests_run=22,
+                cur_score=(1, 1, 11, -12),
+                cur_tests_run=23,
+                prev_sig="ProgrammingError: sqlite3 same thread",
+                cur_sig="AttributeError: DummySocket has no attribute sendall",
+            )
+        )
+        # 2. Moderate pass dip (>=50% still pass) with NEW failure signature keeps forward progress
+        self.assertFalse(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 10, -2),
+                best_tests_run=12,
+                cur_score=(1, 1, 6, -6),
+                cur_tests_run=12,
+                prev_sig="FAIL: test_a",
+                cur_sig="FAIL: test_b",
+            )
+        )
+        # 3. Compile/build regression reverts
+        self.assertTrue(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 10, -2),
+                best_tests_run=12,
+                cur_score=(0, 0, 0, -1),
+                cur_tests_run=0,
+                prev_sig="FAIL: test_a",
+                cur_sig="SyntaxError: bad syntax",
+            )
+        )
+        # 4. Test discovery drop (best_tests_run > 0 -> cur_tests_run == 0) reverts
+        self.assertTrue(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 0, -5),
+                best_tests_run=5,
+                cur_score=(1, 1, 0, -1),
+                cur_tests_run=0,
+                prev_sig="FAIL: test_a",
+                cur_sig="ImportError: broken discovery",
+            )
+        )
+        # 5. cur_passed < best_passed with UNCHANGED failure signature reverts
+        self.assertTrue(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 10, -2),
+                best_tests_run=12,
+                cur_score=(1, 1, 8, -4),
+                cur_tests_run=12,
+                prev_sig="FAIL: test_a",
+                cur_sig="FAIL: test_a",
+            )
+        )
+        # 6. Lost >50% of passing tests reverts even if signature changed
+        self.assertTrue(
+            _is_catastrophic_qa_regression(
+                best_score=(1, 1, 10, -2),
+                best_tests_run=12,
+                cur_score=(1, 1, 4, -8),
+                cur_tests_run=12,
+                prev_sig="FAIL: test_a",
+                cur_sig="FAIL: test_b",
+            )
+        )
+
+        # End-to-end check on _apply_qa_regression_guard: forward progress is NOT reverted
+        orch = Orchestrator(repo_path=str(self.repo))
+        rt = mock.MagicMock(orchestrator=orch)
+        tc = TaskContext(task="Build API", task_name="qa-progress-keep", repo_path=str(self.repo))
+        ctx = mock.MagicMock()
+        ctx.state = {
+            "qa_best_score": [1, 1, 11, -11],
+            "qa_best_tests_run": 22,
+            "qa_best_files": {"db.py": "# old broken sqlite"},
+            "qa_best_diagnosis": {"target": "CODER", "fix_instructions": "Fix sqlite"},
+            "qa_best_output": "ERROR: test_db\nsqlite3.ProgrammingError: same thread\n",
+        }
+        cur_files = {"db.py": "# fixed check_same_thread=False"}
+        cur_res = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=23,
+            failures=1,
+            errors=11,
+            summary="11 passed, 1 failed, 11 errors",
+        )
+        diag, _, verdict = _apply_qa_regression_guard(
+            ctx,
+            rt,
+            tc,
+            test_result=cur_res,
+            generated_files=cur_files,
+            repo_files_content={},
+            diagnosis={"target": "QA", "fix_instructions": "Fix DummySocket.sendall in tests"},
+            current_output="ERROR: test_handler\nAttributeError: 'DummySocket' has no attribute 'sendall'\n",
+            verdict="fix_tests",
+        )
+        self.assertEqual(verdict, "fix_tests")
+        assert diag is not None
+        self.assertNotIn("REGRESSION WARNING", str(diag.get("fix_instructions", "")))
+        self.assertEqual(cur_files["db.py"], "# fixed check_same_thread=False")
+        self.assertEqual(ctx.state["qa_best_files"]["db.py"], "# fixed check_same_thread=False")
+
+    def test_complex_tasks_receive_seven_qa_attempts_while_simple_and_medium_keep_five(self):
+        """COMPLEX tasks get 7 QA attempts by default; SIMPLE/MEDIUM keep 5; overrides respected."""
+        from swainiti.adk_workflow import _resolve_max_qa_attempts
+
+        config.QA_MAX_ATTEMPTS = 5
+        config.QA_COMPLEX_MAX_ATTEMPTS = 7
+
+        def _ctx_with(state: dict[str, object]):
+            c = mock.MagicMock()
+            c.state = dict(state)
+            return c
+
+        with mock.patch.dict(os.environ, {"SWAINITI_QA_MAX_ATTEMPTS": ""}, clear=False):
+            self.assertEqual(_resolve_max_qa_attempts(_ctx_with({"complexity": "SIMPLE"})), 5)
+            self.assertEqual(_resolve_max_qa_attempts(_ctx_with({"complexity": "MEDIUM"})), 5)
+            self.assertEqual(_resolve_max_qa_attempts(_ctx_with({"complexity": "COMPLEX"})), 7)
+            # Explicit state override wins
+            self.assertEqual(
+                _resolve_max_qa_attempts(
+                    _ctx_with({"complexity": "COMPLEX", "max_qa_attempts": 4})
+                ),
+                4,
+            )
+
+        # Explicit env override wins even for COMPLEX
+        config.QA_MAX_ATTEMPTS = 3
+        with mock.patch.dict(os.environ, {"SWAINITI_QA_MAX_ATTEMPTS": "3"}, clear=False):
+            self.assertEqual(_resolve_max_qa_attempts(_ctx_with({"complexity": "COMPLEX"})), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
