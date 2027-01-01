@@ -950,12 +950,37 @@ class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
                 "tests/test_calc.py": "import unittest\n",
             },
             stderr=err,
+            summary="Tests failed: FAIL: test_total (error: assertion mismatch)",
             prior_attempts=prior,
         )
         self.assertEqual(verdict, "fix_code")
         assert diagnosis is not None
         self.assertEqual(diagnosis["target"], "CODER")
         self.assertIn("STAGNANT FIX_TESTS GUARDRAIL", diagnosis["fix_instructions"])
+
+        # Also verify fallback branch (stderr without signature tokens) matches stdout+stderr signature
+        plain_err = "custom runner failure line 1\ncustom runner failure line 2\n"
+        prior_plain = [
+            {
+                "attempt": 1,
+                "target": "QA",
+                "summary": "Tests failed: custom error: 1",
+                "failure_excerpt": build_qa_failure_signature(plain_err)[:500],
+            }
+        ]
+        verdict2, _, diag2, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "calc.py": "def total(): return 10\n",
+                "tests/test_calc.py": "import unittest\n",
+            },
+            stderr=plain_err,
+            summary="Tests failed: custom error: 1",
+            prior_attempts=prior_plain,
+        )
+        self.assertEqual(verdict2, "fix_code")
+        assert diag2 is not None
+        self.assertEqual(diag2["target"], "CODER")
+        self.assertIn("STAGNANT FIX_TESTS GUARDRAIL", diag2["fix_instructions"])
 
     def test_qa_guardrail_preserves_fix_tests_for_legitimate_test_file_failures(self):
         # 1. AssertionError on first attempt stays fix_tests

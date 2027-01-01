@@ -386,6 +386,7 @@ class QAStage:
         target = str(diagnosis.get("target") or "CODER").upper()
         verdict = "fix_tests" if target == "QA" else "fix_code"
         if verdict == "fix_tests":
+            stream_output = f"{result.stdout}\n{result.stderr}".strip()
             combined_output = "\n".join(
                 part for part in (result.stdout, result.stderr, result.summary) if part
             )
@@ -398,7 +399,7 @@ class QAStage:
                     f"source file '{src_file}', not in test code. Fix the production source bug "
                     f"in '{src_file}' directly."
                 )
-            elif _has_repeated_fix_tests_signature(combined_output, result.summary, prior_attempts):
+            elif _has_repeated_fix_tests_signature(stream_output, result.summary, prior_attempts):
                 override_note = (
                     "STAGNANT FIX_TESTS GUARDRAIL: A previous QA fix_tests attempt left the "
                     "exact same failure signature unchanged. Routing to Coder to inspect and "
