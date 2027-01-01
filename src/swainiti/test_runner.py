@@ -14,6 +14,7 @@ import importlib.metadata
 import importlib.util
 import itertools
 import json
+import logging
 import os
 import re
 import shlex
@@ -27,7 +28,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from swainiti.rich_compat import Console, Panel, Prompt
 from swainiti.security.injection import sanitize_terminal_output
+
+logger = logging.getLogger(__name__)
+
+_NPM_CACHE_CHOWN_CMD = 'sudo chown -R $(id -u):$(id -g) "$HOME/.npm"'
+_NPM_CACHE_CHOWN_HINT = (
+    "Detected npm cache permission error (EACCES) on ~/.npm / _cacache. "
+    f"Recommended permanent fix: {_NPM_CACHE_CHOWN_CMD}. "
+    "If you cannot fix ~/.npm right now, Swainiti can retry npm install with a "
+    "temporary isolated cache directory (NPM_CONFIG_CACHE)."
+)
+_MAX_NPM_EACCES_USER_RETRIES = 3
 
 _SKIP_COPY_DIRS = frozenset(
     {
@@ -304,6 +317,7 @@ def _run_isolated_command(
     *,
     cwd: Path,
     timeout_seconds: float = 60.0,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, str, str, bool]:
     """Execute ``cmd`` in an isolated process group with strict timeout cleanup."""
     env = os.environ.copy()
@@ -312,6 +326,8 @@ def _run_isolated_command(
     env["PYTHONIOENCODING"] = "utf-8"
     if cmd and os.path.basename(str(cmd[0])).lower() in ("uv", "uv.exe"):
         env.pop("VIRTUAL_ENV", None)
+    if extra_env:
+        env.update(extra_env)
 
     ca_bundle = (
         env.get("SSL_CERT_FILE") or env.get("CURL_CA_BUNDLE") or env.get("REQUESTS_CA_BUNDLE") or ""
@@ -1205,6 +1221,59 @@ def _node_dependency_signature(pkg_data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _is_npm_cache_eacces_error(stdout: str, stderr: str) -> bool:
+    """Return True when ``npm install`` failed due to ``EACCES`` on ``~/.npm`` / ``_cacache``."""
+    combined = f"{stdout}\n{stderr}".lower()
+    if "eacces" not in combined and "permission denied" not in combined:
+        return False
+    return any(marker in combined for marker in (".npm", "_cacache", "npm_config_cache"))
+
+
+def _is_interactive_tty() -> bool:
+    """Return True when running on an interactive TTY without CI/non-interactive flags."""
+    for env_key in ("CI", "SWAINITI_NON_INTERACTIVE"):
+        if os.environ.get(env_key, "").strip().lower() in ("1", "true", "yes", "on"):
+            return False
+    stdin = getattr(sys, "stdin", None)
+    isatty = getattr(stdin, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except (OSError, ValueError):
+        return False
+
+
+def _prompt_npm_cache_eacces_action() -> str:
+    """Prompt an interactive user to fix ``~/.npm`` ownership, use a temp cache, or abort."""
+    console = Console()
+    console.print(
+        Panel(
+            "[bold yellow]npm install failed with EACCES on ~/.npm / _cacache.[/bold yellow]\n\n"
+            "Recommended permanent fix (run in another terminal):\n"
+            f"  [bold cyan]{_NPM_CACHE_CHOWN_CMD}[/bold cyan]\n\n"
+            "Options:\n"
+            "  - [bold green]retry[/bold green]: Retry npm install with your default ~/.npm cache after running the fix\n"
+            "  - [bold yellow]temp[/bold yellow]:  Retry once using a temporary isolated sandbox cache (NPM_CONFIG_CACHE)\n"
+            "  - [bold red]abort[/bold red]: Stop and fail the QA build gate with this diagnostic",
+            title="[bold yellow]npm Cache Permission Error (EACCES)[/bold yellow]",
+            border_style="yellow",
+        )
+    )
+    try:
+        choice = str(
+            Prompt.ask(
+                "How would you like to proceed?",
+                choices=["retry", "temp", "abort"],
+                default="retry",
+            )
+        )
+    except EOFError:
+        return "temp"
+    cleaned = choice.strip().lower()
+    return cleaned if cleaned in ("retry", "temp", "abort") else "temp"
+
+
 def _select_node_install_command(sandbox: Path) -> Optional[List[str]]:
     """Choose the best available Node package-manager install command for ``sandbox``."""
     if (sandbox / "pnpm-lock.yaml").is_file() and shutil.which("pnpm"):
@@ -1284,7 +1353,60 @@ def _run_node_build_gate(
                 i_rc, i_out, i_err, i_to = _run_isolated_command(
                     install_cmd, cwd=sandbox, timeout_seconds=install_timeout
                 )
+                saw_eacces_hint = False
+                if (
+                    i_rc != 0
+                    and not i_to
+                    and os.path.basename(str(install_cmd[0])).lower() in ("npm", "npm.cmd")
+                    and not os.environ.get("NPM_CONFIG_CACHE", "").strip()
+                    and _is_npm_cache_eacces_error(i_out, i_err)
+                ):
+                    saw_eacces_hint = True
+                    logger.warning("%s", _NPM_CACHE_CHOWN_HINT)
+
+                    def _retry_with_temp_cache() -> Tuple[int, str, str, bool]:
+                        temp_cache_dir = sandbox / ".swainiti-npm-cache"
+                        temp_cache_dir.mkdir(parents=True, exist_ok=True)
+                        logger.warning(
+                            "Retrying npm install with temporary isolated cache (NPM_CONFIG_CACHE=%s).",
+                            temp_cache_dir,
+                        )
+                        build_steps.append(f"{install_cmd_str} (isolated NPM_CONFIG_CACHE)")
+                        return _run_isolated_command(
+                            install_cmd,
+                            cwd=sandbox,
+                            timeout_seconds=install_timeout,
+                            extra_env={"NPM_CONFIG_CACHE": str(temp_cache_dir)},
+                        )
+
+                    if _is_interactive_tty():
+                        for _ in range(_MAX_NPM_EACCES_USER_RETRIES):
+                            action = _prompt_npm_cache_eacces_action()
+                            if action == "retry":
+                                build_steps.append(f"{install_cmd_str} (retry)")
+                                i_rc, i_out, i_err, i_to = _run_isolated_command(
+                                    install_cmd, cwd=sandbox, timeout_seconds=install_timeout
+                                )
+                                if (
+                                    i_rc == 0
+                                    or i_to
+                                    or not _is_npm_cache_eacces_error(i_out, i_err)
+                                ):
+                                    break
+                            elif action == "temp":
+                                i_rc, i_out, i_err, i_to = _retry_with_temp_cache()
+                                break
+                            else:
+                                break
+                    else:
+                        Console().print(
+                            f"[bold yellow]Warning: {_NPM_CACHE_CHOWN_HINT}[/bold yellow]"
+                        )
+                        i_rc, i_out, i_err, i_to = _retry_with_temp_cache()
                 if i_rc != 0 or i_to:
+                    diag_err = (
+                        f"{_NPM_CACHE_CHOWN_HINT}\n{i_err}".strip() if saw_eacces_hint else i_err
+                    )
                     return (
                         compile_cmd_str,
                         " && ".join(build_steps),
@@ -1296,12 +1418,12 @@ def _run_node_build_gate(
                             build_command=" && ".join(build_steps),
                             exit_code=i_rc,
                             stdout=i_out,
-                            stderr=i_err,
+                            stderr=diag_err,
                             timed_out=i_to,
                             duration_seconds=time.monotonic() - t0,
                             summary=(
                                 f"Node dependency install failed (exit {i_rc}): "
-                                f"{(i_err or i_out).strip()[:300]}"
+                                f"{(diag_err or i_out).strip()[:300]}"
                             ),
                         ),
                     )
