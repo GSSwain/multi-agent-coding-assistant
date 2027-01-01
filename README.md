@@ -90,7 +90,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 | Prerequisite | Requirement | Notes |
 | :--- | :--- | :--- |
 | **[`uv`](https://docs.astral.sh/uv/)** | **Required** | Manages `.venv` and `uv.lock`. |
-| **Python** | **3.11+** | Installable via `uv python install 3.11`. |
+| **Python** | **3.11.5+** | Installable via `uv python install 3.11`. |
 | **Git** | **Required** | Repository cloning and `pre-commit` hooks. |
 | **Ollama** | Optional (local LLM & E2E) | Auto-configured by `setup_local_llm.sh` / `setup_local_llm.ps1`. |
 | **API Keys** | Optional | `GEMINI_API_KEY` and/or `CLAUDE_API_KEY` for cloud routing. |
@@ -99,7 +99,7 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 
 - **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`)
 - **Windows (PowerShell):** `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` (or `winget install --id=astral-sh.uv -e`)
-- **Managed Python 3.11+ (optional):** `uv python install 3.11`
+- **Managed Python 3.11.5+ (optional):** `uv python install 3.11`
 
 ### 2. Install & Run
 
