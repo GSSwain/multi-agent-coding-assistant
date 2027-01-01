@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from swainiti import swainiti_config as config
-from swainiti.agents.qa import QAEngineerAgent
+from swainiti.agents.qa import QAEngineerAgent, build_repeated_500_diagnostic_hint
 from swainiti.context import TaskContext
 from swainiti.models.router import ModelRouter
 from swainiti.rich_compat import Console
@@ -414,8 +414,8 @@ class QAStage:
 
         target = str(diagnosis.get("target") or "CODER").upper()
         verdict = "fix_tests" if target == "QA" else "fix_code"
+        stream_output = f"{result.stdout}\n{result.stderr}".strip()
         if verdict == "fix_tests":
-            stream_output = f"{result.stdout}\n{result.stderr}".strip()
             combined_output = "\n".join(
                 part for part in (result.stdout, result.stderr, result.summary) if part
             )
@@ -443,6 +443,16 @@ class QAStage:
                 )
                 target = "CODER"
                 verdict = "fix_code"
+
+        diag_hint = build_repeated_500_diagnostic_hint(stream_output, result, prior_attempts)
+        if diag_hint and "HTTP 500 / REPEATED FAILURE DIAGNOSTIC HINT:" not in str(
+            diagnosis.get("fix_instructions") or ""
+        ):
+            diagnosis = dict(diagnosis)
+            prev_instr = str(diagnosis.get("fix_instructions") or "").strip()
+            diagnosis["fix_instructions"] = (
+                f"{prev_instr}\n\n{diag_hint}" if prev_instr else diag_hint
+            )
 
         record_step_progress(
             self.orch,
