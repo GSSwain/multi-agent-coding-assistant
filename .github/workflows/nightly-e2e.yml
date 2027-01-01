@@ -24,9 +24,8 @@ on:
         options:
           - all
           - gemma
-          - qwen
       model:
-        description: Optional explicit Ollama Q4_K_M model tag override (e.g. qwen4:35b-a3b-q4_K_M, gemma4:12b-it-q4_K_M)
+        description: Optional explicit Ollama Q4_K_M model tag override (e.g. gemma4:12b-it-q4_K_M, gemma4:e4b-it-q4_K_M)
         required: false
         default: ""
         type: string
@@ -52,7 +51,6 @@ jobs:
           INPUT_MODEL: ${{ inputs.model || '' }}
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
           VAR_GEMMA_MODEL: ${{ vars.SWAINITI_NIGHTLY_GEMMA_MODEL || vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
-          VAR_QWEN_MODEL: ${{ vars.SWAINITI_NIGHTLY_QWEN_MODEL || vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen2.5-coder:7b-instruct-q4_K_M' }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -73,7 +71,6 @@ jobs:
 
           defaults = [
               {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"]},
-              {"family": "qwen", "model": os.environ["VAR_QWEN_MODEL"]},
           ]
 
           if family_in != "all":

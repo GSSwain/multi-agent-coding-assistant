@@ -392,7 +392,8 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         self.assertIn("OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}", text)
         self.assertIn('OLLAMA_REPEAT_PENALTY: "1.1"', text)
         self.assertIn("gemma4:e4b-it-q4_K_M", text)
-        self.assertIn("qwen2.5-coder:7b-instruct-q4_K_M", text)
+        self.assertNotIn("VAR_QWEN_MODEL", text)
+        self.assertNotIn("qwen2.5-coder:7b-instruct-q4_K_M", text)
         self.assertNotIn("VAR_PHI_MODEL", text)
 
         # Reporting, artifact upload, and scheduled failure tracker
