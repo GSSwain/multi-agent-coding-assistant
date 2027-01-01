@@ -177,7 +177,9 @@ _unit_has_env_setting() {
   local unit_text="$1"
   local var_name="$2"
   local var_val="$3"
-  printf '%s\n' "$unit_text" | grep -Eq "(^|[[:space:]\"'])${var_name}=${var_val}([[:space:]\"']|$)"
+  printf '%s\n' "$unit_text" \
+    | grep -Ev '^[[:space:]]*[#;]' \
+    | grep -Eq "^[[:space:]]*Environment=(.*[[:space:]\"'])?${var_name}=${var_val}([[:space:]\"']|$)"
 }
 
 _macos_running_ollama_env_mismatches() {

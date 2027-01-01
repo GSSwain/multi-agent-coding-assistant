@@ -308,6 +308,56 @@ exit 1
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_linux_systemd_unquoted_environment_lines_match_without_warning(self):
+        systemctl_stub = """#!/usr/bin/env bash
+if [ "$1" = "cat" ] && [ "$2" = "ollama.service" ]; then
+  cat <<'UNIT'
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+Environment=OLLAMA_FLASH_ATTENTION=1
+Environment=OLLAMA_KV_CACHE_TYPE=q8_0
+UNIT
+  exit 0
+fi
+exit 1
+"""
+        proc, tmpdir = _run_setup_sh_with_mocks(
+            os_name="Linux",
+            ollama_running=True,
+            extra_bins={"systemctl": systemctl_stub},
+        )
+        try:
+            self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertNotIn("ollama.service does not configure", proc.stderr)
+            self.assertIn("already configures matching Ollama tuning", proc.stdout)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_linux_systemd_commented_environment_lines_still_warn(self):
+        systemctl_stub = """#!/usr/bin/env bash
+if [ "$1" = "cat" ] && [ "$2" = "ollama.service" ]; then
+  cat <<'UNIT'
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+# Environment="OLLAMA_FLASH_ATTENTION=1"
+; Environment=OLLAMA_KV_CACHE_TYPE=q8_0
+UNIT
+  exit 0
+fi
+exit 1
+"""
+        proc, tmpdir = _run_setup_sh_with_mocks(
+            os_name="Linux",
+            ollama_running=True,
+            extra_bins={"systemctl": systemctl_stub},
+        )
+        try:
+            self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            self.assertIn("ollama.service does not configure", proc.stderr)
+            self.assertIn("sudo systemctl edit ollama", proc.stderr)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     def test_linux_non_systemd_running_daemon_warns_without_killing(self):
         proc, tmpdir = _run_setup_sh_with_mocks(
             os_name="Linux",
