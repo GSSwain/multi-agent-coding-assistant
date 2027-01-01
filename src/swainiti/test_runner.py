@@ -14,6 +14,7 @@ import importlib.metadata
 import importlib.util
 import itertools
 import json
+import logging
 import os
 import re
 import shlex
@@ -28,6 +29,15 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from swainiti.security.injection import sanitize_terminal_output
+
+logger = logging.getLogger(__name__)
+
+_NPM_CACHE_CHOWN_HINT = (
+    "Detected npm cache permission error (EACCES) on ~/.npm / _cacache. "
+    'Recommended permanent fix: sudo chown -R $(id -u):$(id -g) "$HOME/.npm". '
+    "If you cannot fix ~/.npm right now, Swainiti is retrying npm install with a "
+    "temporary isolated cache directory (NPM_CONFIG_CACHE)."
+)
 
 _SKIP_COPY_DIRS = frozenset(
     {
@@ -304,6 +314,7 @@ def _run_isolated_command(
     *,
     cwd: Path,
     timeout_seconds: float = 60.0,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, str, str, bool]:
     """Execute ``cmd`` in an isolated process group with strict timeout cleanup."""
     env = os.environ.copy()
@@ -312,6 +323,8 @@ def _run_isolated_command(
     env["PYTHONIOENCODING"] = "utf-8"
     if cmd and os.path.basename(str(cmd[0])).lower() in ("uv", "uv.exe"):
         env.pop("VIRTUAL_ENV", None)
+    if extra_env:
+        env.update(extra_env)
 
     ca_bundle = (
         env.get("SSL_CERT_FILE") or env.get("CURL_CA_BUNDLE") or env.get("REQUESTS_CA_BUNDLE") or ""
@@ -1205,6 +1218,14 @@ def _node_dependency_signature(pkg_data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _is_npm_cache_eacces_error(stdout: str, stderr: str) -> bool:
+    """Return True when ``npm install`` failed due to ``EACCES`` on ``~/.npm`` / ``_cacache``."""
+    combined = f"{stdout}\n{stderr}".lower()
+    if "eacces" not in combined and "permission denied" not in combined:
+        return False
+    return any(marker in combined for marker in (".npm", "_cacache", "npm_config_cache"))
+
+
 def _select_node_install_command(sandbox: Path) -> Optional[List[str]]:
     """Choose the best available Node package-manager install command for ``sandbox``."""
     if (sandbox / "pnpm-lock.yaml").is_file() and shutil.which("pnpm"):
@@ -1284,7 +1305,35 @@ def _run_node_build_gate(
                 i_rc, i_out, i_err, i_to = _run_isolated_command(
                     install_cmd, cwd=sandbox, timeout_seconds=install_timeout
                 )
+                used_cache_fallback = False
+                if (
+                    i_rc != 0
+                    and not i_to
+                    and os.path.basename(str(install_cmd[0])).lower() in ("npm", "npm.cmd")
+                    and not os.environ.get("NPM_CONFIG_CACHE", "").strip()
+                    and _is_npm_cache_eacces_error(i_out, i_err)
+                ):
+                    temp_cache_dir = sandbox / ".swainiti-npm-cache"
+                    temp_cache_dir.mkdir(parents=True, exist_ok=True)
+                    logger.warning(
+                        "%s (NPM_CONFIG_CACHE=%s)",
+                        _NPM_CACHE_CHOWN_HINT,
+                        temp_cache_dir,
+                    )
+                    used_cache_fallback = True
+                    build_steps.append(f"{install_cmd_str} (isolated NPM_CONFIG_CACHE)")
+                    i_rc, i_out, i_err, i_to = _run_isolated_command(
+                        install_cmd,
+                        cwd=sandbox,
+                        timeout_seconds=install_timeout,
+                        extra_env={"NPM_CONFIG_CACHE": str(temp_cache_dir)},
+                    )
                 if i_rc != 0 or i_to:
+                    diag_err = (
+                        f"{_NPM_CACHE_CHOWN_HINT}\n{i_err}".strip()
+                        if used_cache_fallback
+                        else i_err
+                    )
                     return (
                         compile_cmd_str,
                         " && ".join(build_steps),
@@ -1296,12 +1345,12 @@ def _run_node_build_gate(
                             build_command=" && ".join(build_steps),
                             exit_code=i_rc,
                             stdout=i_out,
-                            stderr=i_err,
+                            stderr=diag_err,
                             timed_out=i_to,
                             duration_seconds=time.monotonic() - t0,
                             summary=(
                                 f"Node dependency install failed (exit {i_rc}): "
-                                f"{(i_err or i_out).strip()[:300]}"
+                                f"{(diag_err or i_out).strip()[:300]}"
                             ),
                         ),
                     )

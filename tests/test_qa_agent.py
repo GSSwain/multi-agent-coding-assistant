@@ -724,5 +724,274 @@ class TestQAWorkflowGateIntegration(unittest.TestCase):
         self.assertEqual(client.generate.call_count, 2)
 
 
+class TestNodeNpmEaccesFallbackAndQaRoutingGuardrails(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmpdir.name)
+        self.old_researcher = config.RESEARCHER_MODE
+        self.old_sandbox = config.SANDBOX_READ_ONLY
+        config.RESEARCHER_MODE = "off"
+        config.SANDBOX_READ_ONLY = False
+
+    def tearDown(self):
+        config.RESEARCHER_MODE = self.old_researcher
+        config.SANDBOX_READ_ONLY = self.old_sandbox
+        self.tmpdir.cleanup()
+
+    def test_npm_install_uses_default_cache_without_setting_npm_config_cache(self):
+        from swainiti import test_runner
+
+        sandbox = self.repo / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "package.json").write_text(
+            '{"name": "demo", "dependencies": {"zod": "^3.0.0"}}', encoding="utf-8"
+        )
+        calls: list[dict[str, object]] = []
+
+        def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+            calls.append({"cmd": list(cmd), "extra_env": extra_env})
+            return (0, "added 1 package", "", False)
+
+        with (
+            mock.patch.object(
+                test_runner, "_select_node_install_command", return_value=["npm", "install"]
+            ),
+            mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+        ):
+            _, build_cmd, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+        self.assertIsNone(fail_res)
+        self.assertEqual(build_cmd, "npm install")
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0]["extra_env"])
+
+    def test_npm_install_eacces_logs_chown_recommendation_and_retries_with_isolated_cache(self):
+        from swainiti import test_runner
+
+        sandbox = self.repo / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "package.json").write_text(
+            '{"name": "demo", "dependencies": {"zod": "^3.0.0"}}', encoding="utf-8"
+        )
+        calls: list[dict[str, object]] = []
+
+        def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+            calls.append({"cmd": list(cmd), "cwd": cwd, "extra_env": extra_env})
+            if len(calls) == 1:
+                return (
+                    243,
+                    "",
+                    "npm error code EACCES\nnpm error path /Users/me/.npm/_cacache/index-v5",
+                    False,
+                )
+            return (0, "added 1 package", "", False)
+
+        with (
+            mock.patch.object(
+                test_runner, "_select_node_install_command", return_value=["npm", "install"]
+            ),
+            mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+            self.assertLogs("swainiti.test_runner", level="WARNING") as logs,
+        ):
+            _, build_cmd, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+        self.assertIsNone(fail_res)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(calls[0]["extra_env"])
+        retry_env = calls[1]["extra_env"]
+        self.assertIsInstance(retry_env, dict)
+        assert isinstance(retry_env, dict)
+        self.assertIn("NPM_CONFIG_CACHE", retry_env)
+        self.assertTrue(str(retry_env["NPM_CONFIG_CACHE"]).startswith(str(sandbox)))
+        self.assertIn("isolated NPM_CONFIG_CACHE", build_cmd)
+        joined_logs = "\n".join(logs.output)
+        self.assertIn('sudo chown -R $(id -u):$(id -g) "$HOME/.npm"', joined_logs)
+
+    def test_npm_install_non_eacces_error_does_not_trigger_cache_fallback(self):
+        from swainiti import test_runner
+
+        sandbox = self.repo / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "package.json").write_text(
+            '{"name": "demo", "dependencies": {"vitest": "^99.99.99"}}', encoding="utf-8"
+        )
+        calls: list[dict[str, object]] = []
+
+        def _fake_run(cmd, *, cwd, timeout_seconds=60.0, extra_env=None):
+            calls.append({"cmd": list(cmd), "extra_env": extra_env})
+            return (
+                1,
+                "",
+                "npm error code ETARGET\nnpm error notarget No matching version found",
+                False,
+            )
+
+        with (
+            mock.patch.object(
+                test_runner, "_select_node_install_command", return_value=["npm", "install"]
+            ),
+            mock.patch.object(test_runner, "_run_isolated_command", side_effect=_fake_run),
+            mock.patch.dict(os.environ, {"NPM_CONFIG_CACHE": ""}, clear=False),
+        ):
+            _, _, fail_res = test_runner._run_node_build_gate(sandbox, "", 60.0, 0.0)
+
+        self.assertIsNotNone(fail_res)
+        assert fail_res is not None
+        self.assertFalse(fail_res.built)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("chown", fail_res.stderr)
+
+    def _run_qa_stage_with_failure(
+        self,
+        *,
+        generated_files: dict[str, str],
+        stderr: str,
+        summary: str = "1 test failed",
+        prior_attempts: list[dict[str, object]] | None = None,
+    ):
+        from swainiti.context import TaskContext
+        from swainiti.stages.qa import QAStage
+
+        orch = Orchestrator(repo_path=str(self.repo))
+        stage = QAStage(orch)
+        tc = TaskContext(task="Build CLI", task_name="qa-guard-test", repo_path=str(self.repo))
+        fake_result = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=1,
+            errors=1,
+            stderr=stderr,
+            summary=summary,
+        )
+        fake_client = mock.MagicMock()
+        with (
+            mock.patch.object(QAEngineerAgent, "run_tests", return_value=fake_result),
+            mock.patch.object(
+                QAEngineerAgent,
+                "diagnose_failure",
+                return_value={
+                    "target": "QA",
+                    "root_cause": "test failed",
+                    "fix_instructions": "Adjust test imports.",
+                },
+            ),
+        ):
+            return stage.run_qa_gate_step(
+                task_description="Build CLI",
+                spec="Spec",
+                generated_files=dict(generated_files),
+                client=fake_client,
+                task_context=tc,
+                attempt=2,
+                prior_attempts=prior_attempts,
+            )
+
+    def test_qa_guardrail_overrides_fix_tests_to_fix_code_on_source_nameerror(self):
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/swainiti-qa-sandbox-abc/tests/test_cli.py", line 12, in test_run\n'
+            '    cli.main(["--json"])\n'
+            '  File "/tmp/swainiti-qa-sandbox-abc/cli.py", line 27, in main\n'
+            "    return json.dumps(result)\n"
+            "NameError: name 'json' is not defined\n"
+        )
+        verdict, _, diagnosis, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "cli.py": "def main(args): return json.dumps(args)\n",
+                "tests/test_cli.py": "import unittest\n",
+            },
+            stderr=tb,
+        )
+        self.assertEqual(verdict, "fix_code")
+        assert diagnosis is not None
+        self.assertEqual(diagnosis["target"], "CODER")
+        self.assertIn("SOURCE-TRACEBACK GUARDRAIL", diagnosis["fix_instructions"])
+        self.assertIn("cli.py", diagnosis["fix_instructions"])
+
+    def test_qa_guardrail_overrides_fix_tests_to_fix_code_on_source_importerror(self):
+        tb = (
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/swainiti-qa-sandbox-xyz/tests/test_cli.py", line 3, in <module>\n'
+            "    import src.cli\n"
+            '  File "/tmp/swainiti-qa-sandbox-xyz/src/cli.py", line 2, in <module>\n'
+            "    from .models import Expense\n"
+            "ImportError: attempted relative import with no known parent package\n"
+        )
+        verdict, _, diagnosis, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "src/cli.py": "from .models import Expense\n",
+                "tests/test_cli.py": "import unittest\n",
+            },
+            stderr=tb,
+        )
+        self.assertEqual(verdict, "fix_code")
+        assert diagnosis is not None
+        self.assertEqual(diagnosis["target"], "CODER")
+        self.assertIn("src/cli.py", diagnosis["fix_instructions"])
+
+    def test_qa_guardrail_overrides_fix_tests_to_fix_code_on_repeated_fix_tests_stagnation(self):
+        from swainiti.stages.qa import build_qa_failure_signature
+
+        err = "FAIL: test_total (tests.test_calc.TestCalc)\nAssertionError: 10 != 12\n"
+        prior = [
+            {
+                "attempt": 1,
+                "target": "QA",
+                "summary": "1 test failed",
+                "failure_excerpt": build_qa_failure_signature(err)[:500],
+            }
+        ]
+        verdict, _, diagnosis, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "calc.py": "def total(): return 10\n",
+                "tests/test_calc.py": "import unittest\n",
+            },
+            stderr=err,
+            prior_attempts=prior,
+        )
+        self.assertEqual(verdict, "fix_code")
+        assert diagnosis is not None
+        self.assertEqual(diagnosis["target"], "CODER")
+        self.assertIn("STAGNANT FIX_TESTS GUARDRAIL", diagnosis["fix_instructions"])
+
+    def test_qa_guardrail_preserves_fix_tests_for_legitimate_test_file_failures(self):
+        # 1. AssertionError on first attempt stays fix_tests
+        verdict_assert, _, diag_assert, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "calc.py": "def total(): return 10\n",
+                "tests/test_calc.py": "import unittest\n",
+            },
+            stderr=(
+                "Traceback (most recent call last):\n"
+                '  File "/tmp/swainiti-qa-sandbox-1/tests/test_calc.py", line 8, in test_total\n'
+                "    self.assertEqual(total(), 12)\n"
+                "AssertionError: 10 != 12\n"
+            ),
+        )
+        self.assertEqual(verdict_assert, "fix_tests")
+        assert diag_assert is not None
+        self.assertEqual(diag_assert["target"], "QA")
+
+        # 2. NameError originating inside tests/test_calc.py itself stays fix_tests
+        verdict_test_err, _, diag_test_err, _ = self._run_qa_stage_with_failure(
+            generated_files={
+                "calc.py": "def total(): return 10\n",
+                "tests/test_calc.py": "import unittest\n",
+            },
+            stderr=(
+                "Traceback (most recent call last):\n"
+                '  File "/tmp/swainiti-qa-sandbox-2/tests/test_calc.py", line 4, in test_total\n'
+                "    self.assertEqual(missing_helper(), 10)\n"
+                "NameError: name 'missing_helper' is not defined\n"
+            ),
+        )
+        self.assertEqual(verdict_test_err, "fix_tests")
+        assert diag_test_err is not None
+        self.assertEqual(diag_test_err["target"], "QA")
+
+
 if __name__ == "__main__":
     unittest.main()

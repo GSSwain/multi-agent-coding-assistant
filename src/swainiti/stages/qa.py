@@ -5,6 +5,7 @@ isolated compile/build/test execution, and failure triage before Reviewer engage
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple, cast
 
@@ -23,6 +24,148 @@ from swainiti.test_runner import BuildTestResult, find_unannotated_test_files, i
 from swainiti.todo import write_todo_file
 
 console = Console()
+
+_SOURCE_EXCEPTION_RE = re.compile(
+    r"\b(NameError|ImportError|ModuleNotFoundError|SyntaxError|IndentationError)\b"
+)
+_PY_TRACEBACK_FILE_RE = re.compile(r'File\s+"([^"]+)"\s*,\s*line\s+(\d+)')
+_SHORT_FILE_LINE_RE = re.compile(r'(?m)^\s*([^\s:"]+\.py):(\d+):')
+_STDLIB_OR_SITE_MARKERS = (
+    "/site-packages/",
+    "/dist-packages/",
+    "/lib/python",
+    "/library/frameworks/python.framework/",
+    "\\site-packages\\",
+    "\\lib\\",
+)
+
+
+def _normalize_qa_failure_sig_line(line: str) -> str:
+    """Strip ephemeral sandbox paths and timing suffixes for stable failure signatures."""
+    normalized = re.sub(r"swainiti-qa-sandbox-[A-Za-z0-9_-]+", "swainiti-qa-sandbox", line)
+    normalized = re.sub(r"\.tmp[A-Za-z0-9_-]+", ".tmp", normalized)
+    normalized = re.sub(r"\(\d+\.\d+s\)", "", normalized)
+    normalized = re.sub(r"\bin \d+\.\d+s\b", "in <T>s", normalized)
+    return normalized.strip()
+
+
+def build_qa_failure_signature(output: str) -> str:
+    """Build a normalized signature of failing lines to detect stagnant identical retries."""
+    if not output:
+        return ""
+    sig_lines: List[str] = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if any(
+            tok in low
+            for tok in (
+                "fail:",
+                "expected",
+                "assertionerror",
+                "error:",
+                "_test.go:",
+                "test.java:",
+                "test_",
+            )
+        ):
+            sig_lines.append(_normalize_qa_failure_sig_line(line))
+            if len(sig_lines) >= 20:
+                break
+    if sig_lines:
+        return "\n".join(sig_lines)
+    return "\n".join(
+        _normalize_qa_failure_sig_line(line.strip())
+        for line in output.splitlines()[-12:]
+        if line.strip()
+    )
+
+
+def _resolve_project_frame_path(
+    raw_path: str,
+    generated_files: Dict[str, str],
+) -> Optional[str]:
+    """Map a traceback file path to a project-relative path, skipping stdlib/site-packages."""
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("<"):
+        return None
+    norm_keys = [k.replace("\\", "/").lstrip("./") for k in generated_files]
+    # Prefer longest matching generated file path (e.g. src/cli.py before cli.py)
+    for rel in sorted(norm_keys, key=len, reverse=True):
+        if cleaned == rel or cleaned.endswith(f"/{rel}"):
+            return rel
+    low = cleaned.lower()
+    if any(marker in low for marker in _STDLIB_OR_SITE_MARKERS):
+        return None
+    # Strip ephemeral sandbox directory prefix if present
+    sandbox_match = re.search(r"swainiti-qa-sandbox-[^/]+/(.+)$", cleaned)
+    if sandbox_match:
+        return sandbox_match.group(1)
+    if not cleaned.startswith("/") and not re.match(r"^[a-zA-Z]:/", cleaned):
+        return cleaned.lstrip("./")
+    return os.path.basename(cleaned)
+
+
+def _detect_source_file_exception_frame(
+    output: str,
+    generated_files: Dict[str, str],
+) -> Optional[Tuple[str, str]]:
+    """Return ``(exception_name, source_file)`` if a source-level exception originates outside tests."""
+    if not output or not _SOURCE_EXCEPTION_RE.search(output):
+        return None
+
+    last_project_frame: Optional[str] = None
+    for raw_line in output.splitlines():
+        tb_match = _PY_TRACEBACK_FILE_RE.search(raw_line)
+        if tb_match:
+            resolved = _resolve_project_frame_path(tb_match.group(1), generated_files)
+            if resolved is not None:
+                last_project_frame = resolved
+            continue
+
+        short_match = _SHORT_FILE_LINE_RE.match(raw_line)
+        if short_match:
+            resolved = _resolve_project_frame_path(short_match.group(1), generated_files)
+            if resolved is not None:
+                last_project_frame = resolved
+
+        exc_match = _SOURCE_EXCEPTION_RE.search(raw_line)
+        if exc_match and last_project_frame is not None:
+            if not is_test_file_path(last_project_frame):
+                return exc_match.group(1), last_project_frame
+            last_project_frame = None
+
+    return None
+
+
+def _has_repeated_fix_tests_signature(
+    current_output: str,
+    summary: str,
+    prior_attempts: Optional[List[Dict[str, Any]]],
+) -> bool:
+    """Return True when a prior ``fix_tests`` (``QA``) attempt had the exact same failure signature."""
+    if not prior_attempts:
+        return False
+    cur_sig = build_qa_failure_signature(current_output)[:500]
+    norm_summary = _normalize_qa_failure_sig_line(summary or "")[:200]
+    for entry in prior_attempts:
+        if not isinstance(entry, dict):
+            continue
+        prev_target = str(entry.get("target") or "").strip().upper()
+        prev_verdict = str(entry.get("verdict") or "").strip().lower()
+        if prev_target != "QA" and prev_verdict != "fix_tests":
+            continue
+        prev_excerpt = str(entry.get("failure_excerpt") or "").strip()
+        if cur_sig and prev_excerpt:
+            if prev_excerpt == cur_sig or build_qa_failure_signature(prev_excerpt)[:500] == cur_sig:
+                return True
+        elif not prev_excerpt and norm_summary:
+            prev_summary = _normalize_qa_failure_sig_line(str(entry.get("summary") or ""))[:200]
+            if prev_summary and prev_summary == norm_summary:
+                return True
+    return False
 
 
 class QAStage:
@@ -240,13 +383,44 @@ class QAStage:
                 prior_attempts=prior_attempts,
             )
 
+        target = str(diagnosis.get("target") or "CODER").upper()
+        verdict = "fix_tests" if target == "QA" else "fix_code"
+        if verdict == "fix_tests":
+            combined_output = "\n".join(
+                part for part in (result.stdout, result.stderr, result.summary) if part
+            )
+            source_exc = _detect_source_file_exception_frame(combined_output, generated_files)
+            override_note = ""
+            if source_exc is not None:
+                exc_name, src_file = source_exc
+                override_note = (
+                    f"SOURCE-TRACEBACK GUARDRAIL: Failure ({exc_name}) originated in production "
+                    f"source file '{src_file}', not in test code. Fix the production source bug "
+                    f"in '{src_file}' directly."
+                )
+            elif _has_repeated_fix_tests_signature(combined_output, result.summary, prior_attempts):
+                override_note = (
+                    "STAGNANT FIX_TESTS GUARDRAIL: A previous QA fix_tests attempt left the "
+                    "exact same failure signature unchanged. Routing to Coder to inspect and "
+                    "fix the production source code directly."
+                )
+            if override_note:
+                diagnosis = dict(diagnosis)
+                prev_instr = str(diagnosis.get("fix_instructions") or "").strip()
+                diagnosis["target"] = "CODER"
+                diagnosis["fix_instructions"] = (
+                    f"{override_note}\n\n{prev_instr}" if prev_instr else override_note
+                )
+                target = "CODER"
+                verdict = "fix_code"
+
         record_step_progress(
             self.orch,
             task_context,
             "qa",
             "qa_verification",
             "FAILED",
-            f"{result.summary} -> routing fix to {diagnosis.get('target', 'CODER')}",
+            f"{result.summary} -> routing fix to {target}",
             details={
                 "qa_report": result.to_dict(),
                 "diagnosis": diagnosis,
@@ -254,8 +428,6 @@ class QAStage:
             },
             file_path=report_rel_path,
         )
-        target = str(diagnosis.get("target") or "CODER").upper()
-        verdict = "fix_tests" if target == "QA" else "fix_code"
         return verdict, result, diagnosis, updated_files
 
     def _prepare_qa_tests(

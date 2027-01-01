@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -1625,47 +1624,11 @@ def _generated_files_digest(generated_files: Dict[str, str]) -> str:
     return hasher.hexdigest()
 
 
-def _normalize_failure_sig_line(line: str) -> str:
-    """Strip ephemeral sandbox paths and timing suffixes for stable failure signatures."""
-    normalized = re.sub(r"swainiti-qa-sandbox-[A-Za-z0-9_-]+", "swainiti-qa-sandbox", line)
-    normalized = re.sub(r"\.tmp[A-Za-z0-9_-]+", ".tmp", normalized)
-    normalized = re.sub(r"\(\d+\.\d+s\)", "", normalized)
-    normalized = re.sub(r"\bin \d+\.\d+s\b", "in <T>s", normalized)
-    return normalized.strip()
-
-
 def _failure_output_signature(output: str) -> str:
     """Build a normalized signature of failing lines to detect stagnant identical retries."""
-    if not output:
-        return ""
-    sig_lines: List[str] = []
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        low = line.lower()
-        if any(
-            tok in low
-            for tok in (
-                "fail:",
-                "expected",
-                "assertionerror",
-                "error:",
-                "_test.go:",
-                "test.java:",
-                "test_",
-            )
-        ):
-            sig_lines.append(_normalize_failure_sig_line(line))
-            if len(sig_lines) >= 20:
-                break
-    if sig_lines:
-        return "\n".join(sig_lines)
-    return "\n".join(
-        _normalize_failure_sig_line(line.strip())
-        for line in output.splitlines()[-12:]
-        if line.strip()
-    )
+    from swainiti.stages.qa import build_qa_failure_signature
+
+    return build_qa_failure_signature(output)
 
 
 def _apply_qa_regression_guard(
