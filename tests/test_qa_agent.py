@@ -1470,6 +1470,195 @@ class TestQaPipelineStabilityFixes(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWAINITI_QA_MAX_ATTEMPTS": "3"}, clear=False):
             self.assertEqual(_resolve_max_qa_attempts(_ctx_with({"complexity": "COMPLEX"})), 3)
 
+    def test_head_tail_truncation_preserves_early_error_tracebacks_and_trailing_summary(self):
+        """Long stderr with 14 early ERROR tracebacks + trailing FAIL summary preserves BOTH."""
+        from swainiti.adk_workflow import _format_qa_feedback
+        from swainiti.stages.common import build_qa_code_fix_nudge
+        from swainiti.test_runner import extract_concise_failure_output, truncate_head_tail
+
+        error_blocks = [
+            (
+                "======================================================================\n"
+                f"ERROR: test_endpoint_{i:02d} (tests.test_api.TestAPI)\n"
+                "----------------------------------------------------------------------\n"
+                "Traceback (most recent call last):\n"
+                f'  File "/tmp/sandbox/api/database.py", line 18, in get_conn\n'
+                "    self.conn.execute(sql)\n"
+                "sqlite3.ProgrammingError: SQLite objects created in a thread can only be used in that same thread.\n"
+            )
+            for i in range(1, 15)
+        ]
+        fail_blocks = [
+            (
+                "======================================================================\n"
+                f"FAIL: test_validation_{i:02d} (tests.test_api.TestAPI)\n"
+                "----------------------------------------------------------------------\n"
+                "Traceback (most recent call last):\n"
+                '  File "/tmp/sandbox/tests/test_api.py", line 120, in test_validation\n'
+                "    self.assertEqual(resp.status, 400)\n"
+                "AssertionError: 500 != 400\n"
+            )
+            for i in range(1, 9)
+        ]
+        trailing_summary = (
+            "----------------------------------------------------------------------\n"
+            "Ran 51 tests in 0.842s\n\n"
+            "FAILED (failures=8, errors=14)\n"
+        )
+        long_stderr = "\n".join(error_blocks + fail_blocks) + "\n" + trailing_summary
+        self.assertGreater(len(long_stderr), 5500)
+
+        # 1. truncate_head_tail helper
+        truncated = truncate_head_tail(long_stderr, 4000)
+        self.assertLessEqual(len(truncated), 4000)
+        self.assertIn("ERROR: test_endpoint_01", truncated)
+        self.assertIn("sqlite3.ProgrammingError", truncated)
+        self.assertIn("... [truncated ", truncated)
+        self.assertIn("FAILED (failures=8, errors=14)", truncated)
+
+        # 2. test_report.md (BuildTestResult.to_markdown)
+        res = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=51,
+            failures=8,
+            errors=14,
+            stderr=long_stderr,
+            summary="51 tests ran (8 failures, 14 errors)",
+        )
+        report_md = res.to_markdown(attempt=2)
+        self.assertIn("ERROR: test_endpoint_01", report_md)
+        self.assertIn("sqlite3.ProgrammingError", report_md)
+        self.assertIn("FAILED (failures=8, errors=14)", report_md)
+
+        # 3. extract_concise_failure_output & QAEngineerAgent.diagnose_failure prompt
+        concise = extract_concise_failure_output("", long_stderr, max_chars=4000)
+        self.assertIn("ERROR: test_endpoint_01", concise)
+        self.assertIn("sqlite3.ProgrammingError", concise)
+        self.assertIn("FAILED (failures=8, errors=14)", concise)
+
+        captured_prompts: list[str] = []
+
+        def _fake_generate(prompt, *args, **kwargs):
+            captured_prompts.append(prompt)
+            return '{"target": "CODER", "root_cause": "sqlite thread", "fix_instructions": "set check_same_thread=False"}'
+
+        client = mock.MagicMock()
+        client.generate.side_effect = _fake_generate
+        qa = QAEngineerAgent(client, repo_path=str(self.repo))
+        qa.diagnose_failure(
+            task_description="Build Tasks API",
+            spec="Spec",
+            generated_files={
+                "api/database.py": "import sqlite3\n",
+                "tests/test_api.py": "import unittest\n",
+            },
+            test_result=res,
+            attempt=2,
+            prior_attempts=[{"attempt": 1, "target": "CODER", "failures": 8, "errors": 14}],
+        )
+        self.assertTrue(captured_prompts)
+        self.assertIn("ERROR: test_endpoint_01", captured_prompts[0])
+        self.assertIn("sqlite3.ProgrammingError", captured_prompts[0])
+        self.assertIn("FAILED (failures=8, errors=14)", captured_prompts[0])
+
+        # 4. Coder nudge and QA feedback helpers also preserve head + tail
+        nudge = build_qa_code_fix_nudge(
+            {"root_cause": "fail", "fix_instructions": "fix"}, long_stderr
+        )
+        self.assertIn("ERROR: test_endpoint_01", nudge)
+        self.assertIn("FAILED (failures=8, errors=14)", nudge)
+
+        qa_fb = _format_qa_feedback("Fix tests", long_stderr)
+        self.assertIn("ERROR: test_endpoint_01", qa_fb)
+        self.assertIn("FAILED (failures=8, errors=14)", qa_fb)
+
+    def test_repeated_http_500_and_identical_counts_trigger_diagnostic_hint(self):
+        """HTTP 500 mismatches and identical (failures, errors) counts emit underlying-exception hint."""
+        from swainiti.agents.qa import build_repeated_500_diagnostic_hint
+        from swainiti.context import TaskContext
+        from swainiti.stages.qa import QAStage
+
+        # 1. HTTP 500 assertion mismatch (500 != 400 / 404) triggers hint
+        res_500 = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=10,
+            failures=3,
+            errors=0,
+            stderr="FAIL: test_bad_request\nAssertionError: 500 != 400\n",
+            summary="3 failures",
+        )
+        hint_500 = build_repeated_500_diagnostic_hint(res_500.stderr, res_500, prior_attempts=[])
+        self.assertIn("HTTP 500 / REPEATED FAILURE DIAGNOSTIC HINT", hint_500)
+        self.assertIn("check_same_thread=False", hint_500)
+        self.assertIn("except Exception", hint_500)
+
+        # 2. Identical (failures, errors) counts across 2+ attempts triggers hint even without 500 text
+        res_stagnant = BuildTestResult(
+            compiled=True,
+            built=True,
+            tests_passed=False,
+            tests_run=20,
+            failures=8,
+            errors=14,
+            stderr="FAIL: test_create\nAssertionError: expected dict\n",
+            summary="8 failures, 14 errors",
+        )
+        hint_counts = build_repeated_500_diagnostic_hint(
+            res_stagnant.stderr,
+            res_stagnant,
+            prior_attempts=[{"attempt": 1, "target": "CODER", "failures": 8, "errors": 14}],
+        )
+        self.assertIn("Identical failure/error counts (8 failures, 14 errors)", hint_counts)
+        self.assertIn("check_same_thread=False", hint_counts)
+
+        # 3. Single non-500 failure with no matching prior counts does NOT trigger hint
+        hint_none = build_repeated_500_diagnostic_hint(
+            "FAIL: test_math\nAssertionError: 4 != 5\n",
+            BuildTestResult(
+                compiled=True, built=True, tests_passed=False, tests_run=2, failures=1, errors=0
+            ),
+            prior_attempts=[{"attempt": 1, "target": "CODER", "failures": 2, "errors": 0}],
+        )
+        self.assertEqual(hint_none, "")
+
+        # 4. QAStage appends the diagnostic hint into diagnosis["fix_instructions"] for SpecCoder
+        orch = Orchestrator(repo_path=str(self.repo))
+        stage = QAStage(orch)
+        tc = TaskContext(task="Build API", task_name="qa-500-hint", repo_path=str(self.repo))
+        with (
+            mock.patch.object(QAEngineerAgent, "run_tests", return_value=res_500),
+            mock.patch.object(
+                QAEngineerAgent,
+                "diagnose_failure",
+                return_value={
+                    "target": "CODER",
+                    "root_cause": "status mismatch",
+                    "fix_instructions": "Check server handler",
+                },
+            ),
+        ):
+            verdict, _, diagnosis, _ = stage.run_qa_gate_step(
+                task_description="Build API",
+                spec="Spec",
+                generated_files={
+                    "api/server.py": "def handle(): pass\n",
+                    "tests/test_api.py": "import unittest\n",
+                },
+                client=mock.MagicMock(),
+                task_context=tc,
+                attempt=2,
+                prior_attempts=[{"attempt": 1, "target": "CODER", "failures": 3, "errors": 0}],
+            )
+
+        self.assertEqual(verdict, "fix_code")
+        assert diagnosis is not None
+        self.assertIn("HTTP 500 / REPEATED FAILURE DIAGNOSTIC HINT", diagnosis["fix_instructions"])
+        self.assertIn("check_same_thread=False", diagnosis["fix_instructions"])
+
 
 if __name__ == "__main__":
     unittest.main()

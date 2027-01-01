@@ -31,8 +31,61 @@ from swainiti.test_runner import (
     get_installed_python_test_tools,
     is_test_file_path,
     run_build_and_tests,
+    truncate_head_tail,
 )
 from swainiti.todo import write_todo_file
+
+_HTTP_500_MISMATCH_RE = re.compile(
+    r"(?:\b500\s*!=\s*(?:2\d\d|3\d\d|4\d\d)\b"
+    r"|\b(?:2\d\d|3\d\d|4\d\d)\s*!=\s*500\b"
+    r"|HTTP\s+Error\s+500\b"
+    r"|status(?:\s+code)?\s*(?:==|is|:)?\s*500\b)",
+    re.IGNORECASE,
+)
+
+
+def build_repeated_500_diagnostic_hint(
+    output: str,
+    test_result: BuildTestResult,
+    prior_attempts: Optional[Sequence[Dict[str, Any]]] = None,
+) -> str:
+    """Return a targeted diagnostic hint on HTTP 500 mismatches or identical failure counts."""
+    has_500_mismatch = bool(_HTTP_500_MISMATCH_RE.search(output or ""))
+    cur_failures = int(getattr(test_result, "failures", 0) or 0)
+    cur_errors = int(getattr(test_result, "errors", 0) or 0)
+    has_identical_counts = False
+    if (cur_failures > 0 or cur_errors > 0) and prior_attempts:
+        for entry in prior_attempts:
+            if not isinstance(entry, dict):
+                continue
+            prev_f = int(entry.get("failures", -1) or 0)
+            prev_e = int(entry.get("errors", -1) or 0)
+            if prev_f == cur_failures and prev_e == cur_errors:
+                has_identical_counts = True
+                break
+
+    if not has_500_mismatch and not has_identical_counts:
+        return ""
+
+    reasons: List[str] = []
+    if has_500_mismatch:
+        reasons.append("Tests observed unexpected HTTP 500 responses (e.g. 500 != 200/201/400/404)")
+    if has_identical_counts:
+        reasons.append(
+            f"Identical failure/error counts ({cur_failures} failures, {cur_errors} errors) "
+            "persisted across multiple attempts"
+        )
+    return (
+        "HTTP 500 / REPEATED FAILURE DIAGNOSTIC HINT: "
+        + "; ".join(reasons)
+        + ". Inspect the underlying server exception and HTTP 500 response body rather than "
+        "guessing from status-code assertions alone. Check common root causes across ALL "
+        "related modules (DB, models, handlers, server): e.g. `sqlite3.connect(..., "
+        "check_same_thread=False)` in threaded `http.server` handlers, shared mutable state "
+        "across threads, and broad `except Exception` blocks returning HTTP 500 without "
+        "logging the real traceback."
+    )
+
 
 _CODE_REVISION_RE = re.compile(
     r"\[NEEDS_CODE_REVISION\s*:\s*(.*?)\]",
@@ -661,7 +714,7 @@ class QAEngineerAgent(BaseAgent):
                 "root_cause": test_result.summary or "Compilation or build failed.",
                 "fix_instructions": (
                     f"Fix compilation/build failure ({test_result.compile_command or test_result.build_command}):\n"
-                    f"{combined_err[-2000:]}"
+                    f"{truncate_head_tail(combined_err, 2000)}"
                 ),
             }
 
@@ -701,7 +754,7 @@ class QAEngineerAgent(BaseAgent):
                     "root_cause": "Test file failed to import a staged Python module using an invalid import path.",
                     "fix_instructions": (
                         "Update the import statement(s) in the failing test file to match the exact "
-                        f"staged module locations.{py_hints}\n\nError:\n{combined_err[-1200:]}"
+                        f"staged module locations.{py_hints}\n\nError:\n{truncate_head_tail(combined_err, 1200)}"
                     ),
                 }
 
@@ -715,24 +768,30 @@ class QAEngineerAgent(BaseAgent):
             diag_trace = self.consult_researcher(
                 query=f"Diagnose build/test error in {task_description[:160]}: {err_excerpt}",
                 stage="qa_diagnose_retry",
-                context_summary=combined_err[-1500:],
+                context_summary=truncate_head_tail(combined_err, 1500),
                 task_name=task_name,
             )
             if diag_trace is not None:
                 research_block = f"\n\n{format_research_context(diag_trace)}"
         compact_spec = self._extract_compact_spec(spec, max_chars=900)
         prior_attempts_text = self._format_prior_attempts(prior_attempts)
-        prior_attempts_block = f"\n\n{prior_attempts_text}" if prior_attempts_text else ""
+        raw_stream_output = f"{test_result.stdout}\n{test_result.stderr}".strip()
+        diag_hint = build_repeated_500_diagnostic_hint(
+            raw_stream_output or combined_err, test_result, prior_attempts
+        )
+        prior_with_hint = "\n\n".join(part for part in (prior_attempts_text, diag_hint) if part)
+        prior_attempts_block = f"\n\n{prior_with_hint}" if prior_with_hint else ""
+        failure_snippet = truncate_head_tail(combined_err, 4000)
         diag_in = QADiagnosisInput(
             task_description=task_description,
             spec_excerpt=compact_spec,
             summary=test_result.summary,
             command=test_result.test_command,
             exit_code=test_result.exit_code,
-            failure_output=combined_err[-4000:],
+            failure_output=failure_snippet,
             relevant_files=relevant_files,
             research_context=research_block.strip(),
-            prior_attempts=prior_attempts_text,
+            prior_attempts=prior_with_hint,
         )
         prompt = (
             f"User Task: {task_description}\n\n"
@@ -740,7 +799,7 @@ class QAEngineerAgent(BaseAgent):
             f"Build/Test Result Summary: {test_result.summary}\n"
             f"Command: {test_result.test_command}\n"
             f"Exit Code: {test_result.exit_code}\n\n"
-            f"Failure Output:\n{combined_err[-4000:]}"
+            f"Failure Output:\n{failure_snippet}"
             f"{prior_attempts_block}"
             f"{research_block}"
             f"{self._format_files(relevant_files, heading='Relevant Staged Code & Test Files')}\n\n"
@@ -781,7 +840,7 @@ class QAEngineerAgent(BaseAgent):
         return {
             "target": target,
             "root_cause": test_result.summary,
-            "fix_instructions": f"{test_result.summary}\n\nTraceback:\n{combined_err[-2500:]}",
+            "fix_instructions": f"{test_result.summary}\n\nTraceback:\n{truncate_head_tail(combined_err, 2500)}",
         }
 
     @staticmethod

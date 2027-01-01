@@ -1609,7 +1609,9 @@ def _qa_result_score(result: Any) -> Tuple[int, int, int, int]:
 
 def _format_qa_feedback(raw_fix: str, last_output: str) -> str:
     if last_output:
-        return f"{raw_fix}\n\nLatest Failing Test Output:\n{last_output[-2000:]}"
+        from swainiti.test_runner import truncate_head_tail
+
+        return f"{raw_fix}\n\nLatest Failing Test Output:\n{truncate_head_tail(last_output, 2000)}"
     return raw_fix
 
 

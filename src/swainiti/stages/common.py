@@ -6,6 +6,7 @@ from swainiti.context import TaskContext
 from swainiti.history_compactor import compact_conversation_history
 from swainiti.knowledge_store import normalize_tech_key
 from swainiti.model_knowledge import get_build_system_requirements
+from swainiti.test_runner import truncate_head_tail
 
 _ROOT_LAYOUT_INSTRUCTION = (
     "\n- Project Root Layout: Place all project files (e.g. pom.xml, build.gradle.kts, "
@@ -116,7 +117,7 @@ def build_qa_code_fix_nudge(diagnosis: Dict[str, Any], test_output: str = "") ->
     root_cause = str(diagnosis.get("root_cause") or "Build or automated tests failed.")
     fix_instructions = str(diagnosis.get("fix_instructions") or "").strip()
     output_block = (
-        f"\n\nBuild / Test Execution Output:\n{test_output.strip()[-3200:]}"
+        f"\n\nBuild / Test Execution Output:\n{truncate_head_tail(test_output.strip(), 3200)}"
         if test_output.strip()
         else ""
     )

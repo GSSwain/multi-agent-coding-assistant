@@ -209,7 +209,13 @@ class BuildTestResult:
         ]
         if self.stdout.strip():
             lines.extend(
-                ["## Test Output (stdout)", "```text", self.stdout.strip()[-4000:], "```", ""]
+                [
+                    "## Test Output (stdout)",
+                    "```text",
+                    truncate_head_tail(self.stdout.strip(), 4000),
+                    "```",
+                    "",
+                ]
             )
         if self.stderr.strip():
             stderr_text = self.stderr.strip()
@@ -218,12 +224,29 @@ class BuildTestResult:
                 if xml_block:
                     rem_budget = max(400, 4000 - len(xml_block) - 2)
                     stderr_text = (
-                        f"{xml_block}\n\n{remainder[-rem_budget:]}" if remainder else xml_block
+                        f"{xml_block}\n\n{truncate_head_tail(remainder, rem_budget)}"
+                        if remainder
+                        else xml_block
                     )
                 else:
-                    stderr_text = stderr_text[-4000:]
+                    stderr_text = truncate_head_tail(stderr_text, 4000)
             lines.extend(["## Diagnostics (stderr)", "```text", stderr_text, "```", ""])
         return "\n".join(lines)
+
+
+def truncate_head_tail(text: str, max_chars: int, *, head_ratio: float = 0.6) -> str:
+    """Truncate long logs while preserving both head (early ERROR/FAIL tracebacks) and tail (summary)."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    sample_banner = f"\n... [truncated {len(text)} chars] ...\n"
+    if max_chars <= len(sample_banner) + 40:
+        return text[-max_chars:]
+    avail = max_chars - len(sample_banner)
+    head_len = max(1, int(avail * head_ratio))
+    tail_len = max(1, avail - head_len)
+    omitted = len(text) - head_len - tail_len
+    banner = f"\n... [truncated {omitted} chars] ...\n"
+    return f"{text[:head_len]}{banner}{text[-tail_len:]}"
 
 
 def _is_within_root(root: Path, target: Path) -> bool:
@@ -468,16 +491,19 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
         if len(xml_block) > xml_budget:
             xml_block = xml_block[: xml_budget - 4].rstrip() + "\n..."
         rem_budget = max(250, max_chars - len(xml_block) - len(hint_suffix) - 6)
-        tail_part = cleaned[-rem_budget:] if len(cleaned) > rem_budget else cleaned
-        combined_out = f"{xml_block}\n---\n{tail_part}" if tail_part else xml_block
+        rem_part = truncate_head_tail(cleaned, rem_budget) if len(cleaned) > rem_budget else cleaned
+        combined_out = f"{xml_block}\n---\n{rem_part}" if rem_part else xml_block
         return f"{combined_out}{hint_suffix}".strip()
 
     budget = max(400, max_chars - len(hint_suffix))
     if len(cleaned) <= budget:
         return f"{cleaned}{hint_suffix}".strip()
-    # Preserve high-signal root-cause lines (e.g. Spring Boot MockMvc 500 JSON error bodies,
-    # SQL syntax errors, Caused by:) that occurred earlier in verbose logs before the final summary.
-    head = cleaned[:-budget]
+    # Preserve both the head (~60%, early ERROR/FAIL tracebacks) and tail (~40%, final summary),
+    # plus high-signal root-cause lines (e.g. Spring Boot MockMvc 500 JSON error bodies,
+    # SQL syntax errors, Caused by:) that would otherwise fall inside the omitted middle slice.
+    head_len = max(1, int(budget * 0.6))
+    tail_len = max(1, budget - head_len)
+    omitted_middle = cleaned[head_len:-tail_len] if len(cleaned) > head_len + tail_len else ""
     root_cause_markers = (
         "body = {",
         "resolved exception:",
@@ -496,20 +522,31 @@ def extract_concise_failure_output(stdout: str, stderr: str, max_chars: int = 25
     )
     excerpts: List[str] = []
     seen_excerpts: set[str] = set()
-    for line in head.splitlines():
+    for line in omitted_middle.splitlines():
         low = line.strip().lower()
         if any(marker in low for marker in root_cause_markers) or _GO_FAIL_LINE_RE.search(line):
             compact_line = line.strip()[:300]
             if compact_line not in seen_excerpts:
                 seen_excerpts.add(compact_line)
                 excerpts.append(compact_line)
-                if len(excerpts) >= 24:
+                if len(excerpts) >= 16:
                     break
     if excerpts:
-        prefix = "[Root-cause excerpts from earlier output:]\n" + "\n".join(excerpts) + "\n---\n"
-        tail_budget = max(400, budget - len(prefix))
-        return f"{prefix}{cleaned[-tail_budget:]}{hint_suffix}".strip()
-    return f"{cleaned[-budget:]}{hint_suffix}".strip()
+        excerpt_block = "\n".join(excerpts)
+        max_excerpt_chars = max(200, int(budget * 0.35))
+        if len(excerpt_block) > max_excerpt_chars:
+            excerpt_block = excerpt_block[:max_excerpt_chars].rstrip()
+        rem_budget = max(240, budget - len(excerpt_block) - 80)
+        adj_head = max(120, int(rem_budget * 0.6))
+        adj_tail = max(120, rem_budget - adj_head)
+        omitted_count = max(0, len(cleaned) - adj_head - adj_tail)
+        return (
+            f"{cleaned[:adj_head]}"
+            f"\n... [truncated {omitted_count} chars; root-cause excerpts:] ...\n"
+            f"{excerpt_block}"
+            f"\n...\n{cleaned[-adj_tail:]}{hint_suffix}"
+        ).strip()
+    return f"{truncate_head_tail(cleaned, budget)}{hint_suffix}".strip()
 
 
 _JVM_TEST_ANNOTATION_RE = re.compile(
