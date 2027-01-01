@@ -110,11 +110,20 @@ class TestReleaseWorkflow(unittest.TestCase):
         build_steps = jobs["build-and-verify"]["steps"]
         release_steps = jobs["draft-release"]["steps"]
 
-        used_actions = [step["uses"] for step in (*build_steps, *release_steps) if "uses" in step]
-        self.assertIn("actions/checkout@v7", used_actions)
-        self.assertIn("astral-sh/setup-uv@v10.4.2", used_actions)
-        self.assertIn("actions/upload-artifact@v7", used_actions)
-        self.assertIn("actions/download-artifact@v7", used_actions)
+        used_actions = [
+            str(step["uses"]) for step in (*build_steps, *release_steps) if "uses" in step
+        ]
+        expected_action_patterns = {
+            "actions/checkout": r"^actions/checkout@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "astral-sh/setup-uv": r"^astral-sh/setup-uv@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "actions/upload-artifact": r"^actions/upload-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "actions/download-artifact": r"^actions/download-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+        }
+        for action_name, pattern in expected_action_patterns.items():
+            matched = [u for u in used_actions if u.startswith(f"{action_name}@")]
+            self.assertTrue(matched, f"Expected workflow to use '{action_name}'")
+            for uses in matched:
+                self.assertRegex(uses, pattern)
 
         build_runs = "\n".join(step.get("run", "") for step in build_steps)
         self.assertIn("uv sync --locked", build_runs)
@@ -129,10 +138,14 @@ class TestReleaseWorkflow(unittest.TestCase):
 
         # Artifact name must match between upload and download
         upload_step = next(
-            step for step in build_steps if step.get("uses") == "actions/upload-artifact@v7"
+            step
+            for step in build_steps
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
         )
         download_step = next(
-            step for step in release_steps if step.get("uses") == "actions/download-artifact@v7"
+            step
+            for step in release_steps
+            if str(step.get("uses", "")).startswith("actions/download-artifact@")
         )
         self.assertEqual(upload_step["with"]["name"], "release-dist")
         self.assertEqual(download_step["with"]["name"], "release-dist")

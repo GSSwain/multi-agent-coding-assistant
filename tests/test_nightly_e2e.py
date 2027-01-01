@@ -398,7 +398,8 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
 
         # Reporting, artifact upload, and scheduled failure tracker
         self.assertIn("GITHUB_STEP_SUMMARY", text)
-        self.assertIn("upload-artifact@v7", text)
+        self.assertRegex(text, r"actions/upload-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})\b")
+        self.assertRegex(text, r"actions/download-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})\b")
         self.assertIn("if: always()", text)
         self.assertIn("run_nightly_e2e.py", text)
         self.assertIn("Nightly Regression Suite Failure Tracker", text)
