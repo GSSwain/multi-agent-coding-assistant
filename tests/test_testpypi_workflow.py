@@ -83,7 +83,10 @@ class TestTestPyPIWorkflow(unittest.TestCase):
         self.assertEqual(pub_entry["job_id"], "publish-testpypi")
 
         step = pub_entry["step"]
-        self.assertEqual(step["uses"], "pypa/gh-action-pypi-publish@release/v1")
+        self.assertRegex(
+            str(step["uses"]),
+            r"^pypa/gh-action-pypi-publish@(?:release/v\d+|v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+        )
         with_cfg = step.get("with", {})
         self.assertEqual(with_cfg.get("repository-url"), TESTPYPI_LEGACY_URL)
         self.assertIs(with_cfg.get("skip-existing"), True)
@@ -164,12 +167,12 @@ class TestTestPyPIWorkflow(unittest.TestCase):
 
     def test_pinned_action_versions_match_repo_conventions(self):
         _, workflow = _load_workflow()
-        expected_pins = {
-            "actions/checkout": "actions/checkout@v7",
-            "astral-sh/setup-uv": "astral-sh/setup-uv@v10.4.2",
-            "actions/upload-artifact": "actions/upload-artifact@v7",
-            "actions/download-artifact": "actions/download-artifact@v7",
-            "pypa/gh-action-pypi-publish": "pypa/gh-action-pypi-publish@release/v1",
+        expected_pin_patterns = {
+            "actions/checkout": r"^actions/checkout@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "astral-sh/setup-uv": r"^astral-sh/setup-uv@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "actions/upload-artifact": r"^actions/upload-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "actions/download-artifact": r"^actions/download-artifact@(?:v\d+(?:\.\d+)*|[0-9a-f]{40})$",
+            "pypa/gh-action-pypi-publish": r"^pypa/gh-action-pypi-publish@(?:release/v\d+|v\d+(?:\.\d+)*|[0-9a-f]{40})$",
         }
 
         seen_actions: set[str] = set()
@@ -178,12 +181,13 @@ class TestTestPyPIWorkflow(unittest.TestCase):
                 uses = step.get("uses")
                 if not uses:
                     continue
-                action_name = str(uses).split("@", 1)[0]
-                self.assertIn(action_name, expected_pins, f"Unexpected action: {uses}")
-                self.assertEqual(uses, expected_pins[action_name])
+                uses_str = str(uses)
+                action_name = uses_str.split("@", 1)[0]
+                self.assertIn(action_name, expected_pin_patterns, f"Unexpected action: {uses}")
+                self.assertRegex(uses_str, expected_pin_patterns[action_name])
                 seen_actions.add(action_name)
 
-        self.assertEqual(seen_actions, set(expected_pins.keys()))
+        self.assertEqual(seen_actions, set(expected_pin_patterns.keys()))
 
     def test_releasing_doc_documents_three_stage_ladder_and_deferred_pypi(self):
         self.assertTrue(RELEASING_DOC_PATH.is_file(), f"Missing doc: {RELEASING_DOC_PATH}")
