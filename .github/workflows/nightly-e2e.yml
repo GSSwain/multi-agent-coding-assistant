@@ -17,15 +17,22 @@ on:
           - continue_resume
           - interrupt_refine_resume
       family:
-        description: Local Ollama model family to run
+        description: Local Ollama model family to run (scheduled/default runs use gemma only)
         required: false
-        default: "all"
+        default: "gemma"
         type: choice
         options:
-          - all
           - gemma
+          - all
+          - qwen
+          - phi
+          - gpt-oss
+          - granite
+          - llama
+          - deepseek
+          - mistral
       model:
-        description: Optional explicit Ollama Q4_K_M model tag override (e.g. gemma4:12b-it-q4_K_M, gemma4:e4b-it-q4_K_M)
+        description: Optional explicit Ollama model tag override (e.g. gemma4:e4b-it-q4_K_M, phi4:14b-q4_K_M, gpt-oss:20b, granite4:tiny-h, llama3.1:8b, deepseek-r1:14b, devstral-small-2:24b)
         required: false
         default: ""
         type: string
@@ -47,17 +54,24 @@ jobs:
       - name: Build parallel (family x scenario) matrix
         id: build
         env:
-          INPUT_FAMILY: ${{ inputs.family || 'all' }}
+          INPUT_FAMILY: ${{ inputs.family || 'gemma' }}
           INPUT_MODEL: ${{ inputs.model || '' }}
           INPUT_SCENARIO: ${{ inputs.scenario || 'all' }}
           VAR_GEMMA_MODEL: ${{ vars.SWAINITI_NIGHTLY_GEMMA_MODEL || vars.MACA_NIGHTLY_GEMMA_MODEL || 'gemma4:e4b-it-q4_K_M' }}
+          VAR_QWEN_MODEL: ${{ vars.SWAINITI_NIGHTLY_QWEN_MODEL || vars.MACA_NIGHTLY_QWEN_MODEL || 'qwen3:4b-q4_K_M' }}
+          VAR_PHI_MODEL: ${{ vars.SWAINITI_NIGHTLY_PHI_MODEL || vars.MACA_NIGHTLY_PHI_MODEL || 'phi4-mini:3.8b-q4_K_M' }}
+          VAR_GPT_OSS_MODEL: ${{ vars.SWAINITI_NIGHTLY_GPT_OSS_MODEL || 'gpt-oss:20b' }}
+          VAR_GRANITE_MODEL: ${{ vars.SWAINITI_NIGHTLY_GRANITE_MODEL || 'granite4:tiny-h' }}
+          VAR_LLAMA_MODEL: ${{ vars.SWAINITI_NIGHTLY_LLAMA_MODEL || 'llama3.2:3b-instruct-q4_K_M' }}
+          VAR_DEEPSEEK_MODEL: ${{ vars.SWAINITI_NIGHTLY_DEEPSEEK_MODEL || 'deepseek-r1:1.5b' }}
+          VAR_MISTRAL_MODEL: ${{ vars.SWAINITI_NIGHTLY_MISTRAL_MODEL || 'ministral-3:3b-instruct-2512-q4_K_M' }}
         shell: bash
         run: |
           python3 - <<'PY'
           import json
           import os
 
-          family_in = (os.environ.get("INPUT_FAMILY") or "all").strip().lower()
+          family_in = (os.environ.get("INPUT_FAMILY") or "gemma").strip().lower()
           model_in = (os.environ.get("INPUT_MODEL") or "").strip()
           scenario_in = (os.environ.get("INPUT_SCENARIO") or "all").strip().lower()
 
@@ -69,27 +83,71 @@ jobs:
           ]
           scenarios = all_scenarios if scenario_in == "all" else [scenario_in]
 
-          defaults = [
-              {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"]},
+          all_families = [
+              {"family": "gemma", "model": os.environ["VAR_GEMMA_MODEL"], "think": "false"},
+              {"family": "qwen", "model": os.environ["VAR_QWEN_MODEL"], "think": "false"},
+              {"family": "phi", "model": os.environ["VAR_PHI_MODEL"], "think": "false"},
+              {"family": "gpt-oss", "model": os.environ["VAR_GPT_OSS_MODEL"], "think": "low"},
+              {"family": "granite", "model": os.environ["VAR_GRANITE_MODEL"], "think": "false"},
+              {"family": "llama", "model": os.environ["VAR_LLAMA_MODEL"], "think": "false"},
+              {"family": "deepseek", "model": os.environ["VAR_DEEPSEEK_MODEL"], "think": "false"},
+              {"family": "mistral", "model": os.environ["VAR_MISTRAL_MODEL"], "think": "false"},
           ]
 
-          if family_in != "all":
-              models = [e for e in defaults if e["family"] == family_in]
-              if not models:
-                  models = [{"family": family_in, "model": model_in or defaults[0]["model"]}]
+          def infer_family(tag: str) -> str:
+              low = tag.lower()
+              if low.startswith("gpt-oss"):
+                  return "gpt-oss"
+              if low.startswith("granite"):
+                  return "granite"
+              if low.startswith(("llama", "codellama")):
+                  return "llama"
+              if low.startswith("deepseek"):
+                  return "deepseek"
+              if low.startswith(("devstral", "ministral", "mistral", "magistral", "codestral")):
+                  return "mistral"
+              if low.startswith("phi"):
+                  return "phi"
+              if low.startswith("qwen"):
+                  return "qwen"
+              return "gemma"
+
+          if family_in == "all":
+              models = all_families
           else:
-              models = defaults
+              models = [e for e in all_families if e["family"] == family_in]
+              if not models:
+                  models = [
+                      {
+                          "family": family_in,
+                          "model": model_in or all_families[0]["model"],
+                          "think": "low" if family_in == "gpt-oss" else "false",
+                      }
+                  ]
 
           if model_in:
-              if family_in == "all":
-                  low = model_in.lower()
-                  inferred = "phi" if low.startswith("phi") else ("qwen" if low.startswith("qwen") else "gemma")
-                  models = [{"family": inferred, "model": model_in}]
+              inferred = infer_family(model_in)
+              if family_in == "all" or (
+                  family_in == "gemma" and not model_in.lower().startswith("gemma")
+              ):
+                  target_family = inferred
               else:
-                  models = [{"family": models[0]["family"], "model": model_in}]
+                  target_family = models[0]["family"]
+              models = [
+                  {
+                      "family": target_family,
+                      "model": model_in,
+                      "think": "low" if target_family == "gpt-oss" else "false",
+                  }
+              ]
 
           entries = [
-              {"family": m["family"], "model": m["model"], "scenario": s}
+              {
+                  "family": m["family"],
+                  "model": m["model"],
+                  "think": m["think"],
+                  "scenario": s,
+              }
               for m in models
               for s in scenarios
           ]
@@ -217,10 +275,11 @@ jobs:
           OLLAMA_FLASH_ATTENTION: "1"
           OLLAMA_KV_CACHE_TYPE: q8_0
           OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}
-          OLLAMA_THINK: "false"
+          OLLAMA_THINK: ${{ matrix.think || 'false' }}
           OLLAMA_REPEAT_PENALTY: "1.1"
           OLLAMA_NUM_PREDICT: "2048"
           OLLAMA_TIMEOUT_NO_THINK: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
+          OLLAMA_TIMEOUT_THINK_LOW: ${{ env.OLLAMA_TIMEOUT_SECONDS }}
           SWAINITI_RESEARCHER_MODE: "off"
           SWAINITI_REVIEW_REBUTTAL_MAX_ROUNDS: "1"
         shell: bash

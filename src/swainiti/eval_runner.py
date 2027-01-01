@@ -17,7 +17,7 @@ from google.adk.evaluation.eval_set import EvalSet
 from swainiti import swainiti_config as config
 from swainiti.agents.reviewer import ReviewerAgent
 from swainiti.intent import INTENT_CONTINUE, IntentClassifier
-from swainiti.local_model_selector import is_valid_model_override
+from swainiti.local_model_selector import NAMED_MODEL_OVERRIDES, is_valid_model_override
 from swainiti.models.adk_bridge import run_adk_structured_agent
 from swainiti.orchestrator import Orchestrator
 from swainiti.permissions import PERMISSIONS_FILE_ENV
@@ -970,7 +970,7 @@ def _parse_eval_model_arg(value: str) -> str:
     if is_valid_model_override(cleaned):
         return cleaned.lower() if ":" not in cleaned else cleaned
     raise argparse.ArgumentTypeError(
-        f"Invalid model '{value}'. Choose local, gemma, qwen, phi, gemini, claude, "
+        f"Invalid model '{value}'. Choose {', '.join(NAMED_MODEL_OVERRIDES)}, "
         "or an explicit Ollama model tag (e.g. qwen4:35b-a3b)."
     )
 
@@ -987,7 +987,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--model",
         default="local",
         type=_parse_eval_model_arg,
-        help="Model backend to evaluate (default: local; supports local|gemma|qwen|phi|gemini|claude or any Ollama <model>:<tag>)",
+        help=(
+            f"Model backend to evaluate (default: local; supports {'|'.join(NAMED_MODEL_OVERRIDES)} "
+            "or any Ollama <model>:<tag>)"
+        ),
     )
     parser.add_argument(
         "--cases",

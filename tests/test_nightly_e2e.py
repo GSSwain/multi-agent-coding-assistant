@@ -107,6 +107,89 @@ class TestNightlyModelMatrixAndParsing(unittest.TestCase):
             "phi4:14b-q4_K_M",
         )
 
+    def test_nightly_model_tiers_across_new_five_families(self):
+        # gpt-oss
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("gpt-oss", memory_gb=96.0),
+            "gpt-oss:120b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("gpt-oss", memory_gb=32.0),
+            "gpt-oss:20b",
+        )
+        # granite
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("granite", memory_gb=32.0),
+            "granite4:small-h",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("granite", memory_gb=16.0),
+            "granite4:tiny-h",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("granite", memory_gb=8.0),
+            "granite4:micro-h",
+        )
+        # llama
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("llama", memory_gb=96.0),
+            "llama4:scout",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("llama", memory_gb=64.0),
+            "llama3.3:70b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("llama", memory_gb=16.0),
+            "llama3.1:8b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("llama", memory_gb=8.0),
+            "llama3.2:3b-instruct-q4_K_M",
+        )
+        # deepseek
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("deepseek", memory_gb=64.0),
+            "deepseek-r1:70b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("deepseek", memory_gb=32.0),
+            "deepseek-r1:32b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("deepseek", memory_gb=16.0),
+            "deepseek-r1:14b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("deepseek", memory_gb=10.0),
+            "deepseek-r1:8b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("deepseek", memory_gb=8.0),
+            "deepseek-r1:1.5b",
+        )
+        # mistral
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("mistral", memory_gb=128.0),
+            "devstral-2:123b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("mistral", memory_gb=32.0),
+            "devstral-small-2:24b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("mistral", memory_gb=16.0),
+            "ministral-3:14b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("mistral", memory_gb=10.0),
+            "ministral-3:8b",
+        )
+        self.assertEqual(
+            nightly.select_nightly_model_for_family("mistral", memory_gb=8.0),
+            "ministral-3:3b-instruct-2512-q4_K_M",
+        )
+
     def test_parse_scenario_selection(self):
         self.assertEqual(nightly.parse_scenario_selection("all"), list(nightly.SCENARIO_IDS))
         self.assertEqual(
@@ -383,7 +466,10 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         for scenario in nightly.SCENARIO_IDS:
             self.assertIn(scenario, text)
 
-        # Model matrix defaults, 12288 context & fail-fast: false
+        # Model matrix defaults: scheduled/default runs execute Gemma only on 12K context,
+        # while all 8 families remain selectable via manual workflow_dispatch.
+        self.assertIn('default: "gemma"', text)
+        self.assertIn("INPUT_FAMILY: ${{ inputs.family || 'gemma' }}", text)
         self.assertIn("fail-fast: false", text)
         self.assertIn(
             "OLLAMA_NUM_CTX: ${{ vars.SWAINITI_NIGHTLY_NUM_CTX || vars.MACA_NIGHTLY_NUM_CTX || '12288' }}",
@@ -391,10 +477,19 @@ class TestNightlyScenariosEndToEndWithStubbedLlm(unittest.TestCase):
         )
         self.assertIn("OLLAMA_CONTEXT_LENGTH: ${{ env.OLLAMA_NUM_CTX }}", text)
         self.assertIn('OLLAMA_REPEAT_PENALTY: "1.1"', text)
-        self.assertIn("gemma4:e4b-it-q4_K_M", text)
-        self.assertNotIn("VAR_QWEN_MODEL", text)
-        self.assertNotIn("qwen2.5-coder:7b-instruct-q4_K_M", text)
-        self.assertNotIn("VAR_PHI_MODEL", text)
+        for tag in (
+            "gemma4:e4b-it-q4_K_M",
+            "qwen3:4b-q4_K_M",
+            "phi4-mini:3.8b-q4_K_M",
+            "gpt-oss:20b",
+            "granite4:tiny-h",
+            "llama3.2:3b-instruct-q4_K_M",
+            "deepseek-r1:1.5b",
+            "ministral-3:3b-instruct-2512-q4_K_M",
+        ):
+            self.assertIn(tag, text)
+        for fam in ("gpt-oss", "granite", "llama", "deepseek", "mistral"):
+            self.assertIn(f"- {fam}", text)
 
         # Reporting, artifact upload, and scheduled failure tracker
         self.assertIn("GITHUB_STEP_SUMMARY", text)

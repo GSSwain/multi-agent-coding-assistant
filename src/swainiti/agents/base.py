@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from swainiti import swainiti_config as config
 from swainiti.context import get_active_task_context
+from swainiti.local_model_selector import resolve_local_model_profile
 from swainiti.model_knowledge import resolve_model_backend_and_name
 from swainiti.models.adk_bridge import invoke_client_generate, run_adk_structured_agent
 from swainiti.models.claude import ClaudeClient
@@ -320,7 +321,12 @@ class BaseAgent(abc.ABC):
             return config.resolve_llm_temperature(temperature, max_value=1.0)
         if isinstance(self.model_client, GeminiClient):
             return config.resolve_llm_temperature(temperature, max_value=2.0)
-        return config.resolve_llm_temperature(temperature)
+        effective = config.resolve_llm_temperature(temperature)
+        if isinstance(self.model_client, LocalOllamaClient) and temperature is None:
+            profile = resolve_local_model_profile(self.model_client.model)
+            if profile.min_temperature is not None:
+                effective = max(effective, float(profile.min_temperature))
+        return effective
 
     def _record_agent_run(self) -> None:
         """Record one invocation of this agent on the active TaskContext (even if 0 LLM calls)."""

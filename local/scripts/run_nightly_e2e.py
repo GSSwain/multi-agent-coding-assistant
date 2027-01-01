@@ -2,7 +2,8 @@
 """Nightly regression test suite harness for Swainiti on live Ollama models.
 
 Exercises four real-world lifecycle scenarios across local open-weight model families
-(Google Gemma, Alibaba Qwen, Microsoft Phi):
+(Google Gemma, Alibaba Qwen, Microsoft Phi, OpenAI gpt-oss, IBM Granite 4, Meta Llama,
+DeepSeek, and Mistral / Devstral):
 1. ``new_project``: Greenfield multi-file project creation, isolated build/test, and promotion.
 2. ``modify_brownfield``: Brownfield modification in an existing multi-module repo without
    prior ``.swainiti/`` or ``spec.md``, verifying tech discovery, HITL confirmation, scoped diff,
@@ -57,9 +58,18 @@ SCENARIO_IDS: Tuple[str, ...] = (
     "interrupt_refine_resume",
 )
 
-MODEL_FAMILIES: Tuple[str, ...] = ("gemma", "qwen", "phi")
+MODEL_FAMILIES: Tuple[str, ...] = (
+    "gemma",
+    "qwen",
+    "phi",
+    "gpt-oss",
+    "granite",
+    "llama",
+    "deepseek",
+    "mistral",
+)
 
-# Explicit Q4_K_M model tags per family ordered from largest to smallest runner RAM tier.
+# Explicit Q4_K_M / MXFP4 model tags per family ordered from largest to smallest runner RAM tier.
 NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
     "gemma": (
         (36.0, "gemma4:31b-it-q4_K_M"),
@@ -82,6 +92,35 @@ NIGHTLY_MODEL_TIERS: Dict[str, Tuple[Tuple[float, str], ...]] = {
         (10.0, "phi4-mini-reasoning:3.8b-q4_K_M"),
         (0.0, "phi4-mini:3.8b-q4_K_M"),
     ),
+    "gpt-oss": (
+        (80.0, "gpt-oss:120b"),
+        (0.0, "gpt-oss:20b"),
+    ),
+    "granite": (
+        (24.0, "granite4:small-h"),
+        (10.0, "granite4:tiny-h"),
+        (0.0, "granite4:micro-h"),
+    ),
+    "llama": (
+        (80.0, "llama4:scout"),
+        (52.0, "llama3.3:70b"),
+        (10.0, "llama3.1:8b"),
+        (0.0, "llama3.2:3b-instruct-q4_K_M"),
+    ),
+    "deepseek": (
+        (52.0, "deepseek-r1:70b"),
+        (24.0, "deepseek-r1:32b"),
+        (12.0, "deepseek-r1:14b"),
+        (8.0, "deepseek-r1:8b"),
+        (0.0, "deepseek-r1:1.5b"),
+    ),
+    "mistral": (
+        (96.0, "devstral-2:123b"),
+        (24.0, "devstral-small-2:24b"),
+        (12.0, "ministral-3:14b"),
+        (8.0, "ministral-3:8b"),
+        (0.0, "ministral-3:3b-instruct-2512-q4_K_M"),
+    ),
 }
 
 # Ubuntu ARM64 CI defaults (16 GB RAM, 4 vCPU, parallel matrix <= 30 min wall-clock).
@@ -89,6 +128,11 @@ CI_DEFAULT_MODELS: Dict[str, str] = {
     "gemma": "gemma4:e4b-it-q4_K_M",
     "qwen": "qwen2.5-coder:7b-instruct-q4_K_M",
     "phi": "phi4-mini:3.8b-q4_K_M",
+    "gpt-oss": "gpt-oss:20b",
+    "granite": "granite4:tiny-h",
+    "llama": "llama3.2:3b-instruct-q4_K_M",
+    "deepseek": "deepseek-r1:1.5b",
+    "mistral": "ministral-3:3b-instruct-2512-q4_K_M",
 }
 
 
@@ -1084,7 +1128,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help="Explicit Ollama model tag override (e.g. gemma4:e2b-it-q4_K_M, qwen3:4b-q4_K_M, phi4-mini:3.8b-q4_K_M).",
+        help=(
+            "Explicit Ollama model tag override (e.g. gemma4:e2b-it-q4_K_M, qwen3:4b-q4_K_M, "
+            "phi4-mini:3.8b-q4_K_M, gpt-oss:20b, granite4:tiny-h, llama3.2:3b-instruct-q4_K_M, "
+            "deepseek-r1:1.5b, ministral-3:3b-instruct-2512-q4_K_M)."
+        ),
     )
     parser.add_argument(
         "--ollama-url",

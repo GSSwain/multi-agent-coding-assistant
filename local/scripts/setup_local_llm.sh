@@ -34,7 +34,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --family)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-        echo "Error: --family requires a value (auto, gemma, qwen, phi)." >&2
+        echo "Error: --family requires a value (auto, gemma, qwen, phi, gpt-oss, granite, llama, deepseek, mistral)." >&2
         exit 1
       fi
       CLI_FAMILY="$2"
@@ -43,7 +43,7 @@ while [ "$#" -gt 0 ]; do
     --family=*)
       CLI_FAMILY="${1#*=}"
       if [ -z "$CLI_FAMILY" ]; then
-        echo "Error: --family requires a value (auto, gemma, qwen, phi)." >&2
+        echo "Error: --family requires a value (auto, gemma, qwen, phi, gpt-oss, granite, llama, deepseek, mistral)." >&2
         exit 1
       fi
       shift
@@ -69,12 +69,12 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--family <auto|gemma|qwen|phi>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]"
+      echo "Usage: $0 [--family <auto|gemma|qwen|phi|gpt-oss|granite|llama|deepseek|mistral>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]"
       exit 0
       ;;
     *)
       echo "Error: Unknown option: $1" >&2
-      echo "Usage: $0 [--family <auto|gemma|qwen|phi>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]" >&2
+      echo "Usage: $0 [--family <auto|gemma|qwen|phi|gpt-oss|granite|llama|deepseek|mistral>] [--model <name>] [--headroom-gb <gb>] [--probe-installed]" >&2
       exit 1
       ;;
   esac

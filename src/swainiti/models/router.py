@@ -2,12 +2,18 @@ from typing import Any, Callable, Optional, Tuple
 
 from swainiti import swainiti_config as config
 from swainiti.health import BackendHealthService
-from swainiti.local_model_selector import resolve_local_model_profile, select_local_model
+from swainiti.local_model_selector import (
+    SUPPORTED_LOCAL_FAMILIES,
+    resolve_local_model_profile,
+    select_local_model,
+)
 from swainiti.models.claude import ClaudeClient
 from swainiti.models.gemini import GeminiClient
 from swainiti.models.local_llm import LocalOllamaClient
 
-_LOCAL_FAMILY_OVERRIDES = frozenset({"GEMMA", "QWEN", "PHI"})
+_LOCAL_FAMILY_OVERRIDES = frozenset(
+    fam.upper() for fam in SUPPORTED_LOCAL_FAMILIES if fam != "auto"
+)
 
 
 def format_local_model_label(model_tag: Optional[str] = None) -> str:
@@ -24,7 +30,9 @@ def _instantiate_local_client(family_override: Optional[str] = None) -> LocalOll
         if current_model and resolve_local_model_profile(current_model).family == fam:
             return LocalOllamaClient(model=current_model)
         selection = select_local_model(family=fam)
-        if selection.supported and selection.model:
+        if not selection.supported:
+            raise RuntimeError(selection.reason)
+        if selection.model:
             return LocalOllamaClient(model=selection.model)
     return LocalOllamaClient()
 

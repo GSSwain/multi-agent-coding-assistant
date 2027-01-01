@@ -10,7 +10,7 @@
 > [!NOTE]
 > **Formerly MACA:** This project has been renamed from **MACA** (`maca-ai`, `multi-agent-coding-assistant`) to **Swainiti** (`swainiti`, CLI command `swainiti`). Full user documentation lives at **[gsswain.com/swainiti-docs](https://gsswain.com/swainiti-docs/)**.
 
-Swainiti is a **local-first, hybrid AI coding assistant** that routes work by complexity and orchestrates planning, coding, verification, and review agents directly in your workspace. Routine tasks run locally on **Gemma 4** via Ollama, while harder tasks escalate to **Google Gemini** or **Anthropic Claude**.
+Swainiti is a **local-first, hybrid AI coding assistant** that routes work by complexity and orchestrates planning, coding, verification, and review agents directly in your workspace. Routine tasks run locally via **Ollama** across 8 open-weight model families (**Gemma 4** default, **Qwen**, **Phi-4**, **OpenAI gpt-oss**, **IBM Granite 4**, **Meta Llama**, **DeepSeek**, and **Mistral / Devstral**), while harder tasks escalate to **Google Gemini** or **Anthropic Claude**.
 
 ## 🚀 Core Features
 
@@ -105,15 +105,17 @@ Detailed system container and per-stage architecture diagrams live in [docs/arch
 
 Use [local/scripts](local/scripts) to sync `.venv`, install `pre-commit`, run checks, and configure Ollama/Gemma:
 
-- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Local LLM only: `./local/scripts/setup_local_llm.sh`, or family wrappers `setup_gemma.sh` / `setup_qwen.sh` / `setup_phi.sh`)
-- **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Local LLM only: `.\local\scripts\setup_local_llm.ps1`, or family wrappers `setup_gemma.ps1` / `setup_qwen.ps1` / `setup_phi.ps1`)
+- **Linux / macOS:** `./local/scripts/install.sh && ./local/scripts/run.sh` (Local LLM only: `./local/scripts/setup_local_llm.sh`, or family wrappers `setup_gemma.sh` / `setup_qwen.sh` / `setup_phi.sh` / `setup_gpt_oss.sh` / `setup_granite.sh` / `setup_llama.sh` / `setup_deepseek.sh` / `setup_mistral.sh`)
+- **Windows (PowerShell):** `.\local\scripts\install.ps1; .\local\scripts\run.ps1` (Local LLM only: `.\local\scripts\setup_local_llm.ps1`, or family wrappers `setup_gemma.ps1` / `setup_qwen.ps1` / `setup_phi.ps1` / `setup_gpt_oss.ps1` / `setup_granite.ps1` / `setup_llama.ps1` / `setup_deepseek.ps1` / `setup_mistral.ps1`)
 - **Manual `uv` (any OS):** `uv sync --locked` (or `--no-dev`) then `uv run swainiti --help`
 
-### 3. Memory-Aware Local Gemma 4 Selection
+### 3. Memory-Aware Multi-Family Local Model Selection
 
-`setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/swainiti/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, persist those tuning variables for OS-managed Ollama services (`launchctl setenv` on macOS, Windows `User` environment variables, and non-destructive `systemd` drop-in guidance on Linux — warning with restart instructions if an already-running Ollama daemon needs a restart without force-killing it), select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.swainiti/local_model.env` (`SWAINITI_LOCAL_MODEL_CONFIG`). Default Gemma 4 `Q4_K_M` tiers:
+`setup_local_llm.sh` / `setup_local_llm.ps1` detect host RAM via `src/swainiti/local_model_selector.py`, enable `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, persist those tuning variables for OS-managed Ollama services (`launchctl setenv` on macOS, Windows `User` environment variables, and non-destructive `systemd` drop-in guidance on Linux — warning with restart instructions if an already-running Ollama daemon needs a restart without force-killing it), select the optimal local open-weight model and scaled context length (minimum `16384`), and save settings to `~/.swainiti/local_model.env` (`SWAINITI_LOCAL_MODEL_CONFIG`).
 
 The setup scripts report the CI-pinned Ollama version and the detected local version. They reuse a working local installation and never update it; if no usable installation or running service exists, they install the CI-pinned version. Update an existing local Ollama installation manually from the [official downloads page](https://ollama.com/download) using the instructions for your OS, then rerun the setup script. Local and CI versions may differ.
+
+**Default Gemma 4 (`Q4_K_M`) RAM Tiers:**
 
 | System RAM | Selected Model (`Q4_K_M`) | `OLLAMA_NUM_CTX` | Notes |
 | :--- | :--- | :--- | :--- |
@@ -124,7 +126,20 @@ The setup scripts report the CI-pinned Ollama version and the detected local ver
 | `6 GB` to `< 8 GB` | `gemma4:e2b-it-q4_K_M` | `16384` | E2B edge (16K context) |
 | `< 6 GB` | *(not supported)* | — | Refuses local run; recommends a machine with >= 8 GB RAM |
 
-Override via flags (`./local/scripts/setup_local_llm.sh --family qwen --headroom-gb 12`, `./local/scripts/setup_gemma.sh`, `./local/scripts/setup_qwen.sh`, `./local/scripts/setup_phi.sh`, `.\local\scripts\setup_local_llm.ps1 -Family phi -HeadroomGb 12`, `.\local\scripts\setup_gemma.ps1`, `.\local\scripts\setup_qwen.ps1`, `.\local\scripts\setup_phi.ps1`), env vars (`OLLAMA_MODEL`, `SWAINITI_LOCAL_MODEL_FAMILY`, `SWAINITI_PROBE_INSTALLED_MODELS`, `OLLAMA_NUM_CTX`, `SWAINITI_OS_HEADROOM_GB`), or `uv run python -m swainiti.local_model_selector --family phi --write-config` (supports `auto`, `gemma`, `qwen` including `qwen4:35b-a3b`/`qwen3.8`/`qwen3.6`/`qwen3.5`/`qwen3-coder`, and `phi` including `phi4-reasoning:14b-plus-q4_K_M`/`phi4-reasoning:14b-q4_K_M`/`phi4:14b-q4_K_M`/`phi4-mini-reasoning:3.8b-q4_K_M`/`phi4-mini:3.8b-q4_K_M`, plus `--probe-installed` to pick the best already-pulled local model).
+**All 8 Supported Local Open-Weight Model Families (`--family` / `--model`):**
+
+| Family | Setup Wrappers (`.sh` / `.ps1`) | RAM Tiers (Smallest → Largest) | Thinking & Runtime Profile |
+| :--- | :--- | :--- | :--- |
+| **`gemma`** *(default)* | `setup_gemma` | `gemma4:e2b-it-q4_K_M` (6–8 GB) → `e4b` (8–10 GB) → `12b` (10–24 GB) → `26b-a4b` (24–36 GB) → `31b` (>36 GB) | Adaptive `think` (`false`/`low`/`medium`/`high`) |
+| **`qwen`** | `setup_qwen` | `qwen3:4b` (6–8 GB) → `qwen3:8b` (8–10 GB) → `qwen3:14b` (10–24 GB) → `qwen4:35b-a3b` (24–36 GB & >36 GB) | Adaptive `think` + inline `<think>` stripping (`qwen3`/`qwen4`) |
+| **`phi`** | `setup_phi` | `phi4-mini:3.8b-q4_K_M` (6–8 GB) → `phi4-mini-reasoning:3.8b-q4_K_M` (8–10 GB) → `phi4:14b-q4_K_M` (10–24 GB) → `phi4-reasoning:14b-q4_K_M` (24–36 GB) → `phi4-reasoning:14b-plus-q4_K_M` (>36 GB) | Adaptive `think` on `phi4-reasoning*`; non-thinking on base `phi4` |
+| **`gpt-oss`** | `setup_gpt_oss` | `gpt-oss:20b` (16–24 GB @ 16K, 24–36 GB @ 64K, >36 GB @ 128K) → `gpt-oss:120b` (>80 GB @ 128K; requires >=96 GB RAM) | Effort-level `think` only (`low`/`medium`/`high`; `false` normalized to `low`; minimum >=16 GB RAM) |
+| **`granite`** | `setup_granite` | `granite4:micro-h` (6–10 GB) → `granite4:tiny-h` (10–24 GB) → `granite4:small-h` (24–36 GB @ 64K, >36 GB @ 128K) | Non-thinking hybrid MoE (`supports_think=False`; `granite4:tiny-h` 1B active for fast CPU CI) |
+| **`llama`** | `setup_llama` | `llama3.2:3b` (6–10 GB) → `llama3.1:8b` (10–24 GB @ 32K, 24–36 GB @ 64K, >36 GB @ 128K) → `llama3.3:70b` (>52 GB @ 32K) → `llama4:scout` (>80 GB @ 128K; requires >=96 GB RAM) | Non-thinking (`supports_think=False`) |
+| **`deepseek`** | `setup_deepseek` | `deepseek-r1:1.5b` (6–8 GB) → `deepseek-r1:8b` (8–10 GB) → `deepseek-r1:14b` (10–24 GB) → `deepseek-r1:32b` (24–36 GB & >36 GB) → `deepseek-r1:70b` (>52 GB @ 32K) | Boolean `think` (`true`/`false`), inline `<think>` & stray `</think>` stripping, anti-repetition guardrails (`repeat_penalty=1.1`, temperature floor `0.5`); `deepseek-coder-v2:16b` recognized as non-thinking |
+| **`mistral`** | `setup_mistral` | `ministral-3:3b` (6–8 GB) → `ministral-3:8b` (8–10 GB) → `ministral-3:14b` (10–24 GB) → `devstral-small-2:24b` (24–36 GB @ 64K, >36 GB @ 128K) → `devstral-2:123b` (>96 GB @ 128K; requires >=128 GB RAM) | Non-thinking (`devstral*`/`ministral*`/`mistral*`); boolean `think` on `magistral*` |
+
+Override via flags (`./local/scripts/setup_local_llm.sh --family gpt-oss --headroom-gb 12`, `./local/scripts/setup_<family>.sh`, `.\local\scripts\setup_local_llm.ps1 -Family mistral -HeadroomGb 12`, `.\local\scripts\setup_<family>.ps1`), env vars (`OLLAMA_MODEL`, `SWAINITI_LOCAL_MODEL_FAMILY`, `SWAINITI_PROBE_INSTALLED_MODELS`, `OLLAMA_NUM_CTX`, `SWAINITI_OS_HEADROOM_GB`), or `uv run python -m swainiti.local_model_selector --family deepseek --write-config` (supports `auto`, `gemma`, `qwen`, `phi`, `gpt-oss`, `granite`, `llama`, `deepseek`, `mistral`, plus `--probe-installed` to pick the best already-pulled local model).
 
 ### 4. Configure API Keys & Runtime Settings
 
@@ -181,10 +196,12 @@ uv run poe e2e                                       # Readiness gate + live E2E
 uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama model
 ```
 
-Nightly regression test suite ([.github/workflows/nightly-e2e.yml](.github/workflows/nightly-e2e.yml) / [local/scripts/run_nightly_e2e.py](local/scripts/run_nightly_e2e.py)) runs automatically every night (`0 2 * * *` UTC) on **Ubuntu (`ubuntu-24.04-arm`, overridable via `SWAINITI_NIGHTLY_RUNNER`)** and via manual `workflow_dispatch` as a parallel `(family × scenario)` matrix on **Gemma** (`gemma4:e4b-it-q4_K_M`) using checked-in prompts and fixtures in [eval/nightly/scenarios.json](eval/nightly/scenarios.json) and [eval/nightly/fixtures/brownfield_commerce](eval/nightly/fixtures/brownfield_commerce) (`new_project`, `modify_brownfield`, `continue_resume`, `interrupt_refine_resume`, 12K context, 45-minute per-scenario cap / 55-minute job cap), publishing a `$GITHUB_STEP_SUMMARY` matrix and uploading `.swainiti/` diagnostics:
+Nightly regression test suite ([.github/workflows/nightly-e2e.yml](.github/workflows/nightly-e2e.yml) / [local/scripts/run_nightly_e2e.py](local/scripts/run_nightly_e2e.py)) runs automatically every night (`0 2 * * *` UTC) on **Ubuntu (`ubuntu-24.04-arm`, overridable via `SWAINITI_NIGHTLY_RUNNER`)** as a parallel `(family × scenario)` matrix on **Gemma only** (`gemma4:e4b-it-q4_K_M`) by default, while all 8 open-weight model families (**Gemma**, **Qwen**, **Phi**, **gpt-oss**, **Granite**, **Llama**, **DeepSeek**, and **Mistral / Devstral**) remain selectable via manual `workflow_dispatch` (`family` / `model` inputs) or locally via `uv run poe nightly-e2e`, using checked-in prompts and fixtures in [eval/nightly/scenarios.json](eval/nightly/scenarios.json) and [eval/nightly/fixtures/brownfield_commerce](eval/nightly/fixtures/brownfield_commerce) (`new_project`, `modify_brownfield`, `continue_resume`, `interrupt_refine_resume`, 12K context, 45-minute per-scenario cap / 55-minute job cap), publishing a `$GITHUB_STEP_SUMMARY` matrix and uploading `.swainiti/` diagnostics:
 ```sh
 uv run poe nightly-e2e                               # Run all 4 scenarios on default Gemma Q4_K_M
-uv run poe nightly-e2e --family qwen --scenarios new_project,modify_brownfield --pull
+uv run poe nightly-e2e --family granite --scenarios new_project,modify_brownfield --pull
+uv run poe nightly-e2e --family gpt-oss --model gpt-oss:20b --scenarios all --pull
+uv run poe nightly-e2e --family mistral --model ministral-3:3b-instruct-2512-q4_K_M --scenarios all --pull
 ```
 
 *(Shell wrappers `./local/scripts/build.sh [--skip-e2e]` and `.\local\scripts\build.ps1 [-SkipE2E]` remain available and delegate directly to `uv run poe`.)*
@@ -198,8 +215,9 @@ uv run swainiti --version                                           # Print inst
 uv run swainiti                                                     # Interactive REPL
 uv run swainiti "write a hello world script in output.py"           # Single task
 uv run swainiti --model local "implement a custom tokenizer"        # Auto-select latest best local Ollama model
-uv run swainiti --model qwen4:35b-a3b "implement a custom tokenizer" # Select any specific Ollama <model>:<tag> (or family: gemma|qwen|phi)
-uv run swainiti --model gemini "implement a custom tokenizer"       # Override model (local|gemma|qwen|phi|gemini|claude|<model>:<tag>)
+uv run swainiti --family gpt-oss "implement a custom tokenizer"     # Target a local family (gemma|qwen|phi|gpt-oss|granite|llama|deepseek|mistral)
+uv run swainiti --model qwen4:35b-a3b "implement a custom tokenizer" # Select any specific Ollama <model>:<tag>
+uv run swainiti --model gemini "implement a custom tokenizer"       # Override model (local|<family>|gemini|claude|<model>:<tag>)
 uv run swainiti continue                                            # Browse all previous conversations (10 per page) & resume
 uv run swainiti continue <task_id>                                  # Resume a specific conversation directly by ID
 uv run swainiti --resume <task_id>                                  # Resume a specific conversation directly by ID flag

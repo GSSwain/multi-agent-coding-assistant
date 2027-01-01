@@ -327,6 +327,22 @@ class TestBridgeAgentAndTelemetryTemperature(unittest.TestCase):
         self.assertEqual(tc.model_calls[2]["temperature"], 0.1)
         self.assertEqual(fake.seen_temps[1], 0.3)
 
+    def test_base_agent_records_deepseek_r1_profile_min_temperature_in_telemetry(self):
+        ds_client = LocalOllamaClient(model="deepseek-r1:14b")
+        agent = _DummyAgent("DeepSeekAgent", ds_client)
+        tc = TaskContext(task="hello", task_name="ds-temp-task", repo_path=".")
+
+        with (
+            mock.patch.object(ds_client, "generate", return_value="ok"),
+            bind_task_context(tc),
+        ):
+            agent._generate("Write hi", "Sys")
+            agent._generate("Write hi", "Sys", temperature=0.2)
+
+        self.assertEqual(len(tc.model_calls), 2)
+        self.assertEqual(tc.model_calls[0]["temperature"], 0.5)
+        self.assertEqual(tc.model_calls[1]["temperature"], 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()
