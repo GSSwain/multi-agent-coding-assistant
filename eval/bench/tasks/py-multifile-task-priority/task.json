@@ -1,0 +1,19 @@
+{
+  "id": "py-multifile-task-priority",
+  "language": "python",
+  "kind": "multi-file",
+  "difficulty": "hard",
+  "prompt": "Add priorities to the to-do list. This changes todo/model.py, todo/store.py and todo/cli.py.\n\nRequirements:\n- `Task` gets a `priority`: `high`, `normal` or `low`. The default is `normal`.\n- `Store.add(title, priority=\"normal\")` saves the priority in the JSON file under the key `priority`. Any other value raises `ValueError`, and nothing is saved.\n- Files saved before this change have no `priority`. They must still load, with every task as `normal`.\n- `Store.load()` still returns tasks in the order they were added.\n- `add` on the command line accepts `--priority` with `high`, `normal` or `low`. Any other value is a usage error with exit code 2, and nothing is saved. The `Added 1: Buy milk` message does not change.\n- `list` prints each task as `1: [high] Buy milk`, with high first, then normal, then low. Tasks with the same priority stay in the order they were added.\n- Add unit tests for the new behaviour in the tests folder.",
+  "allowed_changes": ["todo/*.py", "tests/*.py", "README.md"],
+  "restore_before_grading": ["tests/test_todo.py"],
+  "checks": {
+    "hidden": {
+      "command": ["{python}", "-m", "unittest", "discover", "-s", "hidden_tests", "-t", "."],
+      "ran_pattern": "Ran 7 tests"
+    },
+    "regression": {
+      "command": ["{python}", "-m", "unittest", "tests.test_todo"],
+      "ran_pattern": "Ran 3 tests"
+    }
+  }
+}
