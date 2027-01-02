@@ -1,0 +1,19 @@
+{
+  "id": "py-refactor-money-format",
+  "language": "python",
+  "kind": "refactor",
+  "difficulty": "medium",
+  "prompt": "The same code for turning cents into dollars is repeated in reports/invoice.py, reports/refund.py and reports/statement.py. Move it into one shared function.\n\nRequirements:\n- Add `format_money(cents)` in a new file, reports/money.py. It returns text such as `$12.50`, `-$0.05` and `$1,234,567.89`.\n- invoice.py, refund.py and statement.py must all call `format_money`. None of them may split cents into dollars itself, so they must not use `divmod` or the `/`, `//` and `%` operators.\n- The text returned by `invoice_line`, `refund_message` and `statement` must not change.\n- Do not change the existing tests. Add unit tests for `format_money` in the tests folder.",
+  "allowed_changes": ["reports/*.py", "tests/*.py"],
+  "restore_before_grading": ["tests/test_reports.py"],
+  "checks": {
+    "hidden": {
+      "command": ["{python}", "-m", "unittest", "discover", "-s", "hidden_tests", "-t", "."],
+      "ran_pattern": "Ran 6 tests"
+    },
+    "regression": {
+      "command": ["{python}", "-m", "unittest", "tests.test_reports"],
+      "ran_pattern": "Ran 5 tests"
+    }
+  }
+}
