@@ -105,6 +105,7 @@ exit 7
 
     env = {
         "HOME": str(tmpdir / "home"),
+        "TMPDIR": str(tmpdir),
         "PATH": f"{bin_dir}:{safe_sys_dir}",
         "SWAINITI_LOCAL_MODEL_CONFIG": str(cfg_path),
     }

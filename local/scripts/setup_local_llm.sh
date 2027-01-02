@@ -512,6 +512,9 @@ if [ -z "${LOCAL_OLLAMA_VERSION:-}" ]; then
   echo "Local Ollama version  : $LOCAL_OLLAMA_VERSION"
 fi
 
+OLLAMA_SETUP_LOG="${TMPDIR:-/tmp}"
+OLLAMA_SETUP_LOG="${OLLAMA_SETUP_LOG%/}/ollama-setup.log"
+
 # Check if Ollama service is already reachable on the default API port.
 if is_ollama_ready; then
   echo "Ollama service is already running."
@@ -523,17 +526,17 @@ else
     echo "Starting Ollama daemon via Homebrew service..."
     if ! brew services start ollama >/dev/null 2>&1; then
       echo "Could not start Homebrew service directly; starting ollama serve in the background..."
-      ollama serve >/tmp/ollama-setup.log 2>&1 &
+      ollama serve >"$OLLAMA_SETUP_LOG" 2>&1 &
     fi
   elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl cat ollama.service >/dev/null 2>&1; then
     echo "Starting Ollama daemon via systemd..."
     if ! systemctl start ollama >/dev/null 2>&1; then
       echo "Could not start systemd service directly; starting ollama serve in the background..."
-      ollama serve >/tmp/ollama-setup.log 2>&1 &
+      ollama serve >"$OLLAMA_SETUP_LOG" 2>&1 &
     fi
   else
     echo "Starting Ollama daemon directly with the installed binary..."
-    ollama serve >/tmp/ollama-setup.log 2>&1 &
+    ollama serve >"$OLLAMA_SETUP_LOG" 2>&1 &
   fi
 
   echo "Waiting for Ollama service to start..."
@@ -549,7 +552,7 @@ else
 
   if [ "$OLLAMA_READY" -ne 1 ]; then
     echo "Error: Timed out waiting for Ollama service at $OLLAMA_TAGS_URL" >&2
-    echo "Check /tmp/ollama-setup.log or start Ollama manually with: ollama serve" >&2
+    echo "Check $OLLAMA_SETUP_LOG or start Ollama manually with: ollama serve" >&2
     exit 1
   fi
 fi

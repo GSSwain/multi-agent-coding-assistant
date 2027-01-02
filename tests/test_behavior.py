@@ -9,6 +9,7 @@ from swainiti.models.gemini import GeminiClient
 from swainiti.models.local_llm import LocalOllamaClient
 from swainiti.orchestrator import Orchestrator
 from swainiti.test_runner import BuildTestResult
+from tests.fake_llm import cloud_models_offline
 
 
 class BehaviorTests(unittest.TestCase):
@@ -108,6 +109,7 @@ class BehaviorTests(unittest.TestCase):
             config.CLAUDE_MODEL = old_model
             config.CLAUDE_TIMEOUT_SECONDS = old_timeout
 
+    @cloud_models_offline()
     def test_routing_matrix_medium_both_online(self):
         orch = Orchestrator(self.temp_dir.name)
         with (
@@ -130,6 +132,7 @@ class BehaviorTests(unittest.TestCase):
             self.assertIsInstance(called_client, GeminiClient)
             self.assertEqual(called_client.model, config.GEMINI_MODEL)
 
+    @cloud_models_offline()
     def test_routing_matrix_medium_only_claude_online(self):
         orch = Orchestrator(self.temp_dir.name)
         with (
@@ -151,6 +154,7 @@ class BehaviorTests(unittest.TestCase):
             called_client = mock_planner.call_args[0][0]
             self.assertIsInstance(called_client, ClaudeClient)
 
+    @cloud_models_offline()
     def test_routing_matrix_complex_both_online(self):
         orch = Orchestrator(self.temp_dir.name)
         with (
@@ -172,6 +176,7 @@ class BehaviorTests(unittest.TestCase):
             called_client = mock_planner.call_args[0][0]
             self.assertIsInstance(called_client, ClaudeClient)
 
+    @cloud_models_offline()
     def test_routing_matrix_complex_only_gemini_online(self):
         orch = Orchestrator(self.temp_dir.name)
         with (
@@ -194,6 +199,7 @@ class BehaviorTests(unittest.TestCase):
             self.assertIsInstance(called_client, GeminiClient)
             self.assertEqual(called_client.model, config.GEMINI_COMPLEX_MODEL)
 
+    @cloud_models_offline()
     def test_coder_completion_verification_loop(self):
         orch = Orchestrator(self.temp_dir.name)
 
@@ -266,6 +272,7 @@ class BehaviorTests(unittest.TestCase):
 
             reviewer_run_mock.assert_called_once()
 
+    @cloud_models_offline()
     def test_reviewer_rejection_nudge_loop(self):
         orch = Orchestrator(self.temp_dir.name)
 

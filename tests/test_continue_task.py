@@ -17,7 +17,7 @@ from swainiti.orchestrator import Orchestrator
 from swainiti.task_refiner import TaskTerminatedInterrupt
 from swainiti.task_store import TaskStore
 from swainiti.test_runner import BuildTestResult
-from tests.fake_llm import patch_fake_llm
+from tests.fake_llm import cloud_models_offline, patch_fake_llm
 
 
 class ContinueTaskTests(unittest.TestCase):
@@ -356,6 +356,7 @@ class ContinueTaskTests(unittest.TestCase):
             self.assertFalse(resumed_cancel)
             resume_mock.assert_not_called()
 
+    @cloud_models_offline()
     def test_orchestrator_pause_at_spec_and_resume_skips_complexity_planner_and_spec(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             orch = Orchestrator(tmpdir)
