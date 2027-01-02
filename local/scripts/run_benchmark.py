@@ -7,13 +7,14 @@ Each task in ``eval/bench/tasks/<id>/`` has:
 - ``hidden/``: tests added only after the agent has finished
 - ``solution/``: files that solve the task, used by ``--validate``
 
-The agent runs as a separate process with a clean environment and an empty home folder.
-This is not a security sandbox: the process still runs on this machine as the current user.
+The agent and the graded code run in Docker or Podman containers, see ``bench_container.py``.
+``--validate`` runs only the checked-in tasks, directly on this machine.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -26,10 +27,22 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bench_container import (  # noqa: E402
+    AGENT_COMMAND,
+    ENGINES,
+    PROBE_COMMAND,
+    REGISTRY_TEST_URLS,
+    ContainerError,
+    Sandbox,
+    find_engine,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = REPO_ROOT / "eval" / "bench" / "tasks"
@@ -147,13 +160,35 @@ def snapshot(root: Path) -> dict[str, str]:
     return files
 
 
-def run_check(check: Check, repo: Path, home: Path) -> CheckOutcome:
-    command = [sys.executable if part == "{python}" else part for part in check.command]
+def place_file(source: Path, repo: Path, rel: str) -> None:
+    """Copy a file into ``repo``, replacing links the agent may have left along the way."""
+    target = repo
+    for part in Path(rel).parts:
+        target = target / part
+        if target.is_symlink():
+            target.unlink()
+    if target.is_dir():
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+
+
+def run_check(
+    check: Check, repo: Path, home: Path, sandbox: Optional[Sandbox] = None
+) -> CheckOutcome:
+    python = "python" if sandbox else sys.executable
+    command = [python if part == "{python}" else part for part in check.command]
+    env = clean_env(home)
+    container = ""
+    if sandbox:
+        container = sandbox.new_name()
+        command = sandbox.check_command(container, repo, command)
+        env = dict(os.environ)  # For the container engine only; nothing is passed on.
     try:
         proc = subprocess.run(
             command,
             cwd=repo,
-            env=clean_env(home),
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -163,13 +198,18 @@ def run_check(check: Check, repo: Path, home: Path) -> CheckOutcome:
             timeout=CHECK_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
+        if sandbox:
+            sandbox.remove(container)
         return CheckOutcome(False, False, f"Timed out after {CHECK_TIMEOUT_SECONDS}s")
     ran = re.search(check.ran_pattern + r"\b", proc.stdout) is not None
     return CheckOutcome(proc.returncode == 0 and ran, ran, proc.stdout)
 
 
 def grade(
-    task: Task, finished_repo: Path, overlay: Optional[Path] = None
+    task: Task,
+    finished_repo: Path,
+    overlay: Optional[Path] = None,
+    sandbox: Optional[Sandbox] = None,
 ) -> dict[str, CheckOutcome]:
     """Run every check on a copy of ``finished_repo``, with original and hidden tests put back."""
     with tempfile.TemporaryDirectory(prefix="bench-grade-") as tmp:
@@ -182,24 +222,21 @@ def grade(
             if overlay is not None:
                 copy_repo(overlay, repo)
             for rel in task.restore_before_grading:
-                target = repo / rel
-                if target.is_symlink():
-                    target.unlink()
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(task.path / "repo" / rel, target)
+                place_file(task.path / "repo" / rel, repo, rel)
             if name == "hidden":
-                copy_repo(task.path / "hidden", repo)
-            outcomes[name] = run_check(check, repo, home)
+                for rel in snapshot(task.path / "hidden"):
+                    place_file(task.path / "hidden" / rel, repo, rel)
+            outcomes[name] = run_check(check, repo, home, sandbox)
         return outcomes
 
 
-def validate_task(task: Task) -> list[str]:
+def validate_task(task: Task, sandbox: Optional[Sandbox] = None) -> list[str]:
     """Check the task itself: unsolved at the start, solved by the golden solution."""
     problems: list[str] = []
     clash = set(snapshot(task.path / "repo")) & set(snapshot(task.path / "hidden"))
     if clash:
         problems.append(f"hidden files also exist in the repo: {sorted(clash)}")
-    before = grade(task, task.path / "repo")
+    before = grade(task, task.path / "repo", sandbox=sandbox)
     if before["hidden"].passed:
         problems.append("hidden tests already pass on the starting repo")
     elif not before["hidden"].ran:
@@ -210,7 +247,7 @@ def validate_task(task: Task) -> list[str]:
         problems.append(
             f"regression tests fail on the starting repo:\n{before['regression'].output}"
         )
-    after = grade(task, task.path / "repo", overlay=task.path / "solution")
+    after = grade(task, task.path / "repo", overlay=task.path / "solution", sandbox=sandbox)
     for name, outcome in after.items():
         if not outcome.passed:
             problems.append(f"{name} tests fail on the golden solution:\n{outcome.output}")
@@ -244,30 +281,39 @@ def run_task(
     settings: Settings,
     *,
     attempt: int = 1,
+    sandbox: Optional[Sandbox] = None,
     agent_command: Optional[Sequence[str]] = None,
     log_dir: Optional[Path] = None,
 ) -> RunResult:
-    """Give the task to the agent, then grade whatever it left behind."""
+    """Give the task to the agent, then grade whatever it left behind.
+
+    Without a sandbox, ``agent_command`` runs on this machine; only the unit tests do that.
+    """
+    if sandbox is None and agent_command is None:
+        raise ValueError("Running the agent needs a container")
     with tempfile.TemporaryDirectory(prefix="bench-run-", ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
-        repo, home, status_file = root / "repo", root / "home", root / "status.json"
+        repo, home, status_dir = root / "repo", root / "home", root / "status"
+        status_file = status_dir / "status.json"
         home.mkdir()
+        status_dir.mkdir()
         copy_repo(task.path / "repo", repo)
         before = snapshot(repo)
         env = clean_env(home)
         init_git(repo, env)
-        env.update(
-            OLLAMA_API_URL=settings.ollama_url,
-            OLLAMA_MODEL=settings.model,
-            OLLAMA_NUM_CTX=str(settings.num_ctx),
-            SWAINITI_RESEARCHER_MODE="off",
-        )
-        command = agent_command or [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "--internal-agent",
-            str(status_file),
-        ]
+        agent_env = {
+            "OLLAMA_MODEL": settings.model,
+            "OLLAMA_NUM_CTX": str(settings.num_ctx),
+            "SWAINITI_RESEARCHER_MODE": "off",
+        }
+        command = agent_command or AGENT_COMMAND
+        container = ""
+        if sandbox:
+            container = sandbox.new_name()
+            command = sandbox.agent_command(container, repo, status_dir, agent_env, command)
+            env = dict(os.environ)  # For the container engine only; nothing is passed on.
+        else:
+            env.update(agent_env)
         started = time.monotonic()
         timed_out = False
         log_path = root / "agent.log"
@@ -289,17 +335,23 @@ def run_task(
                 timed_out = True
             finally:
                 # Also stops anything the agent left running in the background.
+                if sandbox:
+                    sandbox.remove(container)
                 stop_process_tree(proc)
                 proc.wait()
         duration = time.monotonic() - started
 
         status: dict[str, Any] = {}
-        if status_file.is_file():
-            status = json.loads(status_file.read_text(encoding="utf-8"))
+        if status_file.is_file() and not status_file.is_symlink():
+            try:
+                status = dict(json.loads(status_file.read_text(encoding="utf-8")))
+            except (TypeError, ValueError):
+                status = {"error": "The agent's status file is damaged."}
         default_status = "timeout" if timed_out else f"exit {proc.returncode}"
         after = snapshot(repo)
         changed = sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
-        outcomes = grade(task, repo)
+        outcomes = grade(task, repo, sandbox=sandbox)
+        metadata = repo / ".swainiti"
         solved = all(o.passed for o in outcomes.values())
         if log_dir is not None:
             dest = log_dir / f"{task.id}-{attempt}"
@@ -316,7 +368,9 @@ def run_task(
             agent_status=str(status.get("status", default_status)),
             timed_out=timed_out,
             duration_s=round(duration, 1),
-            total_tokens=read_tokens(repo) if (repo / ".swainiti").is_dir() else 0,
+            total_tokens=(
+                read_tokens(repo) if metadata.is_dir() and not metadata.is_symlink() else 0
+            ),
             changed_files=changed,
             deleted_files=sorted(before.keys() - after.keys()),
             unexpected_changes=[
@@ -355,6 +409,76 @@ def run_internal_agent(status_file: Path) -> int:
     return 0
 
 
+def probe_container(task: Task, sandbox: Sandbox) -> list[dict[str, Any]]:
+    """Run ``probe.py`` in the agent's place and return what it could and could not reach."""
+    key = f"fake-key-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory(prefix="bench-probe-", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        repo, status_dir = root / "repo", root / "status"
+        status_dir.mkdir()
+        copy_repo(task.path / "repo", repo)
+        host_file = root / f"host-file-{uuid.uuid4().hex}"
+        host_file.write_text("The container must not see this.", encoding="utf-8")
+        start_files = set(snapshot(task.path / "repo"))
+        secret_files = set(snapshot(task.path / "hidden")) | set(snapshot(task.path / "solution"))
+        names = {Path(rel).name for rel in secret_files - start_files} - {"__init__.py"}
+        config = {
+            "key": key,
+            "names": sorted({host_file.name, *names}),
+            "host_paths": [str(Path.home()), str(REPO_ROOT), str(root)],
+            "registry": REGISTRY_TEST_URLS[task.language],
+        }
+        container = sandbox.new_name()
+        try:
+            proc = subprocess.run(
+                sandbox.agent_command(container, repo, status_dir, {}, PROBE_COMMAND),
+                env={**os.environ, "ANTHROPIC_API_KEY": key, "GEMINI_API_KEY": key},
+                input=json.dumps(config),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+        finally:
+            sandbox.remove(container)
+        report = status_dir / "probe.json"
+        if not report.is_file():
+            return [
+                {"name": "probe ran", "ok": False, "error": (proc.stdout + proc.stderr)[-3000:]}
+            ]
+        return list(json.loads(report.read_text(encoding="utf-8")))
+
+
+def check_containers(tasks: Sequence[Task], settings: Settings, engine: str, out_dir: Path) -> bool:
+    """Check isolation once per language, and every task's tests inside its container."""
+    checks: list[dict[str, Any]] = []
+
+    def record(name: str, ok: bool, error: str = "") -> None:
+        checks.append({"name": name, "ok": ok, "error": error})
+        print(f"{'ok' if ok else 'FAILED':8}{name}" + (f"\n  {error}" if error else ""), flush=True)
+
+    for language in sorted({t.language for t in tasks}):
+        chosen = [t for t in tasks if t.language == language]
+        print(f"Preparing the {language} container with {engine} ...", flush=True)
+        try:
+            with Sandbox(engine, language, settings.ollama_url) as sandbox:
+                for result in probe_container(chosen[0], sandbox):
+                    record(f"{language}: {result['name']}", result["ok"], result["error"])
+                for task in chosen:
+                    problems = validate_task(task, sandbox)
+                    record(f"{task.id}: valid in the container", not problems, "\n".join(problems))
+        except (ContainerError, subprocess.TimeoutExpired) as exc:
+            record(f"{language}: container check finished", False, str(exc))
+    passed = bool(checks) and all(c["ok"] for c in checks)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = out_dir / "results.json"
+    content = {"engine": engine, "passed": passed, "checks": checks}
+    report.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+    print(f"\n{'PASS' if passed else 'FAIL'}. Report: {report}")
+    return passed
+
+
 def get_json(url: str) -> Any:
     with urllib.request.urlopen(url, timeout=10) as response:
         return json.load(response)
@@ -387,6 +511,7 @@ def describe_environment(settings: Settings) -> dict[str, Any]:
         "quantization": model["details"].get("quantization_level"),
         "python": sys.version.split()[0],
         "platform": sys.platform,
+        "images": {},
     }
 
 
@@ -413,6 +538,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     defaults = Settings(model="")
     parser = argparse.ArgumentParser(description="Benchmark Swainiti on real coding tasks.")
     parser.add_argument("--validate", action="store_true", help="Check the tasks; needs no model.")
+    parser.add_argument(
+        "--check-container",
+        action="store_true",
+        help="Check that containers are isolated and can run the tasks; needs Ollama, no model.",
+    )
+    parser.add_argument("--engine", choices=ENGINES, default="", help="Default: whichever works.")
     parser.add_argument("--model", help="Installed Ollama model tag to benchmark.")
     parser.add_argument("--tasks", default="", help="Comma-separated task ids (default: all).")
     parser.add_argument("--repeat", type=int, default=1, help="Runs per task (default: 1).")
@@ -422,8 +553,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--internal-agent", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if not args.validate and not args.internal_agent and not args.model:
-        parser.error("--model is required unless --validate is given")
+    if not (args.validate or args.check_container or args.internal_agent or args.model):
+        parser.error("--model is required unless --validate or --check-container is given")
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
     return args
@@ -449,28 +580,46 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"  - {problem}")
         return 1 if failed or not tasks else 0
 
-    settings = Settings(args.model, args.num_ctx, args.timeout, args.ollama_url.rstrip("/"))
+    settings = Settings(args.model or "", args.num_ctx, args.timeout, args.ollama_url.rstrip("/"))
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     try:
+        engine = find_engine(args.engine)
+        if args.check_container:
+            out_dir = args.output_dir / f"{stamp}-container-check-{engine}"
+            return 0 if check_containers(tasks, settings, engine, out_dir) else 1
         environment = describe_environment(settings)
-    except (OSError, ValueError) as exc:
+    except (ContainerError, OSError, ValueError) as exc:
         print(f"Cannot start the benchmark: {exc}", file=sys.stderr)
         return 2
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = args.output_dir / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '-', settings.model)}"
     report = out_dir / "results.json"
     results: list[RunResult] = []
-    for attempt in range(1, args.repeat + 1):
-        for task in tasks:
-            print(f"{task.id} (run {attempt}/{args.repeat}) ... ", end="", flush=True)
-            result = run_task(task, settings, attempt=attempt, log_dir=out_dir)
-            results.append(result)
-            write_report(report, settings, environment, results)
-            print(
-                f"{'SOLVED' if result.solved else 'not solved'}"
-                f" | agent: {result.agent_status} | {result.duration_s:.0f}s"
-                f" | {result.total_tokens:,} tokens"
-            )
+    try:
+        with contextlib.ExitStack() as stack:
+            sandboxes: dict[str, Sandbox] = {}
+            for language in sorted({t.language for t in tasks}):
+                print(f"Preparing the {language} container with {engine} ...", flush=True)
+                sandbox = stack.enter_context(Sandbox(engine, language, settings.ollama_url))
+                sandboxes[language] = sandbox
+                environment["images"][language] = sandbox.image
+            for attempt in range(1, args.repeat + 1):
+                for task in tasks:
+                    print(f"{task.id} (run {attempt}/{args.repeat}) ... ", end="", flush=True)
+                    sandbox = sandboxes[task.language]
+                    result = run_task(
+                        task, settings, attempt=attempt, sandbox=sandbox, log_dir=out_dir
+                    )
+                    results.append(result)
+                    write_report(report, settings, environment, results)
+                    print(
+                        f"{'SOLVED' if result.solved else 'not solved'}"
+                        f" | agent: {result.agent_status} | {result.duration_s:.0f}s"
+                        f" | {result.total_tokens:,} tokens"
+                    )
+    except (ContainerError, subprocess.TimeoutExpired) as exc:
+        print(f"\nThe benchmark stopped: {exc}", file=sys.stderr)
+        return 2
     print(f"\nSolved {sum(r.solved for r in results)} of {len(results)} runs. Report: {report}")
     return 0
 

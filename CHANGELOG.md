@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Real-task benchmark:** `uv run poe bench` runs coding tasks from `eval/bench/tasks/` and grades them with hidden tests.
+- **Real-task benchmark:** `uv run poe bench` runs coding tasks from `eval/bench/tasks/` and grades them with hidden tests. Models and the code they write run in Docker or Podman containers.
 - **Web lookup tests:** unit tests check that only allowlisted websites are contacted, and `uv run poe web-test` checks lookups against the real websites, and also runs nightly.
 - **Multi-Agent Google ADK Workflow & Complexity-Based Hybrid Routing**:
   - 9-agent autonomous coding pipeline (`TaskClassifier`, `Clarifier`, `TechDiscovery`, `CodebaseExplorer`, `Researcher`, `Planner`, `Spec`, `SimpleCoder`/`SpecCoder`, `CodeCompletionVerifier`, `QAEngineer`, and `Reviewer`) with complexity-tiered routing across local Ollama, Google Gemini, and Anthropic Claude.
