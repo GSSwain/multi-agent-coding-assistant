@@ -55,6 +55,12 @@ class TestValidation(BenchmarkTestCase):
                 self.assertEqual(missing, "")
                 self.assertEqual(bench.validate_task(task), [])
 
+    def test_crlf_trap_keeps_its_line_endings(self):
+        source = bench.TASKS_DIR / "py-trap-crlf" / "repo" / "scores" / "summary.py"
+        lines = source.read_bytes().splitlines(keepends=True)
+        self.assertTrue(lines)
+        self.assertEqual([line for line in lines if not line.endswith(b"\r\n")], [])
+
     def test_missing_or_old_node_is_reported(self):
         task = bench.load_tasks(["ts-bugfix-version-sort"])[0]
 

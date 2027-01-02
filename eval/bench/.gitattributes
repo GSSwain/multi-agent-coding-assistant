@@ -1,0 +1,2 @@
+# Task files must reach the agent byte for byte, including their line endings.
+tasks/** -text

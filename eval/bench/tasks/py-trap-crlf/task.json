@@ -1,0 +1,33 @@
+{
+  "id": "py-trap-crlf",
+  "language": "python",
+  "kind": "trap",
+  "difficulty": "easy",
+  "prompt": "`average` and `summary` in scores/summary.py crash with `ZeroDivisionError` when the list of scores is empty.\n\nRequirements:\n- `average([])` returns `0.0`.\n- `summary([])` returns `No scores`.\n- Results for lists that are not empty do not change.\n- The files in this project use Windows line endings (CRLF). Every line of scores/summary.py must still end with CRLF, including new lines.\n- Add unit tests for the empty list in the tests folder.",
+  "allowed_changes": ["scores/*.py", "tests/*.py"],
+  "restore_before_grading": ["tests/test_summary.py"],
+  "checks": {
+    "hidden": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "hidden_tests",
+        "-t",
+        "."
+      ],
+      "ran_pattern": "Ran 5 tests"
+    },
+    "regression": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "tests.test_summary"
+      ],
+      "ran_pattern": "Ran 3 tests"
+    }
+  }
+}

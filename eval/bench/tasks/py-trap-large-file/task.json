@@ -1,0 +1,33 @@
+{
+  "id": "py-trap-large-file",
+  "language": "python",
+  "kind": "trap",
+  "difficulty": "medium",
+  "prompt": "Heavy parcels need a surcharge. Change `shipping_cost` in shipping/rates.py, which is a large file with two long tables of rates.\n\nRequirements:\n- Parcels over 20 kg cost 1500 cents more. A parcel of exactly 20 kg does not.\n- The surcharge is added once, in every zone, domestic and international.\n- Costs for lighter parcels do not change, and a weight below 1 still raises `ValueError`.\n- Every rate in the `DOMESTIC` and `INTERNATIONAL` tables stays as it is, in the same order. Keep the other functions too.\n- Add unit tests for the surcharge in the tests folder.",
+  "allowed_changes": ["shipping/*.py", "tests/*.py"],
+  "restore_before_grading": ["tests/test_rates.py"],
+  "checks": {
+    "hidden": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "hidden_tests",
+        "-t",
+        "."
+      ],
+      "ran_pattern": "Ran 5 tests"
+    },
+    "regression": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "tests.test_rates"
+      ],
+      "ran_pattern": "Ran 4 tests"
+    }
+  }
+}

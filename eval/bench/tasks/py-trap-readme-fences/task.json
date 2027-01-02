@@ -1,0 +1,33 @@
+{
+  "id": "py-trap-readme-fences",
+  "language": "python",
+  "kind": "trap",
+  "difficulty": "medium",
+  "prompt": "Add a `max_length` option to `slugify` in slugs/slug.py, and describe it in README.md.\n\nRequirements:\n- `slugify(text, separator=\"-\", max_length=None)` returns a slug of at most `max_length` characters.\n- Only whole words are kept: words are dropped from the end until the slug fits. `slugify(\"one two three\", max_length=8)` returns `one-two`.\n- If even the first word is too long, the result is that word cut to `max_length` characters.\n- `None` means no limit, as before. A `max_length` below 1 raises `ValueError`.\n- In README.md, add one row for `max_length` to the options table, directly after the `separator` row. Its default is `None`.\n- Keep every other line of README.md exactly as it is, including all code blocks.\n- Add unit tests for the new option in the tests folder.",
+  "allowed_changes": ["slugs/*.py", "tests/*.py", "README.md"],
+  "restore_before_grading": ["tests/test_slug.py"],
+  "checks": {
+    "hidden": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "hidden_tests",
+        "-t",
+        "."
+      ],
+      "ran_pattern": "Ran 6 tests"
+    },
+    "regression": {
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "tests.test_slug"
+      ],
+      "ran_pattern": "Ran 3 tests"
+    }
+  }
+}

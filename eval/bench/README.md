@@ -47,4 +47,11 @@ Create `tasks/<id>/` with:
 
 The prompt must state everything the hidden tests check. `ran_pattern` must match the test runner's output, so a check that runs no tests can't pass. Then run `uv run poe bench --validate`.
 
+Tasks with the kind `trap` check that the agent doesn't damage code:
+
+- `py-trap-readme-fences`: a README with code blocks inside it must not be cut short.
+- `py-trap-crlf`: Windows line endings must be kept. `.gitattributes` stops Git from converting them.
+- `py-trap-large-file`: a file too large to rewrite in a 16K context must keep all its content.
+- `py-trap-credentials`: code that mentions passwords must not be replaced by redaction markers. Swainiti redacts only what it sends to cloud models, so a local model doesn't trigger this.
+
 TypeScript tasks use no packages, because the grading container has no network. Node.js runs the files directly and doesn't check types, so hidden tests must check behaviour.
