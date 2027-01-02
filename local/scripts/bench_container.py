@@ -5,8 +5,10 @@ Agent containers have no network of their own; see ``eval/bench/docker/net.py``.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -57,12 +59,37 @@ def find_engine(preferred: str = "") -> str:
     raise ContainerError(f"{SETUP_STEPS}\n({'; '.join(problems)})")
 
 
+def is_this_machine(host: str) -> bool:
+    """Whether ``host`` is localhost or one of this machine's own IP addresses."""
+    if host == "localhost":
+        return True
+    try:
+        family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+        with socket.socket(family) as sock:
+            sock.bind((host, 0))  # Works only for an address that belongs to this machine.
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def url_from_container(url: str) -> str:
     """Point an address on this machine at the host, as seen from a container."""
     parts = urllib.parse.urlsplit(url)
-    if parts.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    if not is_this_machine(parts.hostname or ""):
         return url
     return f"{parts.scheme}://{HOST_ALIAS}:{parts.port or 80}"
+
+
+def ollama_setup_steps(address: str, port: int = 11434) -> str:
+    """How to make Ollama reachable from containers that arrive on ``address``."""
+    if ipaddress.ip_address(address).is_loopback:
+        return "Containers can reach programs that accept only local connections. Start Ollama."
+    return (
+        f"Containers reach this machine at {address}. Ollama must accept connections there:\n"
+        f"  1. Stop Ollama, then start it with: OLLAMA_HOST={address}:{port} ollama serve\n"
+        "     If it runs as a service, set OLLAMA_HOST in the service's environment instead.\n"
+        f"  2. Add this to the benchmark command: --ollama-url http://{address}:{port}"
+    )
 
 
 class Sandbox:
@@ -176,11 +203,60 @@ class Sandbox:
                 return
             time.sleep(1)
         reason = (proc.stderr.strip().splitlines() or ["no answer"])[-1]
+        port = urllib.parse.urlsplit(self.ollama_url).port or 11434
         raise ContainerError(
-            f"Containers cannot reach Ollama at {url}: {reason}\n"
-            "Check that Ollama is running. On Linux it accepts only local connections by default: "
-            "restart it with OLLAMA_HOST set to the container bridge address (often 172.17.0.1), and "
-            "pass that address here too, for example --ollama-url http://172.17.0.1:11434."
+            f"Containers cannot reach Ollama at {self.ollama_url}: {reason}\n"
+            f"{ollama_setup_steps(self.find_host_address(), port)}"
+        )
+
+    def callback_command(self, name: str, port: int, token: str) -> list[str]:
+        """Command line for a container that connects to the host and sends ``token``."""
+        code = (
+            "import socket, sys; host, port, token = sys.argv[1:]; "
+            "conn = socket.create_connection((host, int(port)), timeout=10); "
+            "conn.sendall(token.encode()); conn.recv(1)"
+        )
+        return [
+            self.engine, *self.base_args(name), f"--add-host={HOST_ALIAS}:host-gateway",
+            self.image, PYTHON, "-c", code, HOST_ALIAS, str(port), token,
+        ]  # fmt: skip
+
+    def find_host_address(self, timeout: float = 30) -> str:
+        """Return the address on this machine where connections from containers arrive.
+
+        It depends on the engine and its settings, so let a container connect and look. The port
+        is random and open only for the moment this takes.
+        """
+        name, token = self.new_name(), uuid.uuid4().hex
+        deadline = time.monotonic() + timeout
+        with socket.create_server(("", 0)) as listener:
+            proc = subprocess.Popen(
+                self.callback_command(name, listener.getsockname()[1], token),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                while (left := deadline - time.monotonic()) > 0:
+                    listener.settimeout(left)
+                    conn, _ = listener.accept()
+                    with conn:
+                        conn.settimeout(5)
+                        address = str(conn.getsockname()[0])
+                        try:
+                            received = conn.recv(len(token), socket.MSG_WAITALL)
+                        except OSError:
+                            continue
+                        if received == token.encode():
+                            return address
+            except TimeoutError:
+                pass
+            finally:
+                self.remove(name)
+                _, errors = proc.communicate()
+        raise ContainerError(
+            "A container could not connect to this machine. A firewall may be blocking it."
+            f"\n{errors.strip()}"
         )
 
     def __enter__(self) -> "Sandbox":

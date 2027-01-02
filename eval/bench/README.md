@@ -28,7 +28,13 @@ It builds the image, checks that the agent's container is isolated, and ends wit
 
 Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine.
 
-On Linux, Ollama accepts only local connections by default, so containers can't reach it. Start it with `OLLAMA_HOST` set to the container bridge address (often `172.17.0.1`), and pass `--ollama-url http://172.17.0.1:11434`.
+On Linux, Ollama accepts only local connections by default, so containers can't reach it. Find the address it must listen on with:
+
+```sh
+uv run poe bench-address
+```
+
+It lets a container connect to your machine, prints the address the connection arrived on, and shows the `OLLAMA_HOST` and `--ollama-url` settings to use. The benchmark shows the same steps when containers can't reach Ollama.
 
 ## Adding a task
 

@@ -140,6 +140,7 @@ eval = { cmd = "python -m swainiti.eval_runner", help = "Run output quality eval
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
 nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly regression test scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
 bench = { cmd = "python local/scripts/run_benchmark.py", help = "Benchmark real coding tasks graded by hidden tests (supports --validate, --model, --tasks, --repeat)" }
+bench-address = { cmd = "python local/scripts/find_container_host_address.py", help = "Find the address where containers reach this machine, so Ollama can listen on it" }
 web-test = { cmd = "python -m unittest discover -s eval/web_lookup -v", help = "Check web lookups against the real allowlisted websites (needs internet access)" }
 ui = { cmd = "swainiti --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
 wheel-test = { cmd = "python local/scripts/verify_wheel_install.py", help = "Build wheel/sdist locally, install into an isolated venv outside the repo, and smoke-test swainiti CLI" }

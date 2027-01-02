@@ -103,7 +103,37 @@ class TestCommands(unittest.TestCase):
     def test_local_ollama_address_is_translated(self):
         translate = container.url_from_container
         self.assertEqual(translate("http://localhost:11434"), "http://host.docker.internal:11434")
-        self.assertEqual(translate("http://10.0.0.5:1234"), "http://10.0.0.5:1234")
+        # An address from the documentation range, so it never belongs to this machine.
+        self.assertEqual(translate("http://192.0.2.5:1234"), "http://192.0.2.5:1234")
+
+    def test_finds_the_address_containers_arrive_on(self):
+        real_command = self.sandbox.callback_command
+
+        def run_locally(name, port, token):
+            # Run the container's code here, connecting to localhost instead of the host alias.
+            _python, flag, code, _host, *rest = real_command(name, port, token)[-6:]
+            return [sys.executable, flag, code, "127.0.0.1", *rest]
+
+        with (
+            mock.patch.object(self.sandbox, "callback_command", run_locally),
+            mock.patch.object(self.sandbox, "remove"),
+        ):
+            self.assertEqual(self.sandbox.find_host_address(), "127.0.0.1")
+
+    def test_blocked_container_is_explained(self):
+        failing = [sys.executable, "-c", "raise SystemExit('no route')"]
+        with (
+            mock.patch.object(self.sandbox, "callback_command", return_value=failing),
+            mock.patch.object(self.sandbox, "remove"),
+            self.assertRaisesRegex(container.ContainerError, "firewall(.|\n)*no route"),
+        ):
+            self.sandbox.find_host_address(timeout=1)
+
+    def test_setup_steps_use_the_address_found(self):
+        steps = container.ollama_setup_steps("192.0.2.1", 1234)
+        self.assertIn("OLLAMA_HOST=192.0.2.1:1234", steps)
+        self.assertIn("--ollama-url http://192.0.2.1:1234", steps)
+        self.assertNotIn("OLLAMA_HOST", container.ollama_setup_steps("127.0.0.1"))
 
     def test_image_never_receives_tasks(self):
         text = (DOCKER_DIR / "Dockerfile").read_text(encoding="utf-8")
