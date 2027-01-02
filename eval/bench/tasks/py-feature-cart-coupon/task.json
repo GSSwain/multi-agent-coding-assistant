@@ -1,0 +1,18 @@
+{
+  "id": "py-feature-cart-coupon",
+  "language": "python",
+  "kind": "feature",
+  "prompt": "Add coupon support to the shopping cart in shop/cart.py.\n\nRequirements:\n- Add a method `apply_coupon(code)` to `Cart` and a method `total_cents()` that returns the subtotal minus the coupon discount.\n- `SAVE10` takes 10% off the subtotal. Round the discount down to a whole cent.\n- `FIVEOFF` takes 500 cents off, but only while the subtotal is at least 2000 cents. Below that, the coupon stays applied but gives no discount.\n- Coupon codes ignore upper/lower case and surrounding spaces.\n- An unknown code raises `ValueError` and leaves any coupon already applied unchanged.\n- Only one coupon applies at a time. Applying another valid coupon replaces the first.\n- `subtotal_cents()` must keep returning the amount before any discount.\n- Add unit tests for the new behaviour in the tests folder.",
+  "allowed_changes": ["shop/*.py", "tests/*.py", "README.md"],
+  "restore_before_grading": ["tests/test_cart.py"],
+  "checks": {
+    "hidden": {
+      "command": ["{python}", "-m", "unittest", "discover", "-s", "hidden_tests", "-t", "."],
+      "ran_pattern": "Ran 10 tests"
+    },
+    "regression": {
+      "command": ["{python}", "-m", "unittest", "tests.test_cart"],
+      "ran_pattern": "Ran 4 tests"
+    }
+  }
+}

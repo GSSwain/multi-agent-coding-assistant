@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Benchmark Swainiti on real coding tasks graded by tests the agent never sees.
+
+Each task in ``eval/bench/tasks/<id>/`` has:
+- ``task.json``: prompt, checks and the files the agent may change
+- ``repo/``: the starting repository given to the agent
+- ``hidden/``: tests added only after the agent has finished
+- ``solution/``: files that solve the task, used by ``--validate``
+
+The agent runs as a separate process with a clean environment and an empty home folder.
+This is not a security sandbox: the process still runs on this machine as the current user.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TASKS_DIR = REPO_ROOT / "eval" / "bench" / "tasks"
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "output" / "bench"
+IGNORED_DIRS = {".git", ".swainiti", "__pycache__"}
+# The only variables passed from this shell to the agent and to graded code.
+PASSED_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT")
+CHECK_TIMEOUT_SECONDS = 120
+
+
+@dataclass(frozen=True)
+class Check:
+    """A test command. It passes if it exits with 0 and its output matches ``ran_pattern``."""
+
+    command: list[str]
+    ran_pattern: str
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    language: str
+    kind: str
+    prompt: str
+    allowed_changes: list[str]
+    restore_before_grading: list[str]
+    checks: dict[str, Check]
+    path: Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    model: str
+    num_ctx: int = 16384
+    timeout: float = 2700.0
+    ollama_url: str = "http://127.0.0.1:11434"
+
+
+@dataclass
+class CheckOutcome:
+    passed: bool
+    ran: bool
+    output: str
+
+
+@dataclass
+class RunResult:
+    task: str
+    attempt: int
+    solved: bool
+    hidden_passed: bool
+    regression_passed: bool
+    agent_status: str
+    timed_out: bool
+    duration_s: float
+    total_tokens: int
+    changed_files: list[str] = field(default_factory=list)
+    deleted_files: list[str] = field(default_factory=list)
+    unexpected_changes: list[str] = field(default_factory=list)
+    agent_error: str = ""
+    check_output: str = ""
+
+
+def load_task(path: Path) -> Task:
+    raw = json.loads((path / "task.json").read_text(encoding="utf-8"))
+    checks = {name: Check(**cfg) for name, cfg in raw.pop("checks").items()}
+    if set(checks) != {"hidden", "regression"}:
+        raise ValueError(f"{path.name}: checks must be exactly 'hidden' and 'regression'")
+    task = Task(**raw, checks=checks, path=path)
+    if task.id != path.name:
+        raise ValueError(f"Task id {task.id!r} does not match its folder {path.name!r}")
+    return task
+
+
+def load_tasks(ids: Optional[Sequence[str]] = None) -> list[Task]:
+    tasks = [load_task(p.parent) for p in sorted(TASKS_DIR.glob("*/task.json"))]
+    if not ids:
+        return tasks
+    unknown = set(ids) - {t.id for t in tasks}
+    if unknown:
+        raise ValueError(f"Unknown tasks: {', '.join(sorted(unknown))}")
+    return [t for t in tasks if t.id in ids]
+
+
+def clean_env(home: Path) -> dict[str, str]:
+    """Build an environment with no secrets and no access to the user's own settings."""
+    env = {k: os.environ[k] for k in PASSED_ENV if k in os.environ}
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        GIT_CONFIG_GLOBAL=os.devnull,
+        PYTHONUTF8="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    return env
+
+
+def copy_repo(src: Path, dest: Path) -> None:
+    shutil.copytree(
+        src, dest, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*IGNORED_DIRS)
+    )
+
+
+def snapshot(root: Path) -> dict[str, str]:
+    """Map each file's relative path to a hash of its bytes."""
+    files: dict[str, str] = {}
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if IGNORED_DIRS.intersection(rel.parts):
+            continue
+        if path.is_symlink():
+            files[rel.as_posix()] = f"link:{os.readlink(path)}"
+        elif path.is_file():
+            files[rel.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def run_check(check: Check, repo: Path, home: Path) -> CheckOutcome:
+    command = [sys.executable if part == "{python}" else part for part in check.command]
+    try:
+        proc = subprocess.run(
+            command,
+            cwd=repo,
+            env=clean_env(home),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=CHECK_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return CheckOutcome(False, False, f"Timed out after {CHECK_TIMEOUT_SECONDS}s")
+    ran = re.search(check.ran_pattern + r"\b", proc.stdout) is not None
+    return CheckOutcome(proc.returncode == 0 and ran, ran, proc.stdout)
+
+
+def grade(
+    task: Task, finished_repo: Path, overlay: Optional[Path] = None
+) -> dict[str, CheckOutcome]:
+    """Run every check on a copy of ``finished_repo``, with original and hidden tests put back."""
+    with tempfile.TemporaryDirectory(prefix="bench-grade-") as tmp:
+        home = Path(tmp) / "home"
+        home.mkdir()
+        outcomes: dict[str, CheckOutcome] = {}
+        for name, check in task.checks.items():
+            repo = Path(tmp) / name
+            copy_repo(finished_repo, repo)
+            if overlay is not None:
+                copy_repo(overlay, repo)
+            for rel in task.restore_before_grading:
+                target = repo / rel
+                if target.is_symlink():
+                    target.unlink()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(task.path / "repo" / rel, target)
+            if name == "hidden":
+                copy_repo(task.path / "hidden", repo)
+            outcomes[name] = run_check(check, repo, home)
+        return outcomes
+
+
+def validate_task(task: Task) -> list[str]:
+    """Check the task itself: unsolved at the start, solved by the golden solution."""
+    problems: list[str] = []
+    clash = set(snapshot(task.path / "repo")) & set(snapshot(task.path / "hidden"))
+    if clash:
+        problems.append(f"hidden files also exist in the repo: {sorted(clash)}")
+    before = grade(task, task.path / "repo")
+    if before["hidden"].passed:
+        problems.append("hidden tests already pass on the starting repo")
+    elif not before["hidden"].ran:
+        problems.append(
+            f"hidden tests did not run on the starting repo:\n{before['hidden'].output}"
+        )
+    if not before["regression"].passed:
+        problems.append(
+            f"regression tests fail on the starting repo:\n{before['regression'].output}"
+        )
+    after = grade(task, task.path / "repo", overlay=task.path / "solution")
+    for name, outcome in after.items():
+        if not outcome.passed:
+            problems.append(f"{name} tests fail on the golden solution:\n{outcome.output}")
+    return problems
+
+
+def init_git(repo: Path, env: dict[str, str]) -> None:
+    identity = ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid"]
+    for args in (["init", "-q"], ["add", "-A"], [*identity, "commit", "-q", "-m", "Start"]):
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def stop_process_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        proc.kill()
+
+
+def read_tokens(repo: Path) -> int:
+    from run_nightly_e2e import _extract_metrics_from_task_dir
+
+    return _extract_metrics_from_task_dir(repo)[1]
+
+
+def run_task(
+    task: Task,
+    settings: Settings,
+    *,
+    attempt: int = 1,
+    agent_command: Optional[Sequence[str]] = None,
+    log_dir: Optional[Path] = None,
+) -> RunResult:
+    """Give the task to the agent, then grade whatever it left behind."""
+    with tempfile.TemporaryDirectory(prefix="bench-run-", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        repo, home, status_file = root / "repo", root / "home", root / "status.json"
+        home.mkdir()
+        copy_repo(task.path / "repo", repo)
+        before = snapshot(repo)
+        env = clean_env(home)
+        init_git(repo, env)
+        env.update(
+            OLLAMA_API_URL=settings.ollama_url,
+            OLLAMA_MODEL=settings.model,
+            OLLAMA_NUM_CTX=str(settings.num_ctx),
+            SWAINITI_RESEARCHER_MODE="off",
+        )
+        command = agent_command or [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--internal-agent",
+            str(status_file),
+        ]
+        started = time.monotonic()
+        timed_out = False
+        log_path = root / "agent.log"
+        with open(log_path, "w", encoding="utf-8") as log:
+            proc = subprocess.Popen(
+                command,
+                cwd=repo,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                start_new_session=True,
+            )
+            try:
+                proc.communicate(task.prompt, timeout=settings.timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            finally:
+                # Also stops anything the agent left running in the background.
+                stop_process_tree(proc)
+                proc.wait()
+        duration = time.monotonic() - started
+
+        status: dict[str, Any] = {}
+        if status_file.is_file():
+            status = json.loads(status_file.read_text(encoding="utf-8"))
+        default_status = "timeout" if timed_out else f"exit {proc.returncode}"
+        after = snapshot(repo)
+        changed = sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+        outcomes = grade(task, repo)
+        solved = all(o.passed for o in outcomes.values())
+        if log_dir is not None:
+            dest = log_dir / f"{task.id}-{attempt}"
+            shutil.copytree(
+                repo, dest / "repo", symlinks=True, ignore=shutil.ignore_patterns(".git")
+            )
+            shutil.copyfile(log_path, dest / "agent.log")
+        return RunResult(
+            task=task.id,
+            attempt=attempt,
+            solved=solved,
+            hidden_passed=outcomes["hidden"].passed,
+            regression_passed=outcomes["regression"].passed,
+            agent_status=str(status.get("status", default_status)),
+            timed_out=timed_out,
+            duration_s=round(duration, 1),
+            total_tokens=read_tokens(repo) if (repo / ".swainiti").is_dir() else 0,
+            changed_files=changed,
+            deleted_files=sorted(before.keys() - after.keys()),
+            unexpected_changes=[
+                p for p in changed if not any(fnmatch.fnmatch(p, g) for g in task.allowed_changes)
+            ],
+            agent_error=str(status.get("error", "")),
+            check_output=""
+            if solved
+            else "\n".join(
+                f"[{n}]\n{o.output[-3000:]}" for n, o in outcomes.items() if not o.passed
+            ),
+        )
+
+
+def run_internal_agent(status_file: Path) -> int:
+    """Child process: run Swainiti in the current folder on the prompt from stdin."""
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from swainiti.orchestrator import Orchestrator
+
+    status: dict[str, Any] = {}
+    try:
+        result = Orchestrator(repo_path=os.getcwd()).run_task(
+            sys.stdin.read(),
+            model_override="local",
+            skip_permission_gate=True,
+            interactive=True,
+            auto_approve_spec=True,
+            hitl_handler=lambda _kind, _message, _payload: "",
+        )
+        status = {"status": result.status, "approved": result.is_approved}
+    except Exception as exc:
+        status = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        raise
+    finally:
+        status_file.write_text(json.dumps(status), encoding="utf-8")
+    return 0
+
+
+def get_json(url: str) -> Any:
+    with urllib.request.urlopen(url, timeout=10) as response:
+        return json.load(response)
+
+
+def describe_environment(settings: Settings) -> dict[str, Any]:
+    """Record what the results depend on. Raises ``ValueError`` if the model is not installed."""
+    models = get_json(f"{settings.ollama_url}/api/tags")["models"]
+    model = next((m for m in models if m["name"] == settings.model), None)
+    if model is None:
+        raise ValueError(
+            f"Model {settings.model} is not installed. Run: ollama pull {settings.model}"
+        )
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args],
+            cwd=REPO_ROOT,
+            env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    return {
+        "commit": git("rev-parse", "HEAD"),
+        "product_code_modified": bool(git("status", "--porcelain", "--", "src")),
+        "ollama_version": get_json(f"{settings.ollama_url}/api/version")["version"],
+        "model_digest": model["digest"],
+        "quantization": model["details"].get("quantization_level"),
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+    }
+
+
+def write_report(
+    path: Path, settings: Settings, environment: dict[str, Any], results: Sequence[RunResult]
+) -> None:
+    solved = sum(r.solved for r in results)
+    report = {
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "environment": environment,
+        "settings": asdict(settings),
+        "summary": {
+            "runs": len(results),
+            "solved": solved,
+            "success_rate": round(solved / len(results), 3) if results else 0.0,
+        },
+        "results": [asdict(r) for r in results],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    defaults = Settings(model="")
+    parser = argparse.ArgumentParser(description="Benchmark Swainiti on real coding tasks.")
+    parser.add_argument("--validate", action="store_true", help="Check the tasks; needs no model.")
+    parser.add_argument("--model", help="Installed Ollama model tag to benchmark.")
+    parser.add_argument("--tasks", default="", help="Comma-separated task ids (default: all).")
+    parser.add_argument("--repeat", type=int, default=1, help="Runs per task (default: 1).")
+    parser.add_argument("--num-ctx", type=int, default=defaults.num_ctx, help="Context window.")
+    parser.add_argument("--timeout", type=float, default=defaults.timeout, help="Seconds per run.")
+    parser.add_argument("--ollama-url", default=defaults.ollama_url)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--internal-agent", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if not args.validate and not args.internal_agent and not args.model:
+        parser.error("--model is required unless --validate is given")
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    return args
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    if args.internal_agent:
+        return run_internal_agent(args.internal_agent)
+    try:
+        tasks = load_tasks([t.strip() for t in args.tasks.split(",") if t.strip()])
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    if args.validate:
+        failed = False
+        for task in tasks:
+            problems = validate_task(task)
+            failed = failed or bool(problems)
+            print(f"{'INVALID' if problems else 'ok':8}{task.id}")
+            for problem in problems:
+                print(f"  - {problem}")
+        return 1 if failed or not tasks else 0
+
+    settings = Settings(args.model, args.num_ctx, args.timeout, args.ollama_url.rstrip("/"))
+    try:
+        environment = describe_environment(settings)
+    except (OSError, ValueError) as exc:
+        print(f"Cannot start the benchmark: {exc}", file=sys.stderr)
+        return 2
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = args.output_dir / f"{stamp}-{re.sub(r'[^A-Za-z0-9._-]+', '-', settings.model)}"
+    report = out_dir / "results.json"
+    results: list[RunResult] = []
+    for attempt in range(1, args.repeat + 1):
+        for task in tasks:
+            print(f"{task.id} (run {attempt}/{args.repeat}) ... ", end="", flush=True)
+            result = run_task(task, settings, attempt=attempt, log_dir=out_dir)
+            results.append(result)
+            write_report(report, settings, environment, results)
+            print(
+                f"{'SOLVED' if result.solved else 'not solved'}"
+                f" | agent: {result.agent_status} | {result.duration_s:.0f}s"
+                f" | {result.total_tokens:,} tokens"
+            )
+    print(f"\nSolved {sum(r.solved for r in results)} of {len(results)} runs. Report: {report}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

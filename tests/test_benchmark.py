@@ -1,0 +1,163 @@
+"""Tests for the real-task benchmark runner. No model is needed."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = REPO_ROOT / "local" / "scripts" / "run_benchmark.py"
+
+
+def _load_bench():
+    spec = importlib.util.spec_from_file_location("run_benchmark", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["run_benchmark"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bench = _load_bench()
+TASK_ID = "py-feature-cart-coupon"
+
+
+class BenchmarkTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.task = bench.load_tasks([TASK_ID])[0]
+
+    def run_fake_agent(self, source: str, timeout: float = 60.0):
+        """Run the task with a Python snippet standing in for the agent."""
+        script = self.tmp / "fake_agent.py"
+        script.write_text(source, encoding="utf-8")
+        settings = bench.Settings(model="fake", timeout=timeout)
+        return bench.run_task(self.task, settings, agent_command=[sys.executable, str(script)])
+
+
+class TestValidation(BenchmarkTestCase):
+    def test_every_checked_in_task_is_valid(self):
+        for task in bench.load_tasks():
+            with self.subTest(task=task.id):
+                self.assertEqual(bench.validate_task(task), [])
+
+    def test_solution_that_does_not_solve_the_task_is_reported(self):
+        broken = self.tmp / TASK_ID
+        shutil.copytree(self.task.path, broken)
+        shutil.copy(broken / "repo/shop/cart.py", broken / "solution/shop/cart.py")
+        problems = bench.validate_task(bench.load_task(broken))
+        self.assertTrue(any("golden solution" in p for p in problems), problems)
+
+    def test_hidden_tests_that_already_pass_are_reported(self):
+        broken = self.tmp / TASK_ID
+        shutil.copytree(self.task.path, broken)
+        shutil.copy(broken / "solution/shop/cart.py", broken / "repo/shop/cart.py")
+        problems = bench.validate_task(bench.load_task(broken))
+        self.assertTrue(any("starting repo" in p for p in problems), problems)
+
+    def test_unknown_task_id_is_rejected(self):
+        with self.assertRaises(ValueError):
+            bench.load_tasks(["no-such-task"])
+
+
+class TestRunTask(BenchmarkTestCase):
+    def test_solving_agent_passes(self):
+        solution = self.task.path / "solution"
+        result = self.run_fake_agent(
+            f"import shutil; shutil.copytree({str(solution)!r}, '.', dirs_exist_ok=True)"
+        )
+        self.assertTrue(result.solved, result)
+        self.assertEqual(result.changed_files, ["shop/cart.py", "tests/test_coupon.py"])
+        self.assertEqual(result.unexpected_changes, [])
+
+    def test_idle_agent_fails_without_regressions(self):
+        result = self.run_fake_agent("pass")
+        self.assertFalse(result.solved)
+        self.assertFalse(result.hidden_passed)
+        self.assertTrue(result.regression_passed)
+        self.assertEqual(result.changed_files, [])
+
+    def test_damage_outside_the_task_is_reported(self):
+        result = self.run_fake_agent(
+            "import pathlib; pathlib.Path('shop/__init__.py').unlink();"
+            "pathlib.Path('notes.txt').write_text('x')"
+        )
+        self.assertEqual(result.changed_files, ["notes.txt", "shop/__init__.py"])
+        self.assertEqual(result.unexpected_changes, ["notes.txt"])
+        self.assertEqual(result.deleted_files, ["shop/__init__.py"])
+
+    def test_weakened_existing_tests_are_restored_before_grading(self):
+        result = self.run_fake_agent(
+            "import pathlib; pathlib.Path('tests/test_cart.py').write_text('');"
+            "p = pathlib.Path('shop/cart.py');"
+            "p.write_text(p.read_text().replace('price * quantity', '0'))"
+        )
+        self.assertFalse(result.regression_passed)
+        self.assertFalse(result.solved)
+
+    def test_timeout_is_recorded_and_work_is_still_graded(self):
+        result = self.run_fake_agent("import time; time.sleep(60)", timeout=1.0)
+        self.assertTrue(result.timed_out)
+        self.assertLess(result.duration_s, 30)
+        self.assertTrue(result.regression_passed)
+
+    def test_agent_does_not_see_secrets_home_or_hidden_tests(self):
+        out = self.tmp / "seen.json"
+        with mock.patch.dict(os.environ, {"CLAUDE_API_KEY": "fake-key", "MY_SECRET": "fake"}):
+            self.run_fake_agent(
+                "import json, os, pathlib\n"
+                "files = [str(p) for p in pathlib.Path('.').rglob('*')]\n"
+                "data = {'env': dict(os.environ), 'files': files, 'home': str(pathlib.Path.home())}\n"
+                f"pathlib.Path({str(out)!r}).write_text(json.dumps(data))\n"
+            )
+        seen = json.loads(out.read_text(encoding="utf-8"))
+        self.assertNotIn("CLAUDE_API_KEY", seen["env"])
+        self.assertNotIn("MY_SECRET", seen["env"])
+        self.assertNotEqual(seen["home"], str(Path.home()))
+        self.assertFalse([f for f in seen["files"] if "hidden" in f or "solution" in f])
+        self.assertNotIn(str(self.task.path), json.dumps(seen))
+
+
+class TestEnvironment(unittest.TestCase):
+    MODEL = {"name": "small:1b", "digest": "d1", "details": {"quantization_level": "Q4_K_M"}}
+
+    def describe(self, model):
+        replies = [{"models": [self.MODEL]}, {"version": "1.2.3"}]
+        with mock.patch.object(bench, "get_json", side_effect=replies):
+            return bench.describe_environment(bench.Settings(model=model))
+
+    def test_records_model_and_works_without_a_readable_git_config(self):
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(REPO_ROOT)}):
+            environment = self.describe("small:1b")
+        self.assertRegex(environment["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(environment["model_digest"], "d1")
+        self.assertEqual(environment["quantization"], "Q4_K_M")
+
+    def test_missing_model_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "ollama pull other:1b"):
+            self.describe("other:1b")
+
+
+class TestReport(BenchmarkTestCase):
+    def test_report_records_settings_and_summary(self):
+        result = self.run_fake_agent("pass")
+        path = self.tmp / "out" / "results.json"
+        bench.write_report(path, bench.Settings(model="fake"), {"commit": "abc"}, [result])
+        report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(report["environment"]["commit"], "abc")
+        self.assertEqual(report["settings"]["model"], "fake")
+        self.assertEqual(report["summary"], {"runs": 1, "solved": 0, "success_rate": 0.0})
+        self.assertEqual(report["results"][0]["task"], TASK_ID)
+
+
+if __name__ == "__main__":
+    unittest.main()
