@@ -259,9 +259,29 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  web-lookups:
+    name: Web Lookups (real websites)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Check lookups, retrying once in case a website is briefly down
+        shell: bash
+        run: uv run --no-sync poe web-test || { sleep 300; uv run --no-sync poe web-test; }
+
   report-nightly-status:
     name: Aggregate Nightly Summary & Failure Notification
-    needs: nightly-e2e
+    needs: [nightly-e2e, web-lookups]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -280,6 +300,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           MATRIX_RESULT: ${{ needs.nightly-e2e.result }}
+          WEB_RESULT: ${{ needs.web-lookups.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REPO_NAME: ${{ github.repository }}
         shell: bash
@@ -306,6 +327,8 @@ jobs:
               "",
               f"**Overall:** {passed}/{total} scenarios passed (job status: `{os.environ['MATRIX_RESULT']}`)",
               "",
+              f"**Web lookups:** `{os.environ['WEB_RESULT']}`",
+              "",
               "| Scenario | Family | Model | Status | Duration | Tests | Tokens | Reviewer | Notes |",
               "| :--- | :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
           ]
@@ -330,7 +353,9 @@ jobs:
                   fh.write(summary_md)
 
           if os.environ.get("EVENT_NAME") == "schedule" and (
-              os.environ.get("MATRIX_RESULT") != "success" or failed_rows
+              os.environ.get("MATRIX_RESULT") != "success"
+              or os.environ.get("WEB_RESULT") != "success"
+              or failed_rows
           ):
               title = "[CI] Nightly Regression Suite Failure Tracker"
               body = (
