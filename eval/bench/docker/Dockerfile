@@ -37,3 +37,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version \
     && npm --version
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
+
+FROM python AS go
+
+COPY --from=docker.io/library/golang:1.27 /usr/local/go /usr/local/go
+ENV GOTOOLCHAIN=local
+# Compiles the standard library once, so that each new container doesn't have to.
+RUN ln -s ../go/bin/go /usr/local/bin/go \
+    && ln -s ../go/bin/gofmt /usr/local/bin/gofmt \
+    && go version \
+    && go build std \
+    && chmod -R a+rwX /home/bench

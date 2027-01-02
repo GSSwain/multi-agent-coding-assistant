@@ -76,6 +76,11 @@ class TestValidation(BenchmarkTestCase):
         self.assertIn("found v22.17.1", missing_tool(**version("v22.17.1\n")))
         self.assertEqual(missing_tool(**version("v22.18.0\n")), "")
         self.assertEqual(missing_tool(**version("v24.0.0\n")), "")
+        task = bench.load_tasks(["go-bugfix-truncate-text"])[0]
+        old = version("go version go1.21.9 linux/amd64\n")
+        self.assertIn("needs Go 1.22 or later, found go version go1.21.9", missing_tool(**old))
+        new = version("go version go1.27.5 darwin/arm64\n")
+        self.assertEqual(missing_tool(**new), "")
         self.assertEqual(bench.missing_tool(self.task), "")
 
     def test_solution_that_does_not_solve_the_task_is_reported(self):
@@ -172,6 +177,18 @@ class TestRunTask(BenchmarkTestCase):
         )
         path.unlink()
         self.assertEqual(len(bench.find_altered_tests(task, self.tmp / "repo")), 3)
+
+    def test_go_checks_count_only_whole_tests(self):
+        for task in bench.load_tasks():
+            if task.language != "go":
+                continue
+            pattern = task.checks["regression"].ran_pattern
+            count = int(re.findall(r"\d+", pattern)[0])
+            lines = [f"=== RUN   TestA{i}\n--- PASS: TestA{i} (0.00s)\n" for i in range(count)]
+            subtests = "    --- PASS: TestA0/x (0.00s)\n" * 9
+            with self.subTest(task=task.id):
+                self.assertRegex("".join(lines), pattern + r"\b")
+                self.assertNotRegex("".join(lines[1:]) + subtests, pattern + r"\b")
 
     def test_every_original_test_is_recognised(self):
         for task in bench.load_tasks():

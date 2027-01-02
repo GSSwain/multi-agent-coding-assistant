@@ -53,7 +53,14 @@ IGNORED_DIRS = {".git", ".swainiti", "__pycache__"}
 PASSED_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT")
 CHECK_TIMEOUT_SECONDS = 120
 DIFFICULTIES = ("easy", "medium", "hard")
-MIN_NODE_VERSION = (22, 18)  # The first 22.x release that runs TypeScript without a flag.
+# For each language: the tool's name, how to ask for its version, and the oldest one that works.
+# Node.js 22.18 is the first 22.x release that runs TypeScript without a flag.
+TOOLS = {
+    "typescript": ("Node.js", ["node", "--version"], r"v(\d+)\.(\d+)", (22, 18)),
+    "go": ("Go", ["go", "version"], r"go(\d+)\.(\d+)", (1, 22)),
+}
+# Shared between checks, because compiling Go's standard library each time is slow.
+GO_CACHE = REPO_ROOT / "output" / "go-cache"
 # Agent statuses that mean it gave up before it tried to change the repository.
 UNFINISHED_STATUSES = {"error", "qa_failed", "revision_failed", "terminated"}
 
@@ -61,6 +68,7 @@ UNFINISHED_STATUSES = {"error", "qa_failed", "revision_failed", "terminated"}
 TEST_START = {
     "python": re.compile(r"\s*(?:async\s+)?def (test_\w+)\("),
     "typescript": re.compile(r"\s*(?:test|it)\(\s*([\"'`])(.+?)\1"),
+    "go": re.compile(r"func (Test\w+)\("),
 }
 
 
@@ -173,6 +181,9 @@ def clean_env(home: Path) -> dict[str, str]:
         GIT_CONFIG_GLOBAL=os.devnull,
         PYTHONUTF8="1",
         PYTHONDONTWRITEBYTECODE="1",
+        GOCACHE=str(GO_CACHE),
+        GOPROXY="off",
+        GOTOOLCHAIN="local",
     )
     return env
 
@@ -249,7 +260,7 @@ def grade(
     sandbox: Optional[Sandbox] = None,
 ) -> dict[str, CheckOutcome]:
     """Run every check on a copy of ``finished_repo``, with original and hidden tests put back."""
-    with tempfile.TemporaryDirectory(prefix="bench-grade-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bench-grade-", ignore_cleanup_errors=True) as tmp:
         home = Path(tmp) / "home"
         home.mkdir()
         outcomes: dict[str, CheckOutcome] = {}
@@ -269,15 +280,16 @@ def grade(
 
 def missing_tool(task: Task) -> str:
     """Explain what this machine lacks to run the task's tests directly, or return ''."""
-    if task.language != "typescript":
+    if task.language not in TOOLS:
         return ""
-    needed = "needs Node.js {}.{} or later".format(*MIN_NODE_VERSION)
+    name, command, pattern, oldest = TOOLS[task.language]
+    needed = f"needs {name} {oldest[0]}.{oldest[1]} or later"
     try:
-        proc = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return f"{needed}, which was not found"
-    version = re.match(r"v(\d+)\.(\d+)", proc.stdout)
-    if version is None or (int(version[1]), int(version[2])) < MIN_NODE_VERSION:
+    version = re.search(pattern, proc.stdout)
+    if version is None or (int(version[1]), int(version[2])) < oldest:
         return f"{needed}, found {proc.stdout.strip() or 'an unknown version'}"
     return ""
 

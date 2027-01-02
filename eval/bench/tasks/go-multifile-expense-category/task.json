@@ -1,0 +1,19 @@
+{
+  "id": "go-multifile-expense-category",
+  "language": "go",
+  "kind": "multi-file",
+  "difficulty": "hard",
+  "prompt": "Add categories to the expense tracker. This changes expenses/expense.go, expenses/store.go and expenses/cli.go.\n\nRequirements:\n- `Expense` gets a category. It is saved in the JSON file under the key `category`.\n- `add` accepts an optional flag before the amount: `add -category food 1250 Lunch`. Without it, the category is `other`. The `Added 1: Lunch` message does not change.\n- Spaces around the category are removed and it is changed to lower case, so ` Food ` is saved as `food`. A category that is empty after this gives exit code 2, and nothing is saved.\n- Files saved before this change have no `category`. They must still load, with `other` as the category of every expense.\n- `list` prints each expense with its category: `1: 1250 Lunch [food]`.\n- A new command, `summary`, prints the total of each category, such as `food: 1250`. The largest total comes first, and equal totals are in alphabetical order. It prints nothing if there are no expenses. Any argument after `summary` gives exit code 2.\n- The signature of `Run` does not change.\n- Add unit tests for the new behaviour.\n- Use only the standard library.",
+  "allowed_changes": ["expenses/*.go", "README.md"],
+  "restore_before_grading": ["expenses/expenses_test.go", "go.mod"],
+  "checks": {
+    "hidden": {
+      "command": ["go", "test", "-v", "-count=1", "./hidden_tests"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){7}"
+    },
+    "regression": {
+      "command": ["go", "test", "-v", "-count=1", "expenses/expenses_test.go"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){4}"
+    }
+  }
+}

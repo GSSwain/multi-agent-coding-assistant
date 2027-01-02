@@ -1,0 +1,19 @@
+{
+  "id": "go-feature-config-sections",
+  "language": "go",
+  "kind": "feature",
+  "difficulty": "medium",
+  "prompt": "Add sections to `Parse` in config/config.go.\n\nRequirements:\n- A line such as `[server]` starts a section. Every key after it is stored as `server.key`, until the next section starts.\n- Keys before the first section are stored without a prefix, as before.\n- Spaces around the name inside the brackets are removed, so `[ server ]` is the same as `[server]`.\n- The same section can appear more than once. Its keys are combined.\n- A line that starts with `[` is always a section line. It is an error if the line does not end with `]`, or if the name is empty.\n- These errors start with the line number, counted from 1, like the existing error: `line 3: ...`. The returned map is then `nil`.\n- Values can still contain brackets, such as `hosts = [a, b]`.\n- The signature of `Parse` does not change.\n- Add unit tests for sections.\n- Use only the standard library.",
+  "allowed_changes": ["config/*.go"],
+  "restore_before_grading": ["config/config_test.go", "go.mod"],
+  "checks": {
+    "hidden": {
+      "command": ["go", "test", "-v", "-count=1", "./hidden_tests"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){6}"
+    },
+    "regression": {
+      "command": ["go", "test", "-v", "-count=1", "config/config_test.go"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){4}"
+    }
+  }
+}

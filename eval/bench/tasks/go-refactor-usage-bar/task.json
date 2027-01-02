@@ -1,0 +1,19 @@
+{
+  "id": "go-refactor-usage-bar",
+  "language": "go",
+  "kind": "refactor",
+  "difficulty": "medium",
+  "prompt": "The same code for drawing a usage bar is repeated in usage/cpu.go, usage/memory.go and usage/disk.go. Move it into one shared function.\n\nRequirements:\n- Add `func Bar(used, total int) string` in a new file, usage/bar.go. It returns the bar and the percentage, such as `[#####-----] 50%`.\n- cpu.go, memory.go and disk.go must all call `Bar`. None of them may calculate the percentage or draw the bar itself, so they must not use `strings.Repeat` or the `/` operator.\n- The text returned by `CPU`, `Memory` and `Disk` must not change for any input.\n- Do not change the existing tests. Add unit tests for `Bar`.\n- Use only the standard library.",
+  "allowed_changes": ["usage/*.go"],
+  "restore_before_grading": ["usage/usage_test.go", "go.mod"],
+  "checks": {
+    "hidden": {
+      "command": ["go", "test", "-v", "-count=1", "./hidden_tests"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){5}"
+    },
+    "regression": {
+      "command": ["go", "test", "-v", "-count=1", "usage/usage_test.go"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){4}"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "go-bugfix-truncate-text",
+  "language": "go",
+  "kind": "bugfix",
+  "difficulty": "easy",
+  "prompt": "`Truncate` in headline/headline.go breaks text with accents or other characters that take more than one byte. `Truncate(\"ééé\", 3)` should return `ééé`, but it returns `...`. Longer text can be cut in the middle of a character.\n\nRequirements:\n- `limit` counts characters (Unicode code points), not bytes.\n- Text that is longer than `limit` is cut so that the result, including the `...`, has exactly `limit` characters. `Truncate(\"éééééé\", 5)` returns `éé...`.\n- When `limit` is below 3, the result is the first `limit` characters without `...`.\n- `limit` is never negative, and the text is always valid UTF-8.\n- Add a unit test for this bug.\n- Use only the standard library.",
+  "allowed_changes": ["headline/*.go"],
+  "restore_before_grading": ["headline/headline_test.go", "go.mod"],
+  "checks": {
+    "hidden": {
+      "command": ["go", "test", "-v", "-count=1", "./hidden_tests"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){5}"
+    },
+    "regression": {
+      "command": ["go", "test", "-v", "-count=1", "headline/headline_test.go"],
+      "ran_pattern": "(?ms)(?:^--- (?:PASS|FAIL): Test.*?){3}"
+    }
+  }
+}
