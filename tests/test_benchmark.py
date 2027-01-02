@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,7 +49,27 @@ class TestValidation(BenchmarkTestCase):
     def test_every_checked_in_task_is_valid(self):
         for task in bench.load_tasks():
             with self.subTest(task=task.id):
+                missing = bench.missing_tool(task)
+                if missing and not os.environ.get("CI"):
+                    self.skipTest(missing)
+                self.assertEqual(missing, "")
                 self.assertEqual(bench.validate_task(task), [])
+
+    def test_missing_or_old_node_is_reported(self):
+        task = bench.load_tasks(["ts-bugfix-version-sort"])[0]
+
+        def missing_tool(**outcome):
+            with mock.patch.object(bench.subprocess, "run", **outcome):
+                return bench.missing_tool(task)
+
+        def version(text):
+            return {"return_value": subprocess.CompletedProcess([], 0, text, "")}
+
+        self.assertIn("not found", missing_tool(side_effect=FileNotFoundError))
+        self.assertIn("found v22.17.1", missing_tool(**version("v22.17.1\n")))
+        self.assertEqual(missing_tool(**version("v22.18.0\n")), "")
+        self.assertEqual(missing_tool(**version("v24.0.0\n")), "")
+        self.assertEqual(bench.missing_tool(self.task), "")
 
     def test_solution_that_does_not_solve_the_task_is_reported(self):
         broken = self.tmp / TASK_ID

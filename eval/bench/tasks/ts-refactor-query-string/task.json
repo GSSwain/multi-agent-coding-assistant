@@ -1,0 +1,19 @@
+{
+  "id": "ts-refactor-query-string",
+  "language": "typescript",
+  "kind": "refactor",
+  "difficulty": "medium",
+  "prompt": "The same code for building the query part of an address is repeated in src/users.ts, src/orders.ts and src/search.ts. Move it into one shared function.\n\nRequirements:\n- Add and export `buildQuery(params)` in a new file, src/query.ts. `params` is an object whose values are text, numbers or `undefined`.\n- It returns text such as `?name=Ann&page=2`, with the parameters in the order of the object. It skips `undefined` values, but keeps empty text and 0. If nothing is left, it returns empty text.\n- Names and values are encoded with `encodeURIComponent`.\n- users.ts, orders.ts and search.ts must all import `buildQuery` from `./query.ts` and call it. None of them may use `encodeURIComponent` or `URLSearchParams` itself.\n- The addresses returned by `usersUrl`, `ordersUrl` and `searchUrl` must not change.\n- Do not change the existing tests. Add unit tests for `buildQuery` in the tests folder.\n- Node.js runs the TypeScript files directly, without a build step. Imports of local files must include the `.ts` extension, and syntax that needs compiling, such as `enum`, does not work. Do not add dependencies.",
+  "allowed_changes": ["src/*.ts", "tests/*.ts"],
+  "restore_before_grading": ["tests/links.test.ts", "package.json"],
+  "checks": {
+    "hidden": {
+      "command": ["node", "--test-reporter=tap", "hidden_tests/links.hidden.test.ts"],
+      "ran_pattern": "# tests 8"
+    },
+    "regression": {
+      "command": ["node", "--test-reporter=tap", "tests/links.test.ts"],
+      "ran_pattern": "# tests 4"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "version-sort",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=tap"
+  }
+}

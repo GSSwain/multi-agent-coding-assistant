@@ -1,0 +1,19 @@
+{
+  "id": "ts-bugfix-version-sort",
+  "language": "typescript",
+  "kind": "bugfix",
+  "difficulty": "easy",
+  "prompt": "Versions are sorted in the wrong order. `latest([\"1.9.0\", \"1.10.0\"])` in src/versions.ts returns `1.9.0`, but `1.10.0` is newer.\n\nRequirements:\n- `compareVersions` compares each part as a number, from left to right.\n- Missing parts count as 0, so `compareVersions(\"1.2\", \"1.2.0\")` returns 0 and `1.2.1` is newer than `1.2`.\n- `sortVersions` still returns a new list and does not change the one it is given.\n- Add a unit test for this bug in the tests folder.\n- Node.js runs the TypeScript files directly, without a build step. Imports of local files must include the `.ts` extension, and syntax that needs compiling, such as `enum`, does not work. Do not add dependencies.",
+  "allowed_changes": ["src/*.ts", "tests/*.ts"],
+  "restore_before_grading": ["tests/versions.test.ts", "package.json"],
+  "checks": {
+    "hidden": {
+      "command": ["node", "--test-reporter=tap", "hidden_tests/versions.hidden.test.ts"],
+      "ran_pattern": "# tests 6"
+    },
+    "regression": {
+      "command": ["node", "--test-reporter=tap", "tests/versions.test.ts"],
+      "ran_pattern": "# tests 3"
+    }
+  }
+}

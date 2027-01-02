@@ -26,7 +26,7 @@ It builds the image, checks that the agent's container is isolated, and ends wit
 - **Gateway container:** the agent's only way out. It forwards the Ollama calls Swainiti needs, connects to the language's package registries, and refuses everything else.
 - **Grading container:** runs the hidden tests after the agent's container is gone, with no network.
 
-Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine.
+Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine. The TypeScript tasks need Node.js 22.18 or later there. Without it, `uv run poe test` skips them.
 
 On Linux, Ollama accepts only local connections by default, so containers can't reach it. Find the address it must listen on with:
 
@@ -46,3 +46,5 @@ Create `tasks/<id>/` with:
 - `solution/`: files that solve the task
 
 The prompt must state everything the hidden tests check. `ran_pattern` must match the test runner's output, so a check that runs no tests can't pass. Then run `uv run poe bench --validate`.
+
+TypeScript tasks use no packages, because the grading container has no network. Node.js runs the files directly and doesn't check types, so hidden tests must check behaviour.

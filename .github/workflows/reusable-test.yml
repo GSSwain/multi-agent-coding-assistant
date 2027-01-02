@@ -61,6 +61,10 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: uv sync --locked
+      - name: Set up Node.js for the TypeScript benchmark tasks
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - name: Run static analysis
         run: |
           uv run --no-sync poe lock-check

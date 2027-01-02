@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import http.server
 import importlib.util
+import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -99,6 +101,14 @@ class TestCommands(unittest.TestCase):
     def test_language_without_an_image_is_rejected(self):
         with self.assertRaises(container.ContainerError):
             container.Sandbox("docker", "cobol", "http://127.0.0.1:11434")
+
+    def test_every_task_language_has_an_image_and_registry(self):
+        dockerfile = container.DOCKERFILE.read_text(encoding="utf-8")
+        targets = set(re.findall(r"^FROM \S+ AS (\S+)$", dockerfile, re.MULTILINE))
+        tasks = (REPO_ROOT / "eval" / "bench" / "tasks").glob("*/task.json")
+        languages = {json.loads(t.read_text(encoding="utf-8"))["language"] for t in tasks}
+        for supported in (targets, set(container.REGISTRIES), set(container.REGISTRY_TEST_URLS)):
+            self.assertEqual(languages - supported, set())
 
     def test_local_ollama_address_is_translated(self):
         translate = container.url_from_container

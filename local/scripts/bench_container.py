@@ -26,8 +26,14 @@ RUNNER_SCRIPT = "/opt/swainiti/local/scripts/run_benchmark.py"
 AGENT_COMMAND = (PYTHON, RUNNER_SCRIPT, "--internal-agent", "/status/status.json")
 PROBE_COMMAND = (PYTHON, "/opt/swainiti/bench/probe.py", "/status/probe.json")
 # Package registries the agent may use, for each language that has an image.
-REGISTRIES = {"python": ("pypi.org:443", "files.pythonhosted.org:443")}
-REGISTRY_TEST_URLS = {"python": "https://pypi.org/simple/pip/"}
+REGISTRIES = {
+    "python": ("pypi.org:443", "files.pythonhosted.org:443"),
+    "typescript": ("registry.npmjs.org:443",),
+}
+REGISTRY_TEST_URLS = {
+    "python": "https://pypi.org/simple/pip/",
+    "typescript": "https://registry.npmjs.org/typescript/latest",
+}
 LIMITS = ("--memory=4g", "--cpus=4", "--pids-limit=512")
 SETUP_STEPS = (
     "The benchmark runs model-written code in containers, so it needs Docker or Podman.\n"

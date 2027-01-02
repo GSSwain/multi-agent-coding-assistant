@@ -52,6 +52,7 @@ IGNORED_DIRS = {".git", ".swainiti", "__pycache__"}
 PASSED_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT")
 CHECK_TIMEOUT_SECONDS = 120
 DIFFICULTIES = ("easy", "medium", "hard")
+MIN_NODE_VERSION = (22, 18)  # The first 22.x release that runs TypeScript without a flag.
 
 
 @dataclass(frozen=True)
@@ -232,6 +233,21 @@ def grade(
                     place_file(task.path / "hidden" / rel, repo, rel)
             outcomes[name] = run_check(check, repo, home, sandbox)
         return outcomes
+
+
+def missing_tool(task: Task) -> str:
+    """Explain what this machine lacks to run the task's tests directly, or return ''."""
+    if task.language != "typescript":
+        return ""
+    needed = "needs Node.js {}.{} or later".format(*MIN_NODE_VERSION)
+    try:
+        proc = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return f"{needed}, which was not found"
+    version = re.match(r"v(\d+)\.(\d+)", proc.stdout)
+    if version is None or (int(version[1]), int(version[2])) < MIN_NODE_VERSION:
+        return f"{needed}, found {proc.stdout.strip() or 'an unknown version'}"
+    return ""
 
 
 def validate_task(task: Task, sandbox: Optional[Sandbox] = None) -> list[str]:
@@ -577,7 +593,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.validate:
         failed = False
         for task in tasks:
-            problems = validate_task(task)
+            missing = missing_tool(task)
+            problems = [missing] if missing else validate_task(task)
             failed = failed or bool(problems)
             print(f"{'INVALID' if problems else 'ok':8}{task.id}")
             for problem in problems:

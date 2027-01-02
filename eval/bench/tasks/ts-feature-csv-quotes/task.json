@@ -1,0 +1,19 @@
+{
+  "id": "ts-feature-csv-quotes",
+  "language": "typescript",
+  "kind": "feature",
+  "difficulty": "medium",
+  "prompt": "Add support for quoted fields to `parseCsv` in src/csv.ts.\n\nRequirements:\n- A field that starts with `\"` is quoted. It ends at the next `\"` that is not doubled, and the surrounding quotes are not part of the value.\n- Inside a quoted field, `\"\"` means one `\"`. Commas and line breaks are part of the value and are kept exactly as they are, including `\\r\\n`.\n- After the closing quote there must be a comma, a line break or the end of the text. Anything else throws an `Error`.\n- A quoted field that is never closed throws an `Error`.\n- A `\"` in the middle of an unquoted field is an ordinary character, so `5\" pipe` stays `5\" pipe`.\n- Everything else stays the same: rows end with `\\n` or `\\r\\n`, a line break at the end of the text does not add a row, and empty text returns an empty list.\n- Add unit tests for the new behaviour in the tests folder.\n- Node.js runs the TypeScript files directly, without a build step. Imports of local files must include the `.ts` extension, and syntax that needs compiling, such as `enum`, does not work. Do not add dependencies.",
+  "allowed_changes": ["src/*.ts", "tests/*.ts"],
+  "restore_before_grading": ["tests/csv.test.ts", "package.json"],
+  "checks": {
+    "hidden": {
+      "command": ["node", "--test-reporter=tap", "hidden_tests/csv.hidden.test.ts"],
+      "ran_pattern": "# tests 8"
+    },
+    "regression": {
+      "command": ["node", "--test-reporter=tap", "tests/csv.test.ts"],
+      "ran_pattern": "# tests 4"
+    }
+  }
+}

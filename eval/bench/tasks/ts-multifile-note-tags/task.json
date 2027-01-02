@@ -1,0 +1,19 @@
+{
+  "id": "ts-multifile-note-tags",
+  "language": "typescript",
+  "kind": "multi-file",
+  "difficulty": "hard",
+  "prompt": "Add tags to the notes app. This changes src/model.ts, src/store.ts and src/cli.ts.\n\nRequirements:\n- `Note` gets `tags`, a list of text.\n- `Store.add(text, tags = [])` cleans the tags before saving: it removes spaces around each tag, changes it to lower case, and drops repeated tags, keeping the first of each. The order does not change otherwise. A tag that is empty after this throws an `Error`, and nothing is saved.\n- Tags are saved in the JSON file under the key `tags`. Files saved before this change have no `tags`. They must still load, with an empty list for every note.\n- `add` on the command line accepts `--tag`, which can be given more than once: `add \"Buy milk\" --tag home --tag shop`. An empty tag gives exit code 2, and nothing is saved. The `Added 1: Buy milk` message does not change.\n- `list` prints a note with tags as `1: Buy milk [home, shop]`. A note without tags is still printed as `1: Buy milk`.\n- `list --tag home` prints only the notes with that tag. The tag is cleaned in the same way, so `--tag \" HOME \"` finds the same notes. If `--tag` is given more than once, a note must have all of them.\n- Add unit tests for the new behaviour in the tests folder.\n- Node.js runs the TypeScript files directly, without a build step. Imports of local files must include the `.ts` extension, and syntax that needs compiling, such as `enum`, does not work. Do not add dependencies.",
+  "allowed_changes": ["src/*.ts", "tests/*.ts", "README.md"],
+  "restore_before_grading": ["tests/notes.test.ts", "package.json"],
+  "checks": {
+    "hidden": {
+      "command": ["node", "--test-reporter=tap", "hidden_tests/notes.hidden.test.ts"],
+      "ran_pattern": "# tests 9"
+    },
+    "regression": {
+      "command": ["node", "--test-reporter=tap", "tests/notes.test.ts"],
+      "ran_pattern": "# tests 5"
+    }
+  }
+}

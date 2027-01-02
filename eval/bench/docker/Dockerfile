@@ -26,3 +26,14 @@ ENV HOME=/home/bench \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /workspace
+
+# Node.js runs TypeScript files directly, so the tasks need no packages and no build step.
+FROM python AS typescript
+
+COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=docker.io/library/node:24-bookworm-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version \
+    && npm --version
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
