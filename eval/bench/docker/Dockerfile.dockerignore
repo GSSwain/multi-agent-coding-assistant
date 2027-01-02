@@ -1,0 +1,11 @@
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src
+!local/scripts/run_benchmark.py
+!local/scripts/bench_container.py
+!eval/bench/docker/net.py
+!eval/bench/docker/probe.py
+**/__pycache__

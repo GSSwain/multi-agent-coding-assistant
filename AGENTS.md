@@ -33,6 +33,7 @@ uv run poe wheel-test
 uv run poe eval
 uv run poe e2e
 uv run poe bench --validate
+uv run poe bench --check-container
 uv run poe web-test
 ```
 
