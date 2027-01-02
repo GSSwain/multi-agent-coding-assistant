@@ -48,3 +48,31 @@ RUN ln -s ../go/bin/go /usr/local/bin/go \
     && go version \
     && go build std \
     && chmod -R a+rwX /home/bench
+
+FROM python AS java
+
+COPY --from=docker.io/library/maven:3.9-eclipse-temurin-21 /opt/java/openjdk /opt/java/openjdk
+COPY --from=docker.io/library/maven:3.9-eclipse-temurin-21 /usr/share/maven /usr/share/maven
+COPY --from=docker.io/library/gradle:9-jdk21 /opt/gradle /opt/gradle
+ENV JAVA_HOME=/opt/java/openjdk \
+    GRADLE_USER_HOME=/home/bench/.gradle \
+    GRADLE_RO_DEP_CACHE=/opt/gradle-packages
+# Builds a small project, which stores the packages that the tasks need to build without a network.
+# Gradle must own its home folder, so each container creates a new one and only reads the packages.
+COPY eval/bench/docker/java/project /tmp/project
+RUN ln -s /opt/java/openjdk/bin/java /opt/java/openjdk/bin/javac /usr/local/bin/ \
+    && ln -s /usr/share/maven/bin/mvn /usr/local/bin/mvn \
+    && ln -s /opt/gradle/bin/gradle /usr/local/bin/gradle \
+    && cd /tmp/project \
+    && mvn -B -Dmaven.repo.local=/home/bench/.m2/repository clean package \
+    && GRADLE_USER_HOME=/tmp/gradle gradle --no-daemon --console=plain clean build \
+    && mkdir /opt/gradle-packages \
+    && mv /tmp/gradle/caches/modules-2 /opt/gradle-packages/ \
+    && find /opt/gradle-packages \( -name '*.lock' -o -name gc.properties \) -delete \
+    && cd / \
+    && rm -rf /tmp/project /tmp/gradle \
+    && chmod -R a+rX /opt/gradle-packages \
+    && chmod -R a+rwX /home/bench
+# Added last, because the proxy exists only in the agent's container.
+COPY eval/bench/docker/java/settings.xml /usr/share/maven/conf/settings.xml
+COPY --chmod=644 eval/bench/docker/java/gradle.properties /opt/gradle/gradle.properties

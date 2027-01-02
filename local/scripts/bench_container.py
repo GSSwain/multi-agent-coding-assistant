@@ -30,11 +30,13 @@ REGISTRIES = {
     "python": ("pypi.org:443", "files.pythonhosted.org:443"),
     "typescript": ("registry.npmjs.org:443",),
     "go": ("proxy.golang.org:443", "sum.golang.org:443"),
+    "java": ("repo.maven.apache.org:443", "plugins.gradle.org:443"),
 }
 REGISTRY_TEST_URLS = {
     "python": "https://pypi.org/simple/pip/",
     "typescript": "https://registry.npmjs.org/typescript/latest",
     "go": "https://proxy.golang.org/golang.org/x/text/@v/list",
+    "java": "https://repo.maven.apache.org/maven2/org/junit/junit-bom/maven-metadata.xml",
 }
 LIMITS = ("--memory=4g", "--cpus=4", "--pids-limit=512")
 SETUP_STEPS = (

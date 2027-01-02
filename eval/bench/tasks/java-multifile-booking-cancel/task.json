@@ -1,0 +1,20 @@
+{
+  "id": "java-multifile-booking-cancel",
+  "language": "java",
+  "kind": "multi-file",
+  "difficulty": "hard",
+  "prompt": "Add cancelling to the room booking app. This changes Booking.java, BookingStore.java and BookingApp.java in src/main/java/com/example/booking.\n\nRequirements:\n- A new command, `cancel <id>`, cancels a booking. It prints `Cancelled 1` and returns 0.\n- If there is no booking with that id, or it is already cancelled, it prints `No active booking 1`, returns 1 and changes nothing. An id that is not a whole number, or a wrong number of arguments, prints the usage text and returns 2.\n- A cancelled booking no longer keeps its room taken.\n- Cancelled bookings stay in the file. Each line gets a fifth field, `active` or `cancelled`: `1;blue;9;11;cancelled`.\n- Files saved before this change have four fields per line. They must still load, with every booking active.\n- `list` prints only active bookings. `list --all` prints all of them in the order they were booked, with ` (cancelled)` after the cancelled ones: `1: blue 9-11 (cancelled)`. Any other argument after `list` prints the usage text and returns 2.\n- An id is never used twice, even after a booking is cancelled.\n- The output of `book` and the signature of `BookingApp.run` do not change.\n- Add unit tests for the new behaviour.\n- Do not add dependencies.",
+  "allowed_changes": ["src/main/java/com/example/booking/*.java", "src/test/java/com/example/booking/*.java", "README.md"],
+  "remove_before_grading": ["src/test"],
+  "restore_before_grading": ["src/test/java/com/example/booking/BookingAppTest.java", "build.gradle", "settings.gradle"],
+  "checks": {
+    "hidden": {
+      "command": ["gradle", "--offline", "--no-daemon", "--console=plain", "test", "--tests", "*.BookingAppHiddenTest"],
+      "ran_pattern": "(?ms)(?:^\\S+ > \\S+ (?:PASSED|FAILED)$.*?){8}"
+    },
+    "regression": {
+      "command": ["gradle", "--offline", "--no-daemon", "--console=plain", "test", "--tests", "*.BookingAppTest"],
+      "ran_pattern": "(?ms)(?:^\\S+ > \\S+ (?:PASSED|FAILED)$.*?){4}"
+    }
+  }
+}

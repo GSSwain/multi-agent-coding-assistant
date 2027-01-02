@@ -1,0 +1,20 @@
+{
+  "id": "java-refactor-name-checks",
+  "language": "java",
+  "kind": "refactor",
+  "difficulty": "medium",
+  "prompt": "The same code for checking a name is repeated in Users.java, Teams.java and Projects.java in src/main/java/com/example/accounts. Move it into one shared method.\n\nRequirements:\n- Add a class `Names` in the same package, in its own file, with the method `public static String check(String kind, String name)`. It returns the name without surrounding spaces, or throws the same `IllegalArgumentException` as today. `kind` is the first word of the message, such as `User`.\n- `Users`, `Teams` and `Projects` must all call `Names.check`. None of them may check or trim the name itself, or mention `IllegalArgumentException`.\n- The names that are accepted and every error message stay the same.\n- Do not change the existing tests. Add unit tests for `Names`.\n- Do not add dependencies.",
+  "allowed_changes": ["src/main/java/com/example/accounts/*.java", "src/test/java/com/example/accounts/*.java"],
+  "remove_before_grading": ["src/test"],
+  "restore_before_grading": ["src/test/java/com/example/accounts/AccountsTest.java", "pom.xml"],
+  "checks": {
+    "hidden": {
+      "command": ["mvn", "-o", "-B", "test", "-Dtest=AccountsHiddenTest"],
+      "ran_pattern": "Tests run: 6, Failures: \\d+, Errors: \\d+, Skipped: 0"
+    },
+    "regression": {
+      "command": ["mvn", "-o", "-B", "test", "-Dtest=AccountsTest"],
+      "ran_pattern": "Tests run: 4, Failures: \\d+, Errors: \\d+, Skipped: 0"
+    }
+  }
+}

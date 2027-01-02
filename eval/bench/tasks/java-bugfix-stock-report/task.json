@@ -1,0 +1,20 @@
+{
+  "id": "java-bugfix-stock-report",
+  "language": "java",
+  "kind": "bugfix",
+  "difficulty": "easy",
+  "prompt": "The stock report lists items whose count has not changed. For example, an item with a count of 500 both before and after is reported as changed. Items with small counts are reported correctly.\n\nFind the cause and fix `changedItems` in src/main/java/com/example/stock/StockReport.java.\n\nRequirements:\n- An item is listed only if its count differs, or if it is in only one of the two counts.\n- The names stay in alphabetical order.\n- The signature of `changedItems` does not change.\n- Add a unit test that fails without the fix.\n- Do not add dependencies.",
+  "allowed_changes": ["src/main/java/com/example/stock/StockReport.java", "src/test/java/com/example/stock/*.java"],
+  "remove_before_grading": ["src/test"],
+  "restore_before_grading": ["src/test/java/com/example/stock/StockReportTest.java", "pom.xml"],
+  "checks": {
+    "hidden": {
+      "command": ["mvn", "-o", "-B", "test", "-Dtest=StockReportHiddenTest"],
+      "ran_pattern": "Tests run: 5, Failures: \\d+, Errors: \\d+, Skipped: 0"
+    },
+    "regression": {
+      "command": ["mvn", "-o", "-B", "test", "-Dtest=StockReportTest"],
+      "ran_pattern": "Tests run: 3, Failures: \\d+, Errors: \\d+, Skipped: 0"
+    }
+  }
+}

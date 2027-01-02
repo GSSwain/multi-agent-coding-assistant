@@ -28,7 +28,7 @@ It builds the image, checks that the agent's container is isolated, and ends wit
 - **Gateway container:** the agent's only way out. It forwards the Ollama calls Swainiti needs, connects to the language's package registries, and refuses everything else.
 - **Grading container:** runs the hidden tests after the agent's container is gone, with no network.
 
-Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine. The TypeScript tasks need Node.js 22.18 or later there, and the Go tasks need Go 1.22 or later. Without them, `uv run poe test` skips those tasks.
+Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine. The TypeScript tasks need Node.js 22.18 or later there, and the Go tasks need Go 1.22 or later. Without them, `uv run poe test` skips those tasks. The Java tasks need packages that only the container image has, so `--validate` skips them: check them with `--check-container`.
 
 On Linux, Ollama accepts only local connections by default, so containers can't reach it. Find the address it must listen on with:
 
@@ -68,3 +68,10 @@ If the agent never stages the file, the trap doesn't happen and the task isn't s
 TypeScript tasks use no packages, because the grading container has no network. Node.js runs the files directly and doesn't check types, so hidden tests must check behaviour.
 
 Go tasks use only the standard library. Hidden tests must compile with the starting repository, so they can call only functions that are already there. To check a new function, call it through existing ones or read the source code.
+
+Java tasks use Java 21 with Maven or Gradle, and JUnit 5. Grading has no network, so the packages come from the image:
+
+- Every Maven task has the same `pom.xml`, and every Gradle task the same `build.gradle` and `settings.gradle`. They are copies of the files in `docker/java/project/`, which the image builds once to store the packages. Change them together.
+- Hidden tests must compile with the starting repository, so they can use only classes and methods that are already there. Call new ones by name with reflection.
+- All tests compile together, so `remove_before_grading` clears `src/test` first. Otherwise a broken test that the agent added would fail the hidden tests too.
+- Put `@Test` directly before each test method, with no other annotation between them. The report of altered tests relies on it.

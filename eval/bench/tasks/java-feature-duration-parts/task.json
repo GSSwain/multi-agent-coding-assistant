@@ -1,0 +1,20 @@
+{
+  "id": "java-feature-duration-parts",
+  "language": "java",
+  "kind": "feature",
+  "difficulty": "medium",
+  "prompt": "`Durations.parse` in src/main/java/com/example/time/Durations.java reads a duration with one unit, such as `90s`, `15m` or `2h`. Make it also read durations with several parts, such as `1h30m`.\n\nRequirements:\n- The units are `d` (days), `h` (hours), `m` (minutes) and `s` (seconds). `d` is new.\n- A duration has one or more parts, each a whole number followed by a unit: `1d2h3m4s`, `1h30m`, `45s`.\n- Units must go from largest to smallest, and each may appear only once. `30m1h` and `1h2h` are not valid.\n- There may be spaces between parts, and before and after the text: ` 1h 30m ` is valid. A space between a number and its unit, as in `1 h`, is not valid.\n- A number may be larger than the next unit: `90m` and `1h90m` are valid.\n- Anything else throws `IllegalArgumentException` with the message `Invalid duration: ` followed by the original text. This includes empty text, text with only spaces, `-5m`, `1.5h`, `5`, `h` and `5M`.\n- A total that is too large for a `Duration` also throws that exception, and so does a number that is too large for a `long`.\n- The signature of `parse` does not change.\n- Add unit tests for the new behaviour.\n- Do not add dependencies.",
+  "allowed_changes": ["src/main/java/com/example/time/*.java", "src/test/java/com/example/time/*.java", "README.md"],
+  "remove_before_grading": ["src/test"],
+  "restore_before_grading": ["src/test/java/com/example/time/DurationsTest.java", "build.gradle", "settings.gradle"],
+  "checks": {
+    "hidden": {
+      "command": ["gradle", "--offline", "--no-daemon", "--console=plain", "test", "--tests", "*.DurationsHiddenTest"],
+      "ran_pattern": "(?ms)(?:^\\S+ > \\S+ (?:PASSED|FAILED)$.*?){7}"
+    },
+    "regression": {
+      "command": ["gradle", "--offline", "--no-daemon", "--console=plain", "test", "--tests", "*.DurationsTest"],
+      "ran_pattern": "(?ms)(?:^\\S+ > \\S+ (?:PASSED|FAILED)$.*?){4}"
+    }
+  }
+}

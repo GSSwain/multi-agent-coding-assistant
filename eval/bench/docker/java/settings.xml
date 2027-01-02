@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Maven does not read HTTPS_PROXY, so the benchmark's proxy is set here. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <localRepository>/home/bench/.m2/repository</localRepository>
+  <proxies>
+    <proxy>
+      <id>bench</id>
+      <active>true</active>
+      <protocol>https</protocol>
+      <host>127.0.0.1</host>
+      <port>3128</port>
+    </proxy>
+  </proxies>
+</settings>

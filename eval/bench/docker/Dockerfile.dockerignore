@@ -8,4 +8,5 @@
 !local/scripts/bench_container.py
 !eval/bench/docker/net.py
 !eval/bench/docker/probe.py
+!eval/bench/docker/java
 **/__pycache__

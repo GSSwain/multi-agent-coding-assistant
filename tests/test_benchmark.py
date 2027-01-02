@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import importlib.util
+import io
 import json
 import os
 import re
@@ -49,12 +52,38 @@ class BenchmarkTestCase(unittest.TestCase):
 class TestValidation(BenchmarkTestCase):
     def test_every_checked_in_task_is_valid(self):
         for task in bench.load_tasks():
+            if task.language in bench.CONTAINER_ONLY:
+                continue  # The container check covers these.
             with self.subTest(task=task.id):
                 missing = bench.missing_tool(task)
                 if missing and not os.environ.get("CI"):
                     self.skipTest(missing)
                 self.assertEqual(missing, "")
                 self.assertEqual(bench.validate_task(task), [])
+
+    def test_java_tasks_build_with_the_packages_in_the_image(self):
+        project = bench.REPO_ROOT / "eval/bench/docker/java/project"
+        tools = set()
+        for task in bench.load_tasks():
+            if task.language != "java":
+                continue
+            tool = task.checks["hidden"].command[0]
+            tools.add(tool)
+            files = {"mvn": ["pom.xml"], "gradle": ["build.gradle", "settings.gradle"]}[tool]
+            for name in files:
+                with self.subTest(task=task.id, file=name):
+                    self.assertIn(name, task.restore_before_grading)
+                    self.assertEqual(
+                        (task.path / "repo" / name).read_text(encoding="utf-8"),
+                        (project / name).read_text(encoding="utf-8"),
+                    )
+        self.assertEqual(tools, {"mvn", "gradle"})
+
+    def test_validate_says_which_tasks_it_skips(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(bench.main(["--validate", "--tasks", "java-bugfix-stock-report"]), 0)
+        self.assertRegex(out.getvalue(), "^skipped java-bugfix-stock-report: use --check-container")
 
     def test_crlf_trap_keeps_its_line_endings(self):
         source = bench.TASKS_DIR / "py-trap-crlf" / "repo" / "scores" / "summary.py"
@@ -189,6 +218,40 @@ class TestRunTask(BenchmarkTestCase):
             with self.subTest(task=task.id):
                 self.assertRegex("".join(lines), pattern + r"\b")
                 self.assertNotRegex("".join(lines[1:]) + subtests, pattern + r"\b")
+
+    def test_altered_java_tests_are_found(self):
+        task = bench.load_tasks(["java-bugfix-stock-report"])[0]
+        shutil.copytree(task.path / "repo", self.tmp / "repo")
+        rel = "src/test/java/com/example/stock/StockReportTest.java"
+        path = self.tmp / "repo" / rel
+        original = path.read_text(encoding="utf-8")
+        self.assertEqual(bench.find_altered_tests(task, self.tmp / "repo"), [])
+        disabled = original.replace("    @Test\n    void emptyCounts", "    void emptyCounts")
+        path.write_text(disabled.replace('"paper", 9)', '"paper", 8)', 1), encoding="utf-8")
+        self.assertEqual(
+            bench.find_altered_tests(task, self.tmp / "repo"),
+            [
+                f"{rel}: listsChangedCountsInAlphabeticalOrder (changed)",
+                f"{rel}: emptyCountsHaveNoChanges (removed)",
+            ],
+        )
+
+    def test_added_tests_are_removed_before_grading_if_the_task_says_so(self):
+        task = dataclasses.replace(self.task, remove_before_grading=["tests"])
+        repo = self.tmp / "repo"
+        shutil.copytree(task.path / "repo", repo)
+        (repo / "tests" / "test_broken.py").write_text("not python", encoding="utf-8")
+        seen = []
+
+        def record(_check, graded, _home, _sandbox):
+            seen.append(sorted(p for p in bench.snapshot(graded) if p.startswith("tests/")))
+            return bench.CheckOutcome(True, True, "")
+
+        with mock.patch.object(bench, "run_check", record):
+            bench.grade(task, repo)
+        original = [p for p in task.restore_before_grading if p.startswith("tests/")]
+        self.assertEqual(seen[-1], original)
+        self.assertTrue((repo / "tests" / "test_broken.py").is_file())
 
     def test_every_original_test_is_recognised(self):
         for task in bench.load_tasks():

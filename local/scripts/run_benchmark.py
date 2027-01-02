@@ -48,7 +48,8 @@ from bench_container import (  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = REPO_ROOT / "eval" / "bench" / "tasks"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "output" / "bench"
-IGNORED_DIRS = {".git", ".swainiti", "__pycache__"}
+# Not part of a repository's content: metadata and what builds leave behind.
+IGNORED_DIRS = {".git", ".swainiti", "__pycache__", ".gradle", "build", "target"}
 # The only variables passed from this shell to the agent and to graded code.
 PASSED_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT")
 CHECK_TIMEOUT_SECONDS = 120
@@ -59,6 +60,8 @@ TOOLS = {
     "typescript": ("Node.js", ["node", "--version"], r"v(\d+)\.(\d+)", (22, 18)),
     "go": ("Go", ["go", "version"], r"go(\d+)\.(\d+)", (1, 22)),
 }
+# Languages whose tests need packages, which only the container image has. Checks never download them.
+CONTAINER_ONLY = {"java"}
 # Shared between checks, because compiling Go's standard library each time is slow.
 GO_CACHE = REPO_ROOT / "output" / "go-cache"
 # Agent statuses that mean it gave up before it tried to change the repository.
@@ -69,6 +72,7 @@ TEST_START = {
     "python": re.compile(r"\s*(?:async\s+)?def (test_\w+)\("),
     "typescript": re.compile(r"\s*(?:test|it)\(\s*([\"'`])(.+?)\1"),
     "go": re.compile(r"func (Test\w+)\("),
+    "java": re.compile(r"\s*@Test (?:public )?void (\w+)\("),
 }
 
 
@@ -108,6 +112,8 @@ class Task:
     checks: dict[str, Check]
     path: Path
     during_run: Optional[Event] = None
+    # For languages that compile all tests together, so a broken added test cannot fail the rest.
+    remove_before_grading: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -208,8 +214,8 @@ def snapshot(root: Path) -> dict[str, str]:
     return files
 
 
-def place_file(source: Path, repo: Path, rel: str) -> None:
-    """Copy a file into ``repo``, replacing links the agent may have left along the way."""
+def remove_path(repo: Path, rel: str) -> Path:
+    """Remove ``rel`` from ``repo``, and any links the agent may have left along the way."""
     target = repo
     for part in Path(rel).parts:
         target = target / part
@@ -217,6 +223,14 @@ def place_file(source: Path, repo: Path, rel: str) -> None:
             target.unlink()
     if target.is_dir():
         shutil.rmtree(target)
+    else:
+        target.unlink(missing_ok=True)
+    return target
+
+
+def place_file(source: Path, repo: Path, rel: str) -> None:
+    """Copy a file into ``repo`` in place of whatever is there."""
+    target = remove_path(repo, rel)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
 
@@ -269,6 +283,8 @@ def grade(
             copy_repo(finished_repo, repo)
             if overlay is not None:
                 copy_repo(overlay, repo)
+            for rel in task.remove_before_grading:
+                remove_path(repo, rel)
             for rel in task.restore_before_grading:
                 place_file(task.path / "repo" / rel, repo, rel)
             if name == "hidden":
@@ -302,7 +318,9 @@ def find_tests(path: Path, language: str) -> dict[str, str]:
 
     tests: dict[str, str] = {}
     name, level = "", 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    text = path.read_text(encoding="utf-8", errors="replace")
+    # Java marks a test on the line before it. Without the mark, it is not a test.
+    for line in re.sub(r"@Test\s+", "@Test ", text).splitlines():
         start = TEST_START[language].match(line)
         if start:
             name, level = start[start.lastindex or 0], indent(line)
@@ -774,6 +792,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.validate:
         failed = False
         for task in tasks:
+            if task.language in CONTAINER_ONLY:
+                print(f"{'skipped':8}{task.id}: use --check-container, which has its packages")
+                continue
             missing = missing_tool(task)
             problems = [missing] if missing else validate_task(task)
             failed = failed or bool(problems)
