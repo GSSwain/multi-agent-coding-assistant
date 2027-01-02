@@ -183,7 +183,7 @@ uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama 
 
 Real-task benchmark ([eval/bench/README.md](eval/bench/README.md)) measures how many coding tasks a local model solves, graded by hidden tests: `uv run poe bench --model <tag>` (or `--validate` to check the tasks without a model). Run locally on demand; it is not part of CI.
 
-Web lookups: `uv run poe web-test` checks version and documentation lookups against the real allowlisted websites. It needs internet access and is not part of the unit tests.
+Web lookups: `uv run poe web-test` checks version and documentation lookups against the real allowlisted websites. It needs internet access, so it is not part of the unit tests. The nightly workflow runs it.
 
 Nightly regression test suite ([.github/workflows/nightly-e2e.yml](.github/workflows/nightly-e2e.yml) / [local/scripts/run_nightly_e2e.py](local/scripts/run_nightly_e2e.py)) runs automatically every night (`0 2 * * *` UTC) on **Ubuntu (`ubuntu-24.04-arm`, overridable via `SWAINITI_NIGHTLY_RUNNER`)** and via manual `workflow_dispatch` as a parallel `(family × scenario)` matrix on **Gemma** (`gemma4:e4b-it-q4_K_M`) using checked-in prompts and fixtures in [eval/nightly/scenarios.json](eval/nightly/scenarios.json) and [eval/nightly/fixtures/brownfield_commerce](eval/nightly/fixtures/brownfield_commerce) (`new_project`, `modify_brownfield`, `continue_resume`, `interrupt_refine_resume`, 12K context, 45-minute per-scenario cap / 55-minute job cap), publishing a `$GITHUB_STEP_SUMMARY` matrix and uploading `.swainiti/` diagnostics:
 ```sh
