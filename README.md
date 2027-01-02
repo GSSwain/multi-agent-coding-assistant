@@ -181,7 +181,7 @@ uv run poe e2e                                       # Readiness gate + live E2E
 uv run poe e2e --model gemma4:e4b --pull             # Target a specific Ollama model
 ```
 
-Real-task benchmark ([eval/bench/README.md](eval/bench/README.md)) measures how many coding tasks a local model solves, graded by hidden tests: `uv run poe bench --model <tag>` (or `--validate` to check the tasks without a model). Run locally on demand; it is not part of CI.
+Real-task benchmark ([eval/bench/README.md](eval/bench/README.md)) measures how many coding tasks a local model solves, graded by hidden tests: `uv run poe bench --model <tag>` (or `--validate` to check the tasks without a model). Models run in containers, so it needs Docker or Podman. Run locally on demand; CI checks only the containers.
 
 Web lookups: `uv run poe web-test` checks version and documentation lookups against the real allowlisted websites. It needs internet access and is not part of the unit tests.
 

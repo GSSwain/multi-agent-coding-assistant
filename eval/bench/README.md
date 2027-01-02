@@ -12,10 +12,29 @@ Results go to `output/bench/<time>-<model>/`: `results.json`, plus the finished 
 
 A run is **solved** only if the hidden tests and the original tests both pass. The report also lists changed, deleted and unexpected files, time, tokens, and the status the agent claimed.
 
-## Safety
+## Containers
 
-> [!WARNING]
-> The agent runs on your machine as your user. It gets a clean environment without API keys and an empty home folder, but that is not a sandbox: code written by the model could still read your files. Run only tasks you trust until the container runner is available.
+Running a model needs Docker or Podman. Check your setup first. This needs Ollama running, but no model:
+
+```sh
+uv run poe bench --check-container
+```
+
+It builds the image, checks that the agent's container is isolated, and ends with `PASS` or `FAIL`. Results go to `output/bench/<time>-container-check-<engine>/`.
+
+- **Agent container:** sees only the starting repository. It has no network, no API keys and nothing from your home folder.
+- **Gateway container:** the agent's only way out. It forwards the Ollama calls Swainiti needs, connects to the language's package registries, and refuses everything else.
+- **Grading container:** runs the hidden tests after the agent's container is gone, with no network.
+
+Everything except the image is removed afterwards. `--validate` runs only the checked-in tasks, directly on your machine.
+
+On Linux, Ollama accepts only local connections by default, so containers can't reach it. Find the address it must listen on with:
+
+```sh
+uv run poe bench-address
+```
+
+It lets a container connect to your machine, prints the address the connection arrived on, and shows the `OLLAMA_HOST` and `--ollama-url` settings to use. The benchmark shows the same steps when containers can't reach Ollama.
 
 ## Adding a task
 

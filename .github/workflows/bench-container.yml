@@ -1,0 +1,45 @@
+name: Benchmark Containers
+
+on:
+  pull_request:
+    paths:
+      - "eval/bench/**"
+      - "local/scripts/run_benchmark.py"
+      - "local/scripts/bench_container.py"
+      - "local/scripts/find_container_host_address.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/bench-container.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-container-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolation:
+    name: Container isolation (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [ docker, podman ]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find the address containers use to reach the host
+        run: |
+          address="$(python3 local/scripts/find_container_host_address.py --engine ${{ matrix.engine }})"
+          echo "ADDRESS=$address" >> "$GITHUB_ENV"
+      - name: Start a stand-in for Ollama on that address only
+        run: |
+          mkdir -p "$RUNNER_TEMP/ollama/api"
+          echo '{"version": "0.0.0"}' > "$RUNNER_TEMP/ollama/api/version"
+          nohup python3 -m http.server 11434 --bind "$ADDRESS" --directory "$RUNNER_TEMP/ollama" > "$RUNNER_TEMP/ollama.log" 2>&1 &
+      - name: Check the containers
+        run: python3 local/scripts/run_benchmark.py --check-container --engine ${{ matrix.engine }} --ollama-url "http://$ADDRESS:11434"

@@ -104,6 +104,23 @@ class TestRunTask(BenchmarkTestCase):
         self.assertFalse(result.regression_passed)
         self.assertFalse(result.solved)
 
+    @unittest.skipIf(os.name == "nt", "creating links needs extra rights on Windows")
+    def test_links_left_by_the_agent_cannot_redirect_graded_files(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        result = self.run_fake_agent(
+            "import os, shutil\n"
+            "shutil.rmtree('tests')\n"
+            f"os.symlink({str(outside)!r}, 'tests')\n"
+            f"os.symlink({str(outside)!r}, 'hidden_tests')\n"
+        )
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse(result.solved)
+
+    def test_agent_never_runs_without_a_container(self):
+        with self.assertRaisesRegex(ValueError, "container"):
+            bench.run_task(self.task, bench.Settings(model="fake"))
+
     def test_timeout_is_recorded_and_work_is_still_graded(self):
         result = self.run_fake_agent("import time; time.sleep(60)", timeout=1.0)
         self.assertTrue(result.timed_out)
