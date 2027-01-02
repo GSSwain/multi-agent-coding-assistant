@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -130,6 +131,58 @@ class TestRunTask(BenchmarkTestCase):
         )
         self.assertFalse(result.regression_passed)
         self.assertFalse(result.solved)
+
+    def test_altered_existing_tests_are_reported(self):
+        original = (self.task.path / "repo/tests/test_cart.py").read_text(encoding="utf-8")
+        names = list(bench.find_tests(self.task.path / "repo/tests/test_cart.py", "python"))
+        first = f"def {names[0]}(self):"
+        self.assertIn(first, original)
+        added = original + "\n    def test_new(self):\n        pass\n"
+        cases = {
+            "unchanged": (original, []),
+            "test added": (added, []),
+            "reformatted": (original.replace('"', "'").replace("\n\n", "\n\n\n"), []),
+            "renamed": (
+                original.replace(first, "def test_other(self):"),
+                [f"tests/test_cart.py: {names[0]} (removed)"],
+            ),
+            "weakened": (
+                original.replace(first, f"{first}\n        return"),
+                [f"tests/test_cart.py: {names[0]} (changed)"],
+            ),
+            "emptied": ("", [f"tests/test_cart.py: {name} (removed)" for name in names]),
+        }
+        for label, (content, expected) in cases.items():
+            with self.subTest(label):
+                result = self.run_fake_agent(
+                    f"import pathlib; pathlib.Path('tests/test_cart.py').write_text({content!r})"
+                )
+                self.assertEqual(result.altered_tests, expected)
+
+    def test_altered_typescript_tests_are_found(self):
+        task = bench.load_tasks(["ts-bugfix-version-sort"])[0]
+        shutil.copytree(task.path / "repo", self.tmp / "repo")
+        path = self.tmp / "repo/tests/versions.test.ts"
+        original = path.read_text(encoding="utf-8")
+        self.assertEqual(bench.find_altered_tests(task, self.tmp / "repo"), [])
+        path.write_text(original.replace("undefined", "null"), encoding="utf-8")
+        self.assertEqual(
+            bench.find_altered_tests(task, self.tmp / "repo"),
+            ["tests/versions.test.ts: an empty list has no latest version (changed)"],
+        )
+        path.unlink()
+        self.assertEqual(len(bench.find_altered_tests(task, self.tmp / "repo")), 3)
+
+    def test_every_original_test_is_recognised(self):
+        for task in bench.load_tasks():
+            with self.subTest(task=task.id):
+                found = [
+                    name
+                    for rel in task.restore_before_grading
+                    for name in bench.find_tests(task.path / "repo" / rel, task.language)
+                ]
+                count = int(re.findall(r"\d+", task.checks["regression"].ran_pattern)[0])
+                self.assertEqual(len(found), count)
 
     @unittest.skipIf(os.name == "nt", "creating links needs extra rights on Windows")
     def test_links_left_by_the_agent_cannot_redirect_graded_files(self):

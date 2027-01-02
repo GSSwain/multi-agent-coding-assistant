@@ -12,6 +12,8 @@ Results go to `output/bench/<time>-<model>/`: `results.json`, plus the finished 
 
 A run is **solved** only if the hidden tests and the original tests both pass. The report also lists changed, deleted and unexpected files, time, tokens, and the status the agent claimed.
 
+Grading puts the original tests back, so an agent can solve a task even if it removed or rewrote some of them. Those tests are listed under `altered_tests` and don't affect the score. Adding tests to an existing file is fine.
+
 ## Containers
 
 Running a model needs Docker or Podman. Check your setup first. This needs Ollama running, but no model:

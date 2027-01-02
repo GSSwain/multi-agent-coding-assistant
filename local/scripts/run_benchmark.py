@@ -54,6 +54,12 @@ CHECK_TIMEOUT_SECONDS = 120
 DIFFICULTIES = ("easy", "medium", "hard")
 MIN_NODE_VERSION = (22, 18)  # The first 22.x release that runs TypeScript without a flag.
 
+# The line that starts a test, for each language. The last group is the test's name.
+TEST_START = {
+    "python": re.compile(r"\s*(?:async\s+)?def (test_\w+)\("),
+    "typescript": re.compile(r"\s*(?:test|it)\(\s*([\"'`])(.+?)\1"),
+}
+
 
 @dataclass(frozen=True)
 class Check:
@@ -105,6 +111,7 @@ class RunResult:
     changed_files: list[str] = field(default_factory=list)
     deleted_files: list[str] = field(default_factory=list)
     unexpected_changes: list[str] = field(default_factory=list)
+    altered_tests: list[str] = field(default_factory=list)
     agent_error: str = ""
     check_output: str = ""
 
@@ -248,6 +255,42 @@ def missing_tool(task: Task) -> str:
     if version is None or (int(version[1]), int(version[2])) < MIN_NODE_VERSION:
         return f"{needed}, found {proc.stdout.strip() or 'an unknown version'}"
     return ""
+
+
+def find_tests(path: Path, language: str) -> dict[str, str]:
+    """Map each test's name to its code, leaving out spacing, quote style and trailing commas."""
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    tests: dict[str, str] = {}
+    name, level = "", 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        start = TEST_START[language].match(line)
+        if start:
+            name, level = start[start.lastindex or 0], indent(line)
+            tests[name] = ""
+        elif line.strip() and indent(line) <= level and line.lstrip()[0] not in ")}]":
+            name = ""  # Back at the test's own level, so the test has ended.
+        if name:
+            tests[name] += re.sub(r"\s+", "", line)
+    for name, code in tests.items():
+        tests[name] = re.sub(r",(?=[)\]}])", "", code.replace("'", '"'))
+    return tests
+
+
+def find_altered_tests(task: Task, repo: Path) -> list[str]:
+    """List the original tests that the agent removed or changed. Added tests are fine."""
+    altered = []
+    for rel in task.restore_before_grading:
+        finished = repo / rel
+        # Do not follow links the agent may have left.
+        kept = finished.is_file() and finished.resolve() == repo.resolve() / rel
+        after = find_tests(finished, task.language) if kept else {}
+        for name, code in find_tests(task.path / "repo" / rel, task.language).items():
+            if after.get(name) != code:
+                altered.append(f"{rel}: {name} ({'changed' if name in after else 'removed'})")
+    return altered
 
 
 def validate_task(task: Task, sandbox: Optional[Sandbox] = None) -> list[str]:
@@ -396,6 +439,7 @@ def run_task(
             unexpected_changes=[
                 p for p in changed if not any(fnmatch.fnmatch(p, g) for g in task.allowed_changes)
             ],
+            altered_tests=find_altered_tests(task, repo),
             agent_error=str(status.get("error", "")),
             check_output=""
             if solved
@@ -638,6 +682,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         f" | agent: {result.agent_status} | {result.duration_s:.0f}s"
                         f" | {result.total_tokens:,} tokens"
                     )
+                    for altered in result.altered_tests:
+                        print(f"  existing test altered: {altered}")
     except (ContainerError, subprocess.TimeoutExpired) as exc:
         print(f"\nThe benchmark stopped: {exc}", file=sys.stderr)
         return 2
