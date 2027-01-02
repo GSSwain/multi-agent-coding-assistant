@@ -33,8 +33,9 @@ uv run poe wheel-test
 uv run poe eval
 uv run poe e2e
 uv run poe bench --validate
+uv run poe web-test
 ```
 
-Unit tests must not connect to other machines. `tests/network_guard.py` blocks outside connections and fails the test that tried; mock the call instead (for example with `cloud_models_offline` in `tests/fake_llm.py`).
+Unit tests must not connect to other machines. `tests/network_guard.py` blocks outside connections and fails the test that tried; mock the call instead (for example with `cloud_models_offline` in `tests/fake_llm.py`). Checks that need the real allowlisted websites go in `eval/web_lookup/` and run with `uv run poe web-test`.
 
 > **Flags:** Target a specific Ollama model with `uv run poe e2e --model <name> --pull` (or `--model <name> --pull` on `build.sh`, `-Model <name> -Pull` on `build.ps1`). Run live output quality evals with `uv run poe eval` (defaults to `--model local` auto-selected Ollama model; filter with `--cases <id1,id2>` or override with `--model local|gemma|qwen|phi|gemini|claude`). Live Ollama E2E and local evals always run in CI.
