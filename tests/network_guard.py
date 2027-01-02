@@ -6,9 +6,12 @@ also recorded, and the test that made it fails.
 
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import os
+import shutil
 import socket
+import tempfile
 import unittest
 from typing import Any
 
@@ -67,6 +70,12 @@ def install() -> None:
         os.environ.pop(name.upper(), None)
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
+    # Lookups saved by earlier runs would hide outside connections on some machines only, so
+    # every test starts with an empty knowledge folder.
+    knowledge_dir = tempfile.mkdtemp(prefix="swainiti-test-knowledge-")
+    atexit.register(shutil.rmtree, knowledge_dir, ignore_errors=True)
+    os.environ["SWAINITI_KNOWLEDGE_DIR"] = knowledge_dir
+
     real_getaddrinfo = socket.getaddrinfo
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
@@ -88,6 +97,7 @@ def install() -> None:
 
     def run(self: unittest.TestCase, result: Any = None) -> Any:
         attempts.clear()
+        shutil.rmtree(knowledge_dir, ignore_errors=True)
         self.addCleanup(_fail_on_attempts, self)
         return real_run(self, result)
 
