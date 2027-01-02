@@ -16,7 +16,20 @@ from unittest import mock
 
 from swainiti import swainiti_config as config
 from swainiti.clarifier import FrameworkBootstrapClarifier, _extract_version_from_prompt
+from swainiti.models.claude import ClaudeClient
+from swainiti.models.gemini import GeminiClient
 from swainiti.models.usage import estimate_usage
+
+
+@contextlib.contextmanager
+def cloud_models_offline() -> Iterator[None]:
+    """Make cloud model calls fail at once, without using the network. Also works as a decorator."""
+    error = ConnectionError("cloud models are offline in unit tests")
+    with (
+        mock.patch.object(GeminiClient, "generate", autospec=True, side_effect=error),
+        mock.patch.object(ClaudeClient, "generate", autospec=True, side_effect=error),
+    ):
+        yield
 
 
 def _extract_prompt_version(prompt: str, pattern: str, fallback: str) -> str:

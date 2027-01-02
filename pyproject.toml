@@ -133,12 +133,13 @@ format-check = { cmd = "ruff format --check .", help = "Verify Ruff formatting w
 typecheck = { cmd = "mypy src", help = "Run Mypy static type analysis on src/" }
 audit = { cmd = "bandit -c pyproject.toml -r src/", help = "Run Bandit security vulnerability audit on src/" }
 dep-audit = { cmd = "pip-audit --skip-editable", help = "Audit locked third-party dependencies for known CVEs with pip-audit" }
-test = { cmd = "python -m unittest discover -s tests -v", help = "Run all unit tests" }
-coverage-run = { cmd = "coverage run -m unittest discover -s tests -v", help = "Run all unit tests under coverage" }
+test = { cmd = "python -m unittest discover -s tests -t . -v", help = "Run all unit tests" }
+coverage-run = { cmd = "coverage run -m unittest discover -s tests -t . -v", help = "Run all unit tests under coverage" }
 coverage-report = { cmd = "coverage report", help = "Enforce coverage threshold (> 80%) and print missing lines" }
 eval = { cmd = "python -m swainiti.eval_runner", help = "Run output quality evaluation suite" }
 e2e = { cmd = "python local/scripts/validate_ollama_e2e.py", help = "Run Ollama readiness gate and live E2E tests (forwards flags like --model, --pull, --gate-only)" }
 nightly-e2e = { cmd = "python local/scripts/run_nightly_e2e.py", help = "Run nightly regression test scenarios against Ollama (supports --scenarios, --family, --model, --pull)" }
+bench = { cmd = "python local/scripts/run_benchmark.py", help = "Benchmark real coding tasks graded by hidden tests (supports --validate, --model, --tasks, --repeat)" }
 ui = { cmd = "swainiti --ui", help = "Launch local Dev Web UI (forwards flags like --ui-port, --repo)" }
 wheel-test = { cmd = "python local/scripts/verify_wheel_install.py", help = "Build wheel/sdist locally, install into an isolated venv outside the repo, and smoke-test swainiti CLI" }
 

@@ -1,7 +1,9 @@
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
+from swainiti import swainiti_config as config
 from swainiti.agents.clarifier import ClarifierAgent
 from swainiti.agents.code_completion_verifier import CodeCompletionVerifierAgent
 from swainiti.agents.coder import SimpleCoderAgent
@@ -150,6 +152,7 @@ class TestTodoTracking(unittest.TestCase):
         self.assertIn("- [x] Implement utils.py", client.last_prompt)
         self.assertIn("- [ ] Implement main.py", client.last_prompt)
 
+    @mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False)
     def test_all_agents_write_todo_files(self):
         client = DummyModelClient("YES all steps complete")
         task_name = "test-agent-todos"

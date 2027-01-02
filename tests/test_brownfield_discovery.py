@@ -394,6 +394,7 @@ class TestBrownfieldPipelineAndCutoffInjection(unittest.TestCase):
             self.assertIsNone(res, prompt)
         self.assertEqual(len(client.calls), 0)
 
+    @mock.patch.object(config, "RESEARCHER_WEB_ENABLED", False)
     def test_clarifier_confirms_ambiguous_brownfield_prompts_with_user(self):
         brownfield_ctx = {
             "is_greenfield": False,
