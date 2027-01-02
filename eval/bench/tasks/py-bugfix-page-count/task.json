@@ -1,0 +1,19 @@
+{
+  "id": "py-bugfix-page-count",
+  "language": "python",
+  "kind": "bugfix",
+  "difficulty": "easy",
+  "prompt": "Users see an extra empty page at the end of some lists. With 10 items and a page size of 5, `page_count` in pager/pages.py returns 3, but there are only 2 pages.\n\nRequirements:\n- `page_count` must not count an empty page after a full last page.\n- An empty list still has exactly 1 page, and `page_items([], 1, size)` still returns an empty list.\n- Asking `page_items` for a page past the last one raises `ValueError`.\n- Add a unit test for this bug in the tests folder.",
+  "allowed_changes": ["pager/*.py", "tests/*.py"],
+  "restore_before_grading": ["tests/test_pages.py"],
+  "checks": {
+    "hidden": {
+      "command": ["{python}", "-m", "unittest", "discover", "-s", "hidden_tests", "-t", "."],
+      "ran_pattern": "Ran 7 tests"
+    },
+    "regression": {
+      "command": ["{python}", "-m", "unittest", "tests.test_pages"],
+      "ran_pattern": "Ran 3 tests"
+    }
+  }
+}

@@ -51,6 +51,7 @@ IGNORED_DIRS = {".git", ".swainiti", "__pycache__"}
 # The only variables passed from this shell to the agent and to graded code.
 PASSED_ENV = ("PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT")
 CHECK_TIMEOUT_SECONDS = 120
+DIFFICULTIES = ("easy", "medium", "hard")
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class Task:
     id: str
     language: str
     kind: str
+    difficulty: str
     prompt: str
     allowed_changes: list[str]
     restore_before_grading: list[str]
@@ -112,6 +114,8 @@ def load_task(path: Path) -> Task:
     if set(checks) != {"hidden", "regression"}:
         raise ValueError(f"{path.name}: checks must be exactly 'hidden' and 'regression'")
     task = Task(**raw, checks=checks, path=path)
+    if task.difficulty not in DIFFICULTIES:
+        raise ValueError(f"{path.name}: difficulty must be one of {DIFFICULTIES}")
     if task.id != path.name:
         raise ValueError(f"Task id {task.id!r} does not match its folder {path.name!r}")
     return task

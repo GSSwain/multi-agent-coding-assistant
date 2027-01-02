@@ -40,7 +40,7 @@ It lets a container connect to your machine, prints the address the connection a
 
 Create `tasks/<id>/` with:
 
-- `task.json`: prompt, files the agent may change, and the `hidden` and `regression` checks
+- `task.json`: prompt, difficulty (`easy`, `medium` or `hard`), files the agent may change, and the `hidden` and `regression` checks
 - `repo/`: the starting repository
 - `hidden/`: tests added after the agent finishes
 - `solution/`: files that solve the task

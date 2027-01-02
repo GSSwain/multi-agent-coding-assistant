@@ -1,0 +1,19 @@
+{
+  "id": "py-docs-retry-default",
+  "language": "python",
+  "kind": "docs",
+  "difficulty": "easy",
+  "prompt": "Change the default number of attempts in fetcher/retry.py from 3 to 5, and update README.md to match.\n\nRequirements:\n- `retry(call)` tries 5 times in total before it gives up. Passing `attempts` still works as before.\n- README.md mentions the default in two places: the `attempts` row of the settings table, and the sentence below the table that says how many failed attempts it gives up after. Update both, and keep the format of the table.\n- Leave the rest of README.md as it is.",
+  "allowed_changes": ["fetcher/*.py", "tests/*.py", "README.md"],
+  "restore_before_grading": ["tests/test_retry.py"],
+  "checks": {
+    "hidden": {
+      "command": ["{python}", "-m", "unittest", "discover", "-s", "hidden_tests", "-t", "."],
+      "ran_pattern": "Ran 5 tests"
+    },
+    "regression": {
+      "command": ["{python}", "-m", "unittest", "tests.test_retry"],
+      "ran_pattern": "Ran 3 tests"
+    }
+  }
+}
